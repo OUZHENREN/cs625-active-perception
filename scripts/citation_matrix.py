@@ -91,30 +91,31 @@ SECTIONS: dict[str, tuple[list[str], str, list[str]]] = {
 
 
 # 人工复核覆盖（2026-11-29 逐节核对）：剔除 RE3RSLML(4.4)/RGBUCYKU/BJPEZ2IP/B5RU795I/J85Y8BDM/92KPMV94/P7CZ6JWL/CW6SUARC 等错配/弱支撑，
-# 并把 2026-11-29 新升 T1 的 10 篇（ELN57VBQ/T5UBQKXC/LMP8ZKRH/38GH7XHZ/XC9T2JMS/UMG97GT5/XSM2KUHX/EPYYZ7Y8/P7YA6Z4D/H6NUD24B）纳入对应小节。
+# 并把 2026-11-29 新升 T1 的 10 篇（ELN57VBQ/T5UBQKXC/LMP8ZKRH/38GH7XHZ/XC9T2JMS/UMG97GT5/XSM2KUHX/EPYYZ7Y8/P7YA6Z4D/H6NUD24B）
+# 与 7 篇补充核验 T1（RGPQ2B72/UNK2TDF7/UVEEZPPI/BX9DBMSU/RKJM3H62/ELBAAQL9/YGB62J3X）纳入对应小节。
 MANUAL_OVERRIDE: dict[str, list[str]] = {
     "1.1 研究背景与意义": ["P7YA6Z4D", "H6NUD24B", "SP4IE6N4", "GRDUJ27W"],
     "1.2 国内外研究现状（四条线）": ["H6NUD24B", "N7KRDULX", "JKP9YS3R", "KZ3CTUGL"],
     "2.1 任务与技术要求": ["SP4IE6N4", "5A9MHS5X", "H6NUD24B", "BPLZ7AEK"],
     "2.2 机械与电气拓扑": ["XSM2KUHX", "RLHBFRBA", "4YNM6N34"],
-    "2.3 视觉与软件架构": ["38GH7XHZ", "4USD9WCL", "EPYYZ7Y8"],
+    "2.3 视觉与软件架构": ["YGB62J3X", "38GH7XHZ", "4USD9WCL", "EPYYZ7Y8"],
     "2.4 安全约束与执行边界": ["IDNHNTKH", "KZ3CTUGL", "4YNM6N34"],
     "3.1 手眼标定与残差评价": ["N7KRDULX", "XC9T2JMS", "8G2H64GR"],
     "3.2 粗-精分层位姿解算": ["UMG97GT5", "HU8YMEZA", "JKP9YS3R", "SKHVI4C5"],
-    "3.3 可达性判定": ["SUHKBEF7", "GX9BMX7X", "LMP8ZKRH", "IDNHNTKH"],
-    "3.4 受约束局部视角优化": ["94THW73P", "T5UBQKXC", "38GH7XHZ", "4USD9WCL"],
+    "3.3 可达性判定": ["SUHKBEF7", "GX9BMX7X", "LMP8ZKRH", "UVEEZPPI"],
+    "3.4 受约束局部视角优化": ["UNK2TDF7", "UVEEZPPI", "94THW73P", "T5UBQKXC", "38GH7XHZ"],
     "3.5 实验：局部优化对照": ["94THW73P", "T5UBQKXC", "4USD9WCL"],
-    "4.1 误差源辨识": ["STCIFGDR", "9CABC9I6", "CPQNLDLY", "SUHKBEF7"],
-    "4.2 传播建模与角度误差杠杆放大": ["8G2H64GR", "T9FQSZ7I", "H6NUD24B", "SP4IE6N4", "RE3RSLML"],
-    "4.3 蒙特卡洛与公差分配": ["RE3RSLML", "KS6R8GVF", "FZVTUZMC"],
+    "4.1 误差源辨识": ["BX9DBMSU", "STCIFGDR", "9CABC9I6", "CPQNLDLY"],
+    "4.2 传播建模与角度误差杠杆放大": ["BX9DBMSU", "8G2H64GR", "T9FQSZ7I", "H6NUD24B", "SP4IE6N4"],
+    "4.3 蒙特卡洛与公差分配": ["RKJM3H62", "RE3RSLML", "KS6R8GVF", "FZVTUZMC"],
     "4.4 柔度变形（偏心夹持）": ["SP4IE6N4", "G9UUCJNL", "T9FQSZ7I", "GRDUJ27W"],
     "4.5 卡阻与楔紧力学边界": ["ELN57VBQ", "SVBIUAB8", "LB859ZEB", "HATPVGDA"],
     "4.6 验证实验：杠杆臂与卡阻边界": ["8G2H64GR", "T9FQSZ7I", "4YNM6N34"],
     "5.1 KWR75 通信与驱动": ["XSM2KUHX", "SVBIUAB8", "RLHBFRBA", "HATPVGDA"],
     "5.2 重力补偿与零漂标定": ["4QFLA6S4", "XSM2KUHX", "RLHBFRBA", "U8EW6HDC"],
     "5.3 接触状态识别": ["ELN57VBQ", "5A9MHS5X", "SVBIUAB8", "HATPVGDA"],
-    "5.4 位置型导纳与视觉-力觉切换": ["EPYYZ7Y8", "U8EW6HDC", "5UFZI35T", "BPLZ7AEK", "5A9MHS5X"],
-    "5.5 导纳参数整定与变阻尼强化学习": ["KZ3CTUGL", "XSM2KUHX", "GEKIMA8P", "EPYYZ7Y8"],
+    "5.4 位置型导纳与视觉-力觉切换": ["EPYYZ7Y8", "RGPQ2B72", "U8EW6HDC", "5UFZI35T", "BPLZ7AEK"],
+    "5.5 导纳参数整定与变阻尼强化学习": ["KZ3CTUGL", "ELBAAQL9", "XSM2KUHX", "RGPQ2B72", "GEKIMA8P"],
     "5.6 实验：三档对照": ["7ECW7Z52", "EPYYZ7Y8", "KZ3CTUGL", "4YNM6N34", "U8EW6HDC"],
     "6.1–6.3 结论与展望（可靠度/对比证据）": ["7ECW7Z52", "EPYYZ7Y8", "U8EW6HDC", "5A9MHS5X"],
 }
@@ -122,20 +123,20 @@ MANUAL_OVERRIDE: dict[str, list[str]] = {
 EXTERNAL_GAP_NOTES: dict[str, str] = {
     "1.2 国内外研究现状（四条线）": "已生成库外导入 `2026-11-29_missing_refs_to_zotero.ris` 补入主动视觉综述 Zeng et al. 2020 (`10.1007/s41095-020-0179-3`) 等奠基综述。",
     "2.2 机械与电气拓扑": "须在正文补引 Elite CS625 用户手册（见 `2026-11-23_ELITE_CS625_MANUAL_SPEC.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。",
-    "2.3 视觉与软件架构": "库外 `.ris` 已备 ROS 2 权威架构文 Macenski et al. 2022 (`10.1126/scirobotics.abm6074`)。",
+    "2.3 视觉与软件架构": "已完成 ROS 2 权威架构文 `YGB62J3X`（Macenski et al. 2022, `10.1126/scirobotics.abm6074`, arXiv OA 全文 T1）。",
     "2.4 安全约束与执行边界": "库外 `.ris` 已备协作机器人安全标准 ISO/TS 15066:2016。",
     "3.1 手眼标定与残差评价": "库外 `.ris` 已备对偶四元数手眼奠基文 Daniilidis 1999 (`10.1177/02783649922066213`)。",
     "3.2 粗-精分层位姿解算": "库外 `.ris` 已备点到面 ICP 经典算法 Rusinkiewicz & Levoy 2001 (`10.1109/IM.2001.924423`)。",
-    "3.3 可达性判定": "库外 `.ris` 已备可达性表征经典文 Vahrenkamp & Asfour 2015 (`10.1007/s10514-014-9394-z`)。",
-    "3.4 受约束局部视角优化": "点到面 ICP 信息矩阵/协方差退化经典文已备于 `.ris`：Gelfand 2003、Censi 2007、Zhang 2016、Zeng 2020（T1 的 `T5UBQKXC` 仅作局部采样基线对照）。",
-    "3.6 测量系统能力评价（R&R）": "Zotero 全库 3,411 条无 Gage R&R PDF（仅 `ZIL5I4QK` ISO 9283 元数据）；已于 `.ris` 补齐 AIAG MSA 第 4 版、ISO 9283 及 3 篇光学/视觉 MSA 期刊文。",
-    "4.1 误差源辨识": "库外 `.ris` 已备计量不确定度表达规范 JCGM 100:2008 (GUM)。",
-    "4.2 传播建模与角度误差杠杆放大": "库外 `.ris` 已备李群 `SE(3)` 位姿不确定度复合传播经典文 Barfoot & Furgale 2014 (`10.1109/TRO.2014.2298059`)。",
-    "4.3 蒙特卡洛与公差分配": "库外 `.ris` 已备蒙特卡洛分布传播国际规范 JCGM 101:2008 (GUM-S1)。",
+    "3.3 可达性判定": "已完成退化几何理论文 `UVEEZPPI`（Zhang et al. 2016 ICRA）T1；`.ris` 另备 Vahrenkamp & Asfour 2015 (`10.1007/s10514-014-9394-z`)。",
+    "3.4 受约束局部视角优化": "已完成 ICP 稳定性与退化论文 `UNK2TDF7`（Gelfand 2003）及 `UVEEZPPI`（Zhang 2016）开源全文 T1；另备 Censi 2007 与 Zeng 2020 於 `.ris`。",
+    "3.6 测量系统能力评价（R&R）": "已下载开源全文 33 页 arXiv:2501.18037（Lashkari & Chenouri 2025）并完成精读 [arXiv-2501-18037_测量系统评估MSA统计推断框架.md](notes/arXiv-2501-18037_测量系统评估MSA统计推断框架.md)（已增补进 `.ris`）；另备 `9ZH947GV`（勘误 DOI `10.3390/s26010093`，MDPI 反爬拦截需浏览器下载）、AIAG MSA 第 4 版及 ISO 9283 原文。",
+    "4.1 误差源辨识": "已完成国际计量不确定度指南 `BX9DBMSU`（JCGM 100:2008 GUM, 134p）BIPM 开源全文 T1。",
+    "4.2 传播建模与角度误差杠杆放大": "已完成 `BX9DBMSU`（GUM 134p）T1；库外 `.ris` 另备李群 `SE(3)` 位姿不确定度复合传播经典文 Barfoot & Furgale 2014 (`10.1109/TRO.2014.2298059`)。",
+    "4.3 蒙特卡洛与公差分配": "已完成蒙特卡洛分布传播国际规范 `RKJM3H62`（JCGM 101:2008 GUM-S1, 90p）BIPM 开源全文 T1。",
     "4.4 柔度变形（偏心夹持）": "已移除不相关的 RE3RSLML；库外 `.ris` 已备串联 6R 关节柔度识别 Dumas et al. 2011 (`10.1016/j.rcim.2011.02.003`)。",
     "4.5 卡阻与楔紧力学边界": "已补入复合孔全文字层学位论文 `ELN57VBQ`；库外 `.ris` 已备卡阻与矩形三维楔紧奠基文 Whitney 1982 (`10.1115/1.3149634`) 与 Sturges & Laowattana 1996。",
-    "5.4 位置型导纳与视觉-力觉切换": "库外 `.ris` 已备离散采样稳定性 Colgate & Schenkel 1997；T1 已补入 2026 RA-L `EPYYZ7Y8`（位置臂视觉-力觉异步导纳）。",
-    "5.5 导纳参数整定与变阻尼强化学习": "原 `CW6SUARC` 不证时变阻尼无源性；库外 `.ris` 已纠偏补入 Kronander & Billard 2016 TRO (`10.1109/TRO.2016.2593492`) 与残差 RL Johannink 2019（注：`RGPQ2B72` 1991 原文件为扫描版无文字层，待 OCR）。",
+    "5.4 位置型导纳与视觉-力觉切换": "已完成 `RGPQ2B72`（Goswami & Peshkin 1991, 6p 视觉直读）与 `EPYYZ7Y8`（2026 RA-L）；`.ris` 已备 Colgate & Schenkel 1997。",
+    "5.5 导纳参数整定与变阻尼强化学习": "已完成残差 RL `ELBAAQL9`（Johannink 2019 arXiv T1）与被动柔顺 `RGPQ2B72`（1991 视觉直读 T1）；时变阻尼无源性依 Kronander & Billard 2016 TRO (`10.1109/TRO.2016.2593492`)。",
 }
 
 

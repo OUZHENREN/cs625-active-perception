@@ -110,11 +110,14 @@ ER  -
 
 TY  - JOUR
 TI  - Specific Dynamic Parameters: A Novel Multi-View Stereo Vision Measurement System for Vector Nozzle
-T2  - Applied Sciences
-PY  - 2024
-DO  - 10.3390/app142411983
+T2  - Sensors
+PY  - 2026
+VL  - 26
+IS  - 1
+SP  - 93
+DO  - 10.3390/s26010093
 KW  - 3.6 三维视觉测量 MSA / Gage R&R
-N1  - 对应大论文 §3.6 三维视觉重建与点云测量 MSA 实证（库外检索补录）
+N1  - 对应大论文 §3.6 三维视觉重建与点云测量 MSA 实证（库外检索补录，DOI 已勘误自原 10.3390/app142411983）
 ER  -
 
 TY  - JOUR
@@ -266,4 +269,15 @@ AU  - ISO
 PY  - 2016
 KW  - 2.4 协作机器人安全约束标准
 N1  - 对应大论文 §2.4 协作机器人速度与接触力安全标准依据（库外补录）
+ER  -
+
+TY  - JOUR
+TI  - A Comprehensive Framework for Statistical Inference in Measurement System Assessment Studies
+AU  - Lashkari, Banafsheh
+AU  - Chenouri, Shojaeddin
+T2  - arXiv preprint arXiv:2501.18037
+PY  - 2025
+UR  - https://arxiv.org/abs/2501.18037
+KW  - 3.6 测量系统分析 MSA / %R&R / SNR / PTR
+N1  - 对应大论文 §3.6 无操作员效应自动化测量系统单因素随机效应 MSA 统计推断（已获取开源全文 33 页）
 ER  -

@@ -83,3 +83,17 @@
   - 导出 Zotero 笔记清单元数据：`python3 scripts/zotero_import_notes.py --db "/mnt/g/我的云端硬盘/Zotero/zotero.sqlite" --emit-manifest`（103 条，同步写入 Windows Temp；因 `/mnt/g/` 挂载盘 `shutil.copy2` 权限限制未直接修改 sqlite，改由用户在 Zotero GUI 内运行 `scripts/zotero_import.js` 安全导入）。
 - **执行模式声明**：本轮全部为离线静态核查、文献抽取与文档/代码修订，**未连接真机，未启动 Gazebo，零真机运动**。
 
+## 21:14 DOI 勘误、OA 全文补齐、I2 离线光线投射评分器与收尾推送准备
+
+- **触发**：所有者确认 Zotero 两步导入完成，要求推进第 1 项（TODO 收尾与推送远端）与第 2 项（OA PDF 补充、I2 离线评分器、提示词 v3 与降级门槛收敛），真机项（第 3 项）明日推进。
+- **DOI 勘误与 8 篇新增精读（`110` 篇 T1 + `1` 篇 arXiv OA 笔记）**：
+  - 核实 `9ZH947GV`（向量喷管多目视觉测量 MSA）实为 MDPI *Sensors* 2026, 26(1):93，DOI 为 `10.3390/s26010093`，勘误 `.ris`、`2026-11-29_THESIS_OUTLINE_V2_REVISED.md` 并于 `scripts/zotero_attach_pdfs.js` 自动修正 Zotero 字段。
+  - 逐页视觉直读 6 页扫描 PDF `RGPQ2B72`（Goswami & Peshkin 1991）写出 T1 精读；通过官方公开仓储合法下载并通过 `pymupdf` 文本校验 `6` 篇对应已有 Zotero key 的 OA 全文（`BX9DBMSU` 134p GUM、`RKJM3H62` 90p GUM-S1、`UNK2TDF7` 8p Gelfand 2003、`UVEEZPPI` 8p Zhang 2016、`ELBAAQL9` 8p Johannink 2019、`YGB62J3X` 13p Macenski 2022）及 33 页 `arXiv:2501.18037`（Lashkari & Chenouri 2025 自动化测量系统 MSA 统计推断），分别写出原文页码核验精读笔记；同步增补 `arXiv:2501.18037` 至 `.ris`（总计 25 条）。诚实记录 `9ZH947GV`（MDPI）与 `VQEIKP4Q`（Springer/SciOpen）因反爬返回 `curl_rc=22`/HTML 拦截未强行绕过、已清除无效下载；当前 `NOTES_INDEX.md` 共 `110` 篇、`CITATION_MATRIX.md` 覆盖 25 节、Windows Temp 已导出 `110` 条笔记清单与 `6+1` 份 OA PDF（`scripts/zotero_attach_pdfs.js` 待 Zotero Run JavaScript 一键挂接）。
+- **I2 局部视角离线光线投射评分器（零真机）**：
+  - 新增 `scripts/local_view_optimizer.py` 与 `test/test_local_view_optimizer.py`（6 项单测 `6 passed in 1.17s`）：基于 Open3D `RaycastingScene`、归一化 6D 点到面 ICP 信息矩阵 $\lambda_{\min}(J^T J)$ + $\log\det$、结构光正垂高光（`<12°`）惩罚、`move_cost` 与 `workspace_bounds.zones` 硬边界检查，默认使用 `弹仓_装配导出.STL` 并在缺失时回落 `shielding_module.stl`。
+  - 实跑全站位离线基准 `python3 scripts/local_view_optimizer.py --all-stations --out /tmp/local_view_bench.json`（11 个 `validated: true` 站位）：旧试拍 `0@20261119` 可见面积最高（`26.4%`）但名义 `λmin` 仅 `3.052`（最低），验证了面积打分失效；局部优化后 `0@20261120` `λmin` 从 `4.959` 升至 `6.036`、`+23@20261120` 从 `4.722` 升至 `5.848`、`+27@20261120` 从 `5.459` 升至 `6.308`，`-44@20261120` 与 `0@20261119` 分别按工作空间边界拒绝 1 个和 2 个越界候选。
+- **提示词 v3 与大纲/TODO 收敛**：
+  - 新增 `docs/literature/templates/2026-11-29_PAPER_READING_PROMPT_V3.md` 并镜像至 Obsidian `精密光学模块_论文阅读提示词_v3.md`（保留 `v2` 原件）；更新 `PAPER_NOTE_TEMPLATE.md`；在 `2026-11-29_THESIS_OUTLINE_V2_REVISED.md` 明确写入手眼 2 解法、KWR75 法兰 `>6 周` 未到位触发第 5 章降级及 ANSYS 选做三项收敛；更新 `docs/TODO.md` 对应完成状态（不执行 `--rollover`）。
+- **执行模式声明**：本轮全程离线执行，**未连接真机，未启动 Gazebo，零真机运动**。
+
+
