@@ -9,7 +9,7 @@
 
 | 能力 | 接口 | 说明 |
 |---|---|---|
-| 力控模式开关 | `enableForceMode(reference_frame, selection_vector, wrench, mode, limits)` | **直接在控制器内做力控**：给定期望 wrench、柔性轴选择向量、力坐标系、**速度限幅 limits[Vx,Vy,Vz,ωx,ωy,ωz]** |
+| 力控模式开关 | `startForceMode(reference_frame, selection_vector, wrench, mode, limits)` | **直接在控制器内做力控**：给定期望 wrench、柔性轴选择向量、力坐标系、**速度限幅 limits[Vx,Vy,Vz,ωx,ωy,ωz]**（与 `endForceMode()` 配对） |
 | 力控坐标系 | `enum class ForceMode {FIX, POINT, MOTION, TCP}` | 固定系 / 点位系 / 运动方向系 / TCP 系 |
 | 负载与质心 | `setPayload(double mass, const vector3d_t& cog)` | 给控制器设置末端负载质量与**质心（相对法兰）**，内部做重力补偿 |
 | 力传感器清零 | `zeroFTSensor()` | 把当前值存为参考，后续测量减去该参考（tare） |
@@ -39,8 +39,8 @@ eli_driver_->writeServoj(position_commands_, recv_timeout_ * 1000, false, false)
 
 | 路线 | 做法 | 优点 | 代价/风险 | 结论 |
 |---|---|---|---|---|
-| **A 厂商力控模式** | `enableForceMode` 设期望 wrench + 柔性轴 + 速度限幅 | 控制器内闭环、响应快、成熟 | 绕过我们 `execute_assembly_chunks` 的关节速度治理器；需自己加看门狗（力阈值、关节区间、超时） | **作为基线对照**（论文第 5 章的 baseline） |
-| **B 自建导纳（10–50 Hz 切片）** | 读 `/ft_sensor/wrench` → 导纳律算 Δx → 发短 `FollowJointTrajectory` goal | **算法是我们自己的**（论文主体，5.5 节叠加变阻尼 RL 在线调 B）；安全治理器全程生效 | 受 goal 更新延迟限制，需先实测 | **主线方案**（符合"本文方法 vs 基线"的章节结构） |
+| **A 厂商力控模式** | `startForceMode` 设期望 wrench + 柔性轴 + 速度限幅 | 控制器内闭环、响应快、成熟 | 绕过我们 `execute_assembly_chunks` 的关节速度治理器；需自己加看门狗（力阈值、关节区间、超时） | **可选基线对照**（视真机授权情况） |
+| **B 自建导纳（10–50 Hz 切片）** | 读 `/ft_sensor/wrench` + 重力补偿 → 接触状态机 → 分段位置型导纳算 Δx → 发短 `FollowJointTrajectory` goal | **算法是我们自己的**（第 5 章毕业主线；变阻尼 RL 仅保留作仿真/选做扩展）；安全治理器全程生效 | 受 goal 更新延迟限制，需先用 `ft_latency_probe.py` 实测 | **毕业主线方案** |
 | **C 直接 writeServoj 流式** | 自己起节点按 125 Hz 下发 servoj | 延迟最低 | **绕过 ros2_control 与我们全部安全闸**，违反执行安全契约 | **不采用** |
 
 **决策**：主线走 **B（自建位置型导纳）**，A 作为**对照基线**，C 不采用。
@@ -70,7 +70,7 @@ eli_driver_->writeServoj(position_commands_, recv_timeout_ * 1000, false, false)
 ```text
 · 手册 3.6.6 描述的是控制器能力，**没有写是否选配/授权**；我们这台是否启用未知
 · 基于关节力矩的 TCP 力估计精度远低于外置传感器（摩擦、模型误差，量级十几 N），
-  对比 KWR75 的准度 0.5 %FS（≈2.5 N / 3.5 N·m）→ **它不能替代 KWR75**
+  对比 KWR75 的准度 0.5 %FS（≈2.5–3.5 N / 0.09 N·m，额定力矩 18 N·m）→ **它不能替代 KWR75**
 · 我们的 ROS 驱动**没有暴露力控指令**（只有 tcp_fts_sensor 只读接口），
   所以启用它只能走 SDK（C++）或示教器，不能走我们的 ROS 栈
 ```
@@ -110,7 +110,8 @@ eli_driver_->writeServoj(position_commands_, recv_timeout_ * 1000, false, false)
 ## 6. 与论文结构的关系
 
 ```text
-第 5 章 力控：基线 = 厂商力控模式（A）；本文方法 = 自建导纳 + 变阻尼 RL 参数调节（B，位移残差仅作可选对照）
-             对照指标：插入成功率、力峰值、分段用时、位置/角度残差
-这样"基线 vs 方法"是同一台机器人、同一工件、同一间隙下的对照，证据强度最高。
+第 5 章 力控（见 2026-11-29_THESIS_OUTLINE_V2_REVISED.md §5.6）：
+  基线 A1 = 固定位姿开环重复性下界；A2 = 逐次视觉引导直插真实基线（可选增设厂商力控对照）
+  本文主线 B = KWR75 重力补偿 + 接触状态机 + 分段位置型导纳（变阻尼 RL 降级为仿真/选做扩展）
+  对照指标：插入成功率、力/力矩峰值、分段用时、到位/转正残差
 ```

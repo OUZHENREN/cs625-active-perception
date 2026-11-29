@@ -9,8 +9,9 @@ world → base_link                                  世界与机械臂基座
 base_link → shoulder_link → upperarm_link → forearm_link
           → wrist_1_link → wrist_2_link → wrist_3_link
           → flange ├→ tool0（identity，夹爪/相机挂在这里）
+                   │        └→ camera_mount_link → camera_link ├→ camera_depth_optical_frame
+                   │                                             └→ camera_color_optical_frame
                    └→ my_end_effector_link（TCP，xyz=(−0.046, 0, 0.353)）
-base_link → camera_link → camera_depth_optical_frame
 ```
 
 ```text
@@ -39,7 +40,7 @@ base_link → camera_link → camera_depth_optical_frame
 | `/io_and_status_controller/robot_mode` | 7=RUNNING |
 | `/io_and_status_controller/robot_task_running` | 外部控制程序是否在跑 |
 | `/speed_scaling_state_broadcaster/speed_scaling` | 速度滑条（0 = 程序暂停） |
-| `/energetic_controller` 相关动作 | `arm_controller/follow_joint_trajectory` |
+| `/eli_ros2_control_node` / 动作接口 | `arm_controller/follow_joint_trajectory`（仿真为 `/joint_trajectory_controller/follow_joint_trajectory`） |
 
 ## 4. 力矩与传感
 
@@ -52,8 +53,8 @@ base_link → camera_link → camera_depth_optical_frame
 
 | 话题 | 说明 |
 |---|---|
-| `/sensors/camera/points` | 归一化点云（面板 3D 场景订阅，抽稀绘制） |
-| 品牌原始话题 | 只允许出现在 `cs625_sensor_adapter` 内 |
+| `/sensors/camera/points` | 归一化点云（面板 3D 场景与离线/仿真统一契约使用） |
+| 品牌原始话题 `/camera/*` | **真机效率模式现状**：`start_real_stack.sh` 默认 `launch_sensor_adapter:=false`，面板与 `measure_object.py` 直接订阅 `/camera/*`（仅在启用 `cs625_sensor_adapter` 或仿真对照时统一重映射到 `/sensors/camera/*`） |
 
 ## 6. 不变量（违反即报错）
 

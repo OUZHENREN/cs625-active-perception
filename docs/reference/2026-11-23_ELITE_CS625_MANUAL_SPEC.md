@@ -20,7 +20,7 @@
 | **Joint 1 最大速度** | $125^\circ/\text{s}$ ($2.18\text{ rad/s}$) | 基座回转 |
 | **Joint 2 最大速度** | $125^\circ/\text{s}$ ($2.18\text{ rad/s}$) | 大臂俯仰 |
 | **Joint 3 最大速度** | $150^\circ/\text{s}$ ($2.62\text{ rad/s}$) | 肘部摆动 |
-| **Joint 4 最大速度** | $180^\circ/\text{s}$ ($3.14\text{ rad/s}$) | 腕部俯仰（J4 抱闸受损关节，日常运行需严格降速） |
+| **Joint 4 最大速度** | $180^\circ/\text{s}$ ($3.14\text{ rad/s}$) | 腕部俯仰（2026-11-14 曾受损，**已于 2026-11-29 完成抱闸修复**；整机仍守运行降速上限） |
 | **Joint 5 最大速度** | $180^\circ/\text{s}$ ($3.14\text{ rad/s}$) | 腕部偏摆 |
 | **Joint 6 最大速度** | $180^\circ/\text{s}$ ($3.14\text{ rad/s}$) | 末端法兰回转 |
 | **TCP 最大合成速度**| $3.3\text{ m/s}$ | 笛卡尔空间理论最大末端线速度 |
@@ -32,8 +32,8 @@
   <br><em>图 1-1：CS625 机械臂整体结构与各连杆尺寸（手册图 2-1）</em>
 </p>
 
-### 1.2 标准 DH 参数（用于校核 URDF / 运动学求解器）
-手册第 2.1.1 节（表 2-1）给出的官方标准 DH 参数：
+### 1.2 改进型 DH 参数（Modified / Craig DH，用于校核 URDF / 运动学求解器）
+手册第 2.1.1 节（表 2-1）给出的官方改进型 DH 参数（Modified / Craig DH）：
 
 | 关节 Joint | $\theta\text{ [rad]}$ | $a\text{ [m]}$ | $d\text{ [m]}$ | $\alpha\text{ [rad]}$ | 结构对应段 |
 |---|---|---|---|---|---|
@@ -46,7 +46,7 @@
 
 <p align="center">
   <img src="../images/CS625_用户手册_DH坐标系示意图.png" width="650" />
-  <br><em>图 1-2：CS625 标准 DH 坐标系建立示意图（手册图 2-3）</em>
+  <br><em>图 1-2：CS625 改进型 DH（Modified / Craig DH）坐标系建立示意图（手册图 2-3）</em>
 </p>
 
 ---

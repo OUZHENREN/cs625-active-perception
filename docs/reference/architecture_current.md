@@ -1,52 +1,49 @@
-# 当前架构（2026-11-07）
+# 当前架构（2026-11-29 更新）
 
 > 取代已归档的 `architecture.md`（P3/P4 时代的分层描述）。
-> 本文只写**现在真实存在的东西**：包边界、脚本分层、示教链路的 0–18 步（编号 2 已删除）、两种模式。
+> 本文只写**现在真实存在的东西与边界**：12 个 ROS 2 包的真实使用状态、效率模式单一主线，以及已冻结的示教/六模式链路（见 `docs/decisions/ADR-006-efficiency-mainline-and-single-authority.md`）。
 
 ---
 
-## 1. 三层结构
+## 1. 三层结构与诚实现状
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ 任务层（scripts/，不是包）                                    │
-│   安全模式  scripts/resume_teaching.sh                        │
-│   效率模式  scripts/teaching/teaching_debug.py                │
-│   UI       scripts/cs625_panel.py（两模式面板）               │
+│ 任务与UI层（scripts/，当前唯一活跃主线 = 效率模式）           │
+│   效率主入口  scripts/run_task.py + scripts/run_pick_and_place.py │
+│   面板（活跃） scripts/cs625_panel.py → EfficiencyTab（默认页） │
+│   已冻结接口  resume_teaching.sh / teaching_debug.py / SafeTab / │
+│              scripts/cs625_ui.py（不再修改）                  │
 ├──────────────────────────────────────────────────────────────┤
-│ 应用核心（scripts/teaching/）                                 │
-│   teaching_sequence.py   示教链路主体（0–18 步）              │
-│   plan_joint_locked.py   规划（IK + 分支锁 + 速度契约）        │
-│   execute_assembly_chunks.py  分段执行与监控                  │
-│   compliant_insert.py    插入段 effort 监督                   │
-│   assembly_search.py     装配搜索（绕 TCP Y 边转边插）        │
-│   straighten_in_slot.py  槽内分步转平 + 自由转动空间测量      │
-│   rvs_pose_client.py / rvs_fitness.py / pose_library.py       │
-│   pose_math.py / adjust_tcp.py / verify_pose.py 等            │
+│ 执行与视觉脚本核心（scripts/）                                │
+│   measure_object.py        粗/精点云配准（工件+先验）         │
+│   slot_corner_anchor.py    插槽角点+法向锚定                  │
+│   nbv_from_reference.py    已验证站位查表 + 0°交叉核对         │
+│   plan_pose_ik.py / move_tcp_linear.py / execute_assembly_chunks.py │
+│   rehang_after_manual.py / sync_command_position.py / control_health.py │
+│   compliant_insert.py / kwr75_ft_driver.py（十二月力控联调中） │
 ├──────────────────────────────────────────────────────────────┤
-│ ROS 2 包（src/，12 个）                                       │
-│   interfaces / description / sensor_adapter / target_perception│
-│   view_generation / view_evaluation / motion_adapter /         │
-│   task_orchestrator / experiment_tools / simulation /          │
-│   bringup / rviz_panel                                        │
+│ ROS 2 包（src/，12 个，功能状态诚实分级）                      │
+│   [真机活跃使用] interfaces / description / bringup /         │
+│                  motion_adapter                               │
+│   [仿真或工具层] simulation / experiment_tools                │
+│   [离线算法/冻结/未接真实闭环] sensor_adapter(real_stack关闭) / │
+│     target_perception / view_generation / view_evaluation /   │
+│     task_orchestrator / rviz_panel（随六模式冻结）             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**边界规则**：任务层只拼装，不写运动逻辑；应用核心不直接依赖包内部实现；
-包之间只通过消息/服务/动作交互。
+**边界规则**：任务层只拼装配置与脚本调用，安全限速/行程闸统一由 `execute_assembly_chunks.py` 与 `plan_pose_ik.py` 执行；`real` 真机启动时相机直接订阅 `/camera/*`（`launch_sensor_adapter:=false`），传感器抽象包在纯算法/仿真对比链路使用。
 
 ---
 
-## 2. 两种模式（唯一入口）
+## 2. 开发主线与冻结边界（ADR-006）
 
-| 模式 | 入口 | 特征 | 用途 |
+| 路线 | 入口 | 当前状态 | 说明 |
 |---|---|---|---|
-| **安全模式** | `scripts/resume_teaching.sh` | 门检全开、静置 15 s、fitness 门控、位姿库拦截、失败自动重启驱动栈并 `--resume` 续跑 | 演示、取数据、给导师看 |
-| **效率模式** | `scripts/teaching/teaching_debug.py` | 可分阶段、可改速度、可跳静置与门检、每次运行自动归档 `runtime/debug_runs/` | 十一月视觉算法开发、十二月力控实验、MVP 方案 A/B/C 对比 |
-
-**两者跑的是同一条链路**（`teaching_sequence.py`），效率模式只是它的调试外壳。
-六模式（load/unload/full × safe/efficient）的源码按要求**冻结保留**但不作为入口：
-`scripts/run_task.py`、`scripts/run_pick_and_place.py`、`scripts/cs625_ui.py`。
+| **效率模式（主线）** | `scripts/run_task.py` + `scripts/run_pick_and_place.py` + `EfficiencyTab` | **活跃开发中** | 使用 `config/tasks/load_efficient.yaml` + `common.yaml` + ROS 相机；支持 `--phases`/`--until` 分段确认运行 |
+| **示教模式** | `scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` / `SafeTab` | **已冻结** | 底层跑 `scripts/teaching/teaching_sequence.py`（0–18 步 + RVS）；仅作兼容性保留，不再改代码 |
+| **六模式旧界面** | `scripts/cs625_ui.py` / `src/cs625_rviz_panel/` | **已冻结** | ADR-005 后不再作为主入口 |
 
 ---
 
@@ -108,12 +105,12 @@ runtime/debug_runs/<stamp>/             效率模式每次运行的完整归档
 
 ---
 
-## 6. 尚未完成（诚实记录）
+## 6. 尚未完成（诚实记录，2026-11-29）
 
 ```text
-✗ 插入段未在真机完成（371–372 mm 不是物理底部，三面接触，重复性 1.1 mm）
-✗ 槽内转 10° 未验证（脚本已就绪，方向与师兄源码一致，但未在真机跑通）
-✗ 六维力传感器未安装（十二月），B 类指标全部"未采集"
-✓ 自研视觉测量链已接入（2026-11-13）：粗观测带先验 → 精观测带先验，真机 0.14–0.5 mm / ≤0.2°
-! 保护停止后的自动恢复已实现，但仍需人工确认现场
+✗ 插入端到端自动完成待验证：四步插入链已对齐手摆 A1/B，真机尚待 A1/B 二选一与 KWR75 闭环
+✓ J4 抱闸硬件已于 2026-11-29 修复完成，不再阻塞实机测试（仍保留停放回 j4_park_pose 习惯）
+✗ 六维力传感器（KWR75）尚未完成实装后装入实验，十二月推进重力补偿 + 接触状态机 + 分段导纳
+✓ 自研视觉测量链（工件 0.14–0.5 mm + 插槽角点锚定）与离线安全闸均已接通并通过 432 项单元测试
+! 保护停止或手拖切换后统一走 rehang_after_manual.py --apply --accept-drift（不直接 --force 重挂）
 ```

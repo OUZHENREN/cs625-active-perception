@@ -1,6 +1,6 @@
 # CS625 视触融合精密装配 — 文档导航
 
-> 更新：**2026-11-26**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
+> 更新：**2026-11-29**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
 > 旧文档一律保留在 `archive/`，只读，不再维护。
 
 ---
@@ -8,14 +8,11 @@
 ## 一句话状态
 
 ```text
-硬件：Elite CS625 真机 + 图漾 PS800-E1 相机（RVS 仅用于示教链路每次的 T1/T2/T3 观测；插入定位已不依赖它）
-主线：效率模式（`teaching_debug.py`，开发中）+ 示教模式（`resume_teaching.sh`，已冻结）
-已完成：观测 → 抓取 → 抬升 → 转运 → 分级 → 旋转 → 预插入（示教链路真机跑通）；
-        视觉测量链真机 0.14–0.5 mm（粗观测带先验 → 精观测带先验）
-示教位：2026-11-20/24 精拍 **10 个角度**（+27…−44，覆盖率均 ≥0.95，全部 tier 1）；
-效率模式抓取链 2026-11-24 首次端到端打通（粗测→选站→精测→推导→预抓取→下降，到位 0.01 mm）
-未完成：插入到底（三面接触，371–372 mm 不是物理底部，重复性 1.1 mm）、槽内转 10°、六维力（十二月）、
-        规划场景里没有桌子/夹具（自动运动的前置阻塞）、方案 A 真机验收
+硬件：Elite CS625 真机（J4 抱闸已于 2026-11-29 修复）+ 图漾 PS800-E1 相机（效率模式走 ROS 相机 + measure_object / slot_corner_anchor）
+主线：效率模式（run_task.py + run_pick_and_place.py + load_efficient.yaml，面板只在 EfficiencyTab 改动）
+冻结：示教模式（scripts/teaching/*、SafeTab、RVS 链路）与六模式（cs625_ui.py、cs625_rviz_panel）均已冻结
+已完成：效率模式抓取链（0.01 mm 到位）、视觉工件测量（0.14–0.5 mm）与插槽角点锚定、桌台/夹具/相机碰撞建模、432 项离线单测
+未完成：四步插入链真机 A1/B 二选一验证、KWR75 实装与十二月力控闭环（详见 docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md）
 ```
 
 ---
@@ -38,11 +35,11 @@
 | 0f | [`reference/slot_measurement_verdict.md`](reference/slot_measurement_verdict.md) | **插槽识别可用性判定**（重复性✅ / 准确性待一项验证） |
 | 0d | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控实验设计**（手册第 23 条六条经验的力信号映射，第 5 章实验用） |
 | 0c | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | **文献空白与我们的增量点**（手眼残差 / 接触误判率 / 停走节拍）——写论文直接用 |
-| 0b | [`plans/2026-11-26_THESIS_OUTLINE_V2.md`](plans/2026-11-26_THESIS_OUTLINE_V2.md) | **大论文纲要 V2（现行）**：6 章（依据同类硕博论文章法抽样）；现状当基线；NBV=站位先验+受约束局部优化 |
+| 0b | [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：收敛实验口径与十二月力控主线（原 [V2](plans/2026-11-26_THESIS_OUTLINE_V2.md) 保留作基线） |
 | 0 | [`reference/data_map.md`](reference/data_map.md) | **我有哪些数据、放在哪里、怎么读**（力矩/点云/指标/实验归档）——一条命令：`python3 scripts/data_report.py` |
 | 1 | [`agent_memory.md`](agent_memory.md) | **每次开工先扫一遍**：硬规则、当前权威值、安全红线（≤300 行；历史条目见 [`agent_memory_history.md`](agent_memory_history.md)，不必每轮读） |
-| 2 | [`reference/architecture_current.md`](reference/architecture_current.md) | 想知道代码怎么分层、示教链路 0–18 步是什么 |
-| 3 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前**：71 条实机经验（含装配工艺、断联排障、排查顺序、示教位精拍、效率模式抓取链、安全） |
+| 2 | [`reference/architecture_current.md`](reference/architecture_current.md) | 想知道代码怎么分层、12 个包现状与效率/冻结边界 |
+| 3 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前**：87 条实机经验（含装配工艺、断联排障、排查顺序、示教位精拍、效率模式抓取与插入链、安全） |
 | 4 | [`reference/experiment_metrics.md`](reference/experiment_metrics.md) | 要做实验、要出数据之前 |
 | 5 | [`reference/real_cell.md`](reference/real_cell.md) | 换场地、网络异常、开工就绪检查 |
 | 6 | [`manuals/debug/README.md`](manuals/debug/README.md) | **看不到数据时**：相机/ROS 图的常用调试命令，正常输出与失败含义 |
@@ -58,8 +55,8 @@ docs/
 ├── README.md               ← 本页
 ├── agent_memory.md         ← 当前权威值 + 硬规则（精简版，开工必读）
 ├── agent_memory_history.md ← 历史条目存档（只读溯源，不必每轮读）
-├── reference/              ← 现在有效的技术参考（14 份，常用 8 份列在这里）
-│   ├── architecture_current.md      架构 + 链路 0–18 步 + 两模式
+├── reference/              ← 现在有效的技术参考（17 份，常用 8 份列在这里）
+│   ├── architecture_current.md      架构 + 12 包诚实现状 + 主线/冻结边界
 │   ├── experiment_metrics.md        六类 18 项指标体系
 │   ├── real_cell.md                 真机工位 + 就绪检查 + 网络排障
 │   ├── simulation.md                仿真环境（总述/场景生成/保真度）
@@ -67,10 +64,10 @@ docs/
 │   ├── robot_status_codes.md        safety_mode / robot_mode 取值与处置
 │   ├── frames_and_topics.md         TF 链与话题契约
 │   ├── task_pose_derivation.md      任务位姿推导（插槽/插入链）
-│   └── 其余：interfaces / dependencies / project_layout / file_viewer
-├── manuals/                ← 实机经验手册（71 条）+ debug/ 调试命令分册
+│   └── 其余：interfaces / dependencies / project_layout / file_viewer 等
+├── manuals/                ← 实机经验手册（87 条）+ debug/ 调试命令分册
 ├── plans/                  ← 月度计划（YYYY-MM.md，一个月一份；旧月份不重写）
-├── decisions/              ← ADR（含 ADR-005 两模式与插入权威）
+├── decisions/              ← ADR（含 ADR-005 历史记录、ADR-006 效率单一主线）
 ├── worklogs/               ← 工作日志，按月份分目录
 │   ├── 2026-09/  2026-10/  2026-11/
 ├── evidence/               ← 实验证据（P7 的 129 项已于 11-13 随 P7 归档；
@@ -83,31 +80,24 @@ docs/
 
 ---
 
-## 两种模式怎么用
+## 效率模式主线与冻结说明（ADR-006）
 
-### 安全模式（演示 / 取数据）
+### 效率模式（唯一活跃开发主线）
 
 ```bash
 source scripts/source_dev_env.sh --full
-bash scripts/resume_teaching.sh
+python3 scripts/run_task.py --world real --mode efficient --scope load --phases <阶段列表>
+# 或启动控制面板（只在 EfficiencyTab 效率页更新与下发）：
+python3 scripts/cs625_panel.py
 ```
 
-门检全开、静置 15 s、fitness 门控、位姿库拦截；失败会自动重启驱动栈，
-并从"最后成功阶段"续跑（`runtime/teaching_run_state.json`）。
+每步按需分阶段执行，配置单一权威源位于 `config/tasks/common.yaml` 与 `config/tasks/load_efficient.yaml`。
+每次运行自动记录至 `runtime/experiments/<时间戳>/`（归档到 `~/cs625_experiment_archive`）。
 
-### 效率模式（十一月视觉开发 / 十二月力控）
+### 已冻结路径（不再修改）
 
-```bash
-python3 scripts/teaching/teaching_debug.py --stage 5            # 只跑预抓取
-python3 scripts/teaching/teaching_debug.py --from 12 --to 13    # 只跑旋转+下降
-python3 scripts/teaching/teaching_debug.py --stage 14 --repeat 3 --no-settle
-```
-
-每次运行归档到 `runtime/debug_runs/<时间戳>/`（params / log / captures / effort / result）。
-`result.json` 已按六类 18 项指标建好字段，无传感器的项写 `未采集`。
-
-**两种模式跑的是同一条链路**（`scripts/teaching/teaching_sequence.py`）。
-六模式源码（`run_task.py` / `run_pick_and_place.py` / `cs625_ui.py`）**冻结保留**，不再作为入口。
+- **示教模式**：`scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` / `teaching_sequence.py` / `cs625_panel.py` `SafeTab`（底层使用 RVS，不再改代码）。
+- **六模式**：`scripts/cs625_ui.py` / `src/cs625_rviz_panel/`（按 ADR-005 冻结保留，不再作为入口）。
 
 ---
 
@@ -116,9 +106,9 @@ python3 scripts/teaching/teaching_debug.py --stage 14 --repeat 3 --no-settle
 | # | 任务 | 说明 |
 |---|---|---|
 | ① | 开工 · 真机 | 驱动栈 + MoveIt + 四项门 |
-| ② | 安全模式 · 示教 | `resume_teaching.sh` |
-| ③ | 效率模式 · 调试 | `teaching_debug.py --interactive` |
-| ④ | 面板 · 两模式（4K） | `cs625_panel.py` |
+| ② | 安全模式 · 示教 | `resume_teaching.sh`（已冻结） |
+| ③ | 效率模式 · 调试 | `teaching_debug.py --interactive`（旧示教调试外壳，已冻结） |
+| ④ | 面板 · 效率页（4K，示教页已冻结） | `cs625_panel.py`（默认效率页，只在 `EfficiencyTab` 改动） |
 | ⑤ | 自检 · 离线 | pytest + 文档一致性 + 环境 |
 | ⑥ | DSH · 启动/打开界面 | 复用已在跑的 dsh web 实例 |
 | ⑦ | 相机 · 查看/换档 | `camera_view.py`（只碰相机，不碰机械臂/夹爪） |
@@ -127,9 +117,9 @@ python3 scripts/teaching/teaching_debug.py --stage 14 --repeat 3 --no-settle
 | ⑩ | 续跑 · 效率入口 | `resume_task.sh`（读 run_task_resume.json） |
 | ⑪ | 回停车位姿 · J4 安全位 | `goto_park_pose.py --execute` |
 | ⑫ | 记录停车位姿 | `goto_park_pose.py --record` |
-| ⑮ | 到插槽精观测位 · 示教 S0（`goto_slot_fine.py`，安全区间内不分段） | 粗→精观测换位 |
-| ⑭ | 切回远程后：校正记忆 + 重挂为运动中（`rehang_after_manual.py`） | 示教器切本地 + 手拖过之后的必做动作 |
 | ⑬ | 回工件粗观测位 · 效率模式起点 | `goto_workpiece_coarse.py --execute` |
+| ⑭ | 切回远程后：校正记忆 + 重挂为运动中（`rehang_after_manual.py`） | 示教器切本地 + 手拖过之后的必做动作（需时带 `--apply --accept-drift`） |
+| ⑮ | 到插槽精观测位 · 示教 S0（`goto_slot_fine.py`，安全区间内不分段） | 粗→精观测换位 |
 
 ---
 

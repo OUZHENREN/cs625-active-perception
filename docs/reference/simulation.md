@@ -42,7 +42,9 @@ python3 scripts/build_sim_world.py --out-world src/cs625_simulation/worlds/cs625
 
 生成器打印拟合表：每个模型的**包围盒中心**对实测参考点的偏差，偏差 >20 mm 会显式警告。
 
-### 2.2 必须由实测固定的量
+### 2.2 必须由实测固定的量（含 2026-11-29 主线/历史口径对照）
+
+> **权威口径提示（ADR-006）**：下表 `slot_origin`（`1.241629, 0.181709, 0.443245`）及 §2.3 为早期 RVS / 六模式生成世界时的记录；当前效率模式主线的插入链四步位姿与 `A1`/`B` 候选均以 `config/tasks/common.yaml` 为唯一权威源（`slot_origin` 待 A1/B 二选一真机定案后同步）。
 
 | 量 | 值 | 备注 |
 |---|---|---|
@@ -55,9 +57,10 @@ python3 scripts/build_sim_world.py --out-world src/cs625_simulation/worlds/cs625
 
 每次任务重新测的只有**工件初位姿**（每抓一次都不一样），其余是恒定量。**坐标口径（10-20 日志的第一条经验）**：法兰 → 工具 TCP 为 (-46, 0, 353) mm（师兄工具实测）；工件模型原点 → 几何中心偏移 (10.5, -215, -105.2) mm（box.ply 尺寸 131 x 430 x 222 mm；T_b_tcp 平移 (-4, -215, -411) mm → T_center_tcp ≈ (-14.5, 0, -305.8) mm）。这两条分别造成过 **353 mm** 和 **约 16 cm** 的系统偏差，且两次都被先误判成"视觉算错/手眼标定错"。URDF 现状（2026-10-24 起）：工具换成 夹持机构0920.STL（法兰系导出，X ±147.285、Z -7.0..+207.0 mm，flange→my_end_effector_link 零偏移），但 `config/handeye/tcp_to_camera.json` 仍保存 T_flange_tcp = (-0.046, 0, 0.353)，而 URDF 里 camera_color_optical 距 eef 只有 (0.0970, 0.0422, 0.0975) m（约 0.14 m），与 T_tcp_cam 平移 0.296 m 相差约 0.16 m。两链数值对比（基准位姿 1.044,-0.011,0.726、四元数 [-0.059, 0.938, 0.060, 0.336]、槽心 1.241629,0.181709,0.443245）：`T_base_tcp @ T_tcp_cam` → 相机 0.769, -0.018, 0.834，到槽心 0.645 m、光轴夹角 14.9°；`T_base_tcp @ T_flange_cam` → 1.024, 0.039, 0.592，到槽心 0.300 m、25.7°。这条口径已于 **2026-11-10 验明**：正确链路是 `T_base_tcp @ T_tcp_cam`，两姿态一致性 0.19 mm / 0.71 mm（误差上界 ≈2.7 mm）；"0.16 m" 是法兰系安装位与 TCP 系 `T_tcp_cam` 的记账差，不是标定错（见 `pose_conventions.md` §4.1、`agent_memory.md` §131）。
 
-### 2.3 中转点与插槽位姿链（装入/取出共用）
+### 2.3 中转点与插槽位姿链（早期 RVS/六模式记录，现行数值以 `config/tasks/common.yaml` 为准）
 
 ```text
+# 以下为 10-24 六模式实测记录（历史世界基准；现行效率模式主线见 config/tasks/common.yaml）
 transit       = 0.95, 0.45, 0.55            ← 现在生效的值（12 个候选点里选出）
 transit 朝向  = [-0.4835, 0.8753, 0.0075, 0.0018]   ← 沿用抓取朝向
 原始定义      = 0.95, 0.45, 0.35  → 带工件规划 code 99999（无解）；抬高到 0.55 → 212 点、真机 4 段成功
@@ -354,7 +357,7 @@ URDF: flange --(xyz=0)--> tool0 --> 夹爪；flange --(−0.046,0,0.353)--> my_e
 SRDF tip = my_end_effector_link；/tcp_pose_broadcaster/pose 发布的就是它的位姿
 → 所有任务位姿（pre_grasp / insert / baseline …）都是【法兰位姿】，不存在 207 mm 换算错误
 pre_insert 工具网格与夹具顶梁的接触点 (1.2494, 0.0022, 0.3653)
-vendor 描述的 camera_link 占位盒（3×5×2 cm）在 insert 路径上会撞夹具 → 应用描述已删除该盒
+camera_link 碰撞体说明：早期曾因 vendor 描述的占位盒在 insert 路径上撞夹具而整体删除；2026-11-29 已在 `cs625_camera_extension.xacro` 中仅对真机（`<xacro:unless value="${sim_ignition}">`）恢复实际尺寸 `0.030 × 0.080 × 0.030 m` 碰撞盒，并在 `cs625_active_perception.srdf` 中对 `camera_mount_link`/`tool0`/`wrist_3_link` 添加自碰撞豁免
 ```
 
 ### 3.8 完全没建模的部分
