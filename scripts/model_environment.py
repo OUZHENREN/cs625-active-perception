@@ -68,7 +68,7 @@ sys.stdout.reconfigure(line_buffering=True)
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 INTRINSICS_PATH = REPO_ROOT / "config/real/camera_intrinsics.json"
 HAND_EYE_PATH = REPO_ROOT / "config/handeye/tcp_to_camera.json"
-UNLOAD_CONFIG_PATH = REPO_ROOT / "config/unload_real.yaml"
+UNLOAD_CONFIG_PATH = REPO_ROOT / "config/tasks/common.yaml"
 SCENE_MODEL_SCRIPT = REPO_ROOT / "scripts/build_scene_model.py"
 
 # --- gate thresholds (defaults; the CLI may override each one) --------------
@@ -293,7 +293,7 @@ def read_json(path: pathlib.Path) -> dict:
 
 
 def read_reference_poses(path: pathlib.Path) -> dict:
-    """Read the fixed slot / inserted-workpiece poses from config/unload_real.yaml."""
+    """Read the fixed slot / inserted-workpiece poses from config/tasks/common.yaml."""
 
     import yaml  # local import: keeps `import model_environment` light
 
@@ -805,10 +805,10 @@ def build_model(arguments) -> tuple[int, dict | None]:
         "voxel_band_m": arguments.band,
         "collision_voxel_count": total_boxes,
         "slot": {**slot_current,
-                 "source": "config/unload_real.yaml slot_origin / slot_origin_q "
+                 "source": "config/tasks/common.yaml slot_origin / slot_origin_q "
                            "(RobotVisionSuite calibration, fixture mechanically fixed)"},
         "box_in_slot": {**box_current,
-                        "source": "config/unload_real.yaml box_in_slot / box_in_slot_q"},
+                        "source": "config/tasks/common.yaml box_in_slot / box_in_slot_q"},
         "workpiece": {**workpiece_current, "source": WORKPIECE_POSE["source"]},
         "tables": tables,
         "collisions": collisions,

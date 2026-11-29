@@ -883,7 +883,7 @@ class Runner(Node):
                 if position is not None and start_position is not None:
                     if abs(position - start_position) > 1.0:
                         moved = True
-                if status.get("state") == 0 and position is not None and abs(position - width_mm) <= 1.0:
+                if status.get("state") in (0, 2) and position is not None and abs(position - width_mm) <= 5.0:
                     return True
                 time.sleep(0.6)
             if not moved:
@@ -2421,7 +2421,7 @@ COMMON_CONFIG = REPO / "config" / "tasks" / "common.yaml"
 SLOT_REFERENCE = REPO / "runtime" / "slot_reference_verified.json"
 SLOT_TILT_DEG = -10.0          # 进槽姿态（2026-11-04：无倾斜下降会撞槽口）
 PRE_INSERT_EXTRA_M = 0.100     # 预插入再抬高 100 mm（2026-11-04 所有者要求）
-INSERT_TOOL_X_BACKOFF_M = 0.010  # 与抓取同一套 3 mm 级表面余量
+INSERT_TOOL_X_BACKOFF_M = 0.0  # 2026-11-29 置 0：11-27 目视已判定 +10 mm 工具 x 偏移（A2=1.1805）偏大；A1(1.1706) vs 手摆 B 待复工目视定案
 
 
 def _retract_along_tool_x(pose, distance: float):
@@ -3291,6 +3291,13 @@ def main() -> int:
                                f" {detail(goal, points)}")
             elif kind == "cartesian":
                 chain = reference_insert_chain()
+                active_insert = np.asarray(chain.get("insert", (cfg.insert, cfg.pre_insert_q))[0], float)
+                if "pre_insert" in chain and "insert" in chain:
+                    delta_vec = active_insert - np.asarray(chain["pre_insert"][0], float)
+                    norm = float(np.linalg.norm(delta_vec))
+                    active_axis = (delta_vec / norm) if norm > 1e-9 else cfg.advance_axis
+                else:
+                    active_axis = cfg.advance_axis
                 if name == "lift":
                     xyz = current_tcp() + np.array([0, 0, cfg.lift_total_mm / 1000.0])
                     quat = cfg.grasp_q
@@ -3305,7 +3312,7 @@ def main() -> int:
                     xyz, quat = chain.get("straighten", (cfg.insert, cfg.insert_q))
                     speed = cfg.assembly_velocity_scale
                 else:  # withdraw
-                    xyz = current_tcp() - cfg.advance_axis * (cfg.safe_clear_mm / 1000.0)
+                    xyz = current_tcp() - active_axis * (cfg.safe_clear_mm / 1000.0)
                     quat = chain.get("straighten", (cfg.insert, cfg.insert_q))[1]
                     speed = cfg.assembly_velocity_scale
                 profile = profile_for(cfg.speeds, name, speed,
@@ -3313,7 +3320,7 @@ def main() -> int:
                 # The handle band is defined along the insertion axis, so the
                 # same band serves the retreat (distance grows) and the re-entry
                 # (distance shrinks).
-                band = (cfg.insert, cfg.advance_axis)
+                band = (active_insert, active_axis)
                 # Inside the slot the per-side clearance (~1 mm) is smaller than the
                 # collision-mesh error, so a collision check would reject a motion the
                 # real cell performs every time (the slot walls guide it).  Tight

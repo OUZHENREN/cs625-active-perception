@@ -65,11 +65,15 @@ def workpiece_clearance(target_xyz, measurement_path=None):
     candidates = []
     if measurement_path:
         candidates.append(pathlib.Path(measurement_path))
-    latest = repo / "runtime" / "measurements"
-    candidates.extend(sorted(latest.glob("eff*_fine*.json"), key=os.path.getmtime,
-                             reverse=True))
-    candidates.extend(sorted(latest.glob("workpiece*_fine*.json"), key=os.path.getmtime,
-                             reverse=True))
+    else:
+        latest = repo / "runtime" / "measurements"
+        latest_wp = latest / "workpiece_latest.json"
+        if latest_wp.exists():
+            candidates.append(latest_wp)
+        candidates.extend(sorted(latest.glob("eff*_fine*.json"), key=os.path.getmtime,
+                                 reverse=True))
+        candidates.extend(sorted(latest.glob("workpiece*_fine*.json"), key=os.path.getmtime,
+                                 reverse=True))
     for path in candidates:
         try:
             payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -155,8 +159,12 @@ def main() -> int:
 
     node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose", _on_pose, 10)
     client = node.create_client(GetCartesianPath, "/compute_cartesian_path")
-    while not client.wait_for_service(timeout_sec=1.0):
-        pass
+    if not client.wait_for_service(timeout_sec=10.0):
+        print("NO_CARTESIAN_SERVICE: /compute_cartesian_path unavailable")
+        node.destroy_node()
+        rclpy.shutdown()
+        return 3
+    executor_script = str(pathlib.Path(__file__).resolve().parent / "execute_assembly_chunks.py")
 
     def read_pose():
         """Wait for a *fresh* sample; a cached message made the loop repeat itself."""
@@ -212,7 +220,7 @@ def main() -> int:
         with open("/tmp/mtl.json", "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         run = subprocess.run(
-            ["python3", "-u", "scripts/execute_assembly_chunks.py", "/tmp/mtl.json",
+            [sys.executable, "-u", executor_script, "/tmp/mtl.json",
              "--time-scale", str(time_scale), "--dwell", str(dwell),
              "--goal-tolerance", "0.002"],
             capture_output=True)
@@ -224,7 +232,12 @@ def main() -> int:
         print(f"ROTATED {rotate_deg:+.1f} deg in place")
         return 0
 
+    step_count = 0
     while True:
+        step_count += 1
+        if step_count > 50:
+            print("MAX_STEPS_EXCEEDED: stopped after 50 linear steps")
+            return 4
         current, quat = read_pose()
         if current is None:
             print("NO_POSE")
@@ -274,8 +287,9 @@ def main() -> int:
         rclpy.spin_until_future_complete(node, future, timeout_sec=20)
         result = future.result()
         points = result.solution.joint_trajectory.points if result else []
-        if not points:
-            print(f"PLAN_FAIL fraction={result.fraction if result else '?'}")
+        fraction = float(result.fraction) if result else 0.0
+        if not points or fraction < 0.98:
+            print(f"PLAN_FAIL fraction={fraction:.3f} (< 0.98)")
             return 3
         trajectory = result.solution.joint_trajectory
         payload = {
@@ -289,7 +303,7 @@ def main() -> int:
         with open("/tmp/mtl.json", "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         run = subprocess.run(
-            ["python3", "-u", "scripts/execute_assembly_chunks.py", "/tmp/mtl.json",
+            [sys.executable, "-u", executor_script, "/tmp/mtl.json",
              "--time-scale", str(time_scale), "--dwell", str(dwell),
              "--goal-tolerance", "0.002"],
             capture_output=True,

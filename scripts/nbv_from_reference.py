@@ -194,6 +194,20 @@ def auto_station(target_pose: dict, execute: bool) -> int:
     return 0 if verify.returncode == 0 else 5
 
 
+def compute_translated_tcp(
+    camera_pos: np.ndarray,
+    current_camera_R: np.ndarray,
+    T_tcp_cam: np.ndarray,
+) -> np.ndarray:
+    """保持当前工具姿态平移相机到 camera_pos，返回对应 TCP 世界坐标。
+
+    由 T_base_tcp = T_base_cam @ inv(T_tcp_cam) 得：
+        p_tcp = p_cam + R_cam @ t_cam_to_tcp
+    """
+    t_cam_tcp = np.linalg.inv(np.asarray(T_tcp_cam, dtype=float))[:3, 3]
+    return np.asarray(camera_pos, dtype=float) + np.asarray(current_camera_R, dtype=float) @ t_cam_tcp
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference-measurement", default=str(
@@ -320,63 +334,28 @@ def main() -> int:
     print("目标 TCP", np.round(tcp, 4), "四元数", np.round(quat, 5))
 
 
-    # 位置保持不变（相对视角的关键），姿态只要求"光轴指向工件中心"，滚转自由：
-    # 沿用手眼基准滚转会逼出不可达的腕部构型（实测规划直接 code 99999）。
-    camera_pos = T_base_cam_now[:3, 3]
-    centre = T_base_obj_now[:3, :3] @ ((bbox[0] + bbox[1]) / 2) + T_base_obj_now[:3, 3]
-    axis = centre - camera_pos
-    axis /= np.linalg.norm(axis)
-    # 姿态：从【当前相机姿态】做最短弧摆动到"光轴指向工件"，保持滚转不变，
-    # 这样腕部构型离当前最近、最容易可达（实测"按 look-at 重建"会全不可达）。
-    handeye_now = json.loads(HAND_EYE.read_text())
-    T_tcp_cam_now = np.array(handeye_now["T_tcp_cam"])
-    current_tcp = nbv.read_tcp()
-    current_camera = current_tcp @ T_tcp_cam_now
-    current_axis = current_camera[:3, :3][:, 2]
-    cross = np.cross(current_axis, axis)
-    sine = float(np.linalg.norm(cross))
-    cosine = float(np.dot(current_axis, axis))
-    swing = (np.eye(3) if sine < 1e-9
-             else R.from_rotvec(cross / sine * np.arctan2(sine, cosine)).as_matrix())
-    # 【安全限幅】自动 NBV 只做"小幅微调"：如果为了到目标视角需要大幅改构型
-    # （任一关节 > 25° 或整臂合计 > 1.0 rad），一律不动，交人工摆位。
-    # 2026-11-13 两次自碰撞/急停都是在"自动大幅改构型"时发生的。
-    current_positions = None
-    try:
-        import rclpy as _rclpy
-        from rclpy.node import Node as _Node
-        from sensor_msgs.msg import JointState as _JS
-        _rclpy.init()
-        _node = _Node("nbv_limit_check")
-        _state = {}
-        _node.create_subscription(_JS, "/joint_states",
-                                  lambda msg: _state.setdefault("j", msg), 10)
-        import time as _time
-        _deadline = _time.time() + 5
-        while _time.time() < _deadline and "j" not in _state:
-            _rclpy.spin_once(_node, timeout_sec=0.2)
-        if "j" in _state:
-            current_positions = dict(zip(_state["j"].name, _state["j"].position))
-        _node.destroy_node()
-        _rclpy.shutdown()
-    except Exception as _error:  # noqa: BLE001
-        print(f"读当前关节失败：{_error}")
-
-    tried = []
     # ===== 换视角必须先"平移"、不许"转腕"（agent_memory 137）=====
     # 相机在 TCP 后方约 0.3 m：转腕等于把相机甩出大圆弧，既危险又对视野没帮助。
     # 正确做法：保持当前工具姿态，用【前三轴】把相机整体平移过去。
+    camera_pos = T_base_cam_now[:3, 3]
     handeye_now = json.loads(HAND_EYE.read_text())
     T_tcp_cam_now = np.array(handeye_now["T_tcp_cam"])
     current_tcp = nbv.read_tcp()
+    if current_tcp is None:
+        print("读不到当前 TCP 位姿（/tcp_pose_broadcaster/pose），拒绝换位")
+        return 2
     current_camera = current_tcp @ T_tcp_cam_now
-    t_tcp_cam = np.linalg.inv(T_tcp_cam_now)[:3, 3]
-    tcp_target_translate = camera_pos - current_camera[:3, :3] @ t_tcp_cam
+    tcp_target_translate = compute_translated_tcp(
+        camera_pos, current_camera[:3, :3], T_tcp_cam_now)
+    jump_m = float(np.linalg.norm(tcp_target_translate - current_tcp[:3, 3]))
     print("平移目标 TCP", np.round(tcp_target_translate, 4),
-          "（姿态保持当前，前三轴负责移动）")
+          f"（姿态保持当前，位移 {jump_m * 1000:.1f} mm）")
     if not args.execute:
         print("（未执行）")
         return 0
+    if jump_m > 0.25:
+        print(f"REFUSED: 目标平移 {jump_m:.3f} m > 0.250 m 上限，拒绝盲目平移")
+        return 3
     move = subprocess.run(
         [sys.executable, str(REPO / "scripts" / "move_tcp_linear.py"),
          f"{tcp_target_translate[0]:.4f}", f"{tcp_target_translate[1]:.4f}",

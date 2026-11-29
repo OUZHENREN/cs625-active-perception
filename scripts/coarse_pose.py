@@ -224,19 +224,31 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
     for item in attempts[:3]:
         item["matrix"] = multiscale_icp(cad_points, points, item["matrix"],
                                         scales=(0.006, 0.003, 0.002))
+        item["overall"] = _coverage(points, cad_points, item["matrix"])
         item["handle"] = (handle_coverage(points, cad_points, item["matrix"], bbox_min, bbox_max,
                                           feature_region=feature_region) if use_feature else item["overall"])
-        item["overall"] = _coverage(points, cad_points, item["matrix"])
     attempts.sort(key=lambda item: (item["handle"], item["overall"]), reverse=True)
     best = attempts[0]
     second = attempts[1]["handle"] if len(attempts) > 1 else 0.0
+    valid = bool(best["handle"] >= required_handle)
+    best_r = R.from_matrix(np.array(best["matrix"][:3, :3], dtype=float, copy=True))
+    distinct_scores = [
+        item["handle"] for item in attempts[1:]
+        if np.degrees((best_r.inv() * R.from_matrix(
+            np.array(item["matrix"][:3, :3], dtype=float, copy=True))).magnitude()) > 45.0
+    ]
+    distinct_second = max(distinct_scores) if distinct_scores else None
+    ambiguous = bool(use_feature and (
+        (not valid) or (distinct_second is not None and (best["handle"] - distinct_second) < 0.10)
+    ))
     return {
         "matrix": best["matrix"],
         "chosen": f"start{best['start']}/{best['variant']}",
         "handle_score": round(best["handle"], 3),
         "handle_margin": round(best["handle"] - second, 3),
         "overall": round(best["overall"], 3),
-        "valid": bool(best["handle"] >= required_handle),
+        "valid": valid,
+        "ambiguous": ambiguous,
         "attempts": [{k: (round(v, 3) if isinstance(v, float) else v)
                       for k, v in item.items() if k != "matrix"} for item in attempts],
     }
@@ -434,8 +446,10 @@ def _coverage(points: np.ndarray, cad_points: np.ndarray, transformation: np.nda
     # 覆盖率 = "观测点里有多少落在模型附近"，但【先剔掉远离模型的点】。
     # 直接用全部裁剪点会把背景/桌面残留算成覆盖率（实测同一位姿：全部 0.306、近模型 0.961）；
     # 反过来用"模型点被覆到多少"又永远到不了 1（背面本来就看不到，实测只有 0.90）。
-    # 所以取两者的折中：先按 20 mm 剔背景，再算观测→模型的命中率。
-    keep = np.asarray(observed.compute_point_cloud_distance(template)) <= max(0.02, threshold_m * 2)
+    # 所以取两者的折中：先变换到物体坐标系，按 20 mm 剔背景，再算观测→模型的命中率。
+    observed_obj = o3d.geometry.PointCloud(observed)
+    observed_obj.transform(np.linalg.inv(transformation))
+    keep = np.asarray(observed_obj.compute_point_cloud_distance(template)) <= max(0.02, threshold_m * 2)
     if keep.sum() >= 1000:
         observed = observed.select_by_index(np.flatnonzero(keep))
     evaluation = o3d.pipelines.registration.evaluate_registration(
@@ -752,6 +766,7 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                 "handle_margin": solved["handle_margin"],
                 "overall": solved["overall"],
                 "valid": solved["valid"],
+                "ambiguous": solved["ambiguous"],
                 "attempts": solved["attempts"][:6],
             }
         observed = _prepared_cloud(points, 0.006)
@@ -834,6 +849,7 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                 "handle_margin": solved["handle_margin"],
                 "overall": solved["overall"],
                 "valid": solved["valid"],
+                "ambiguous": solved["ambiguous"],
                 "attempts": solved["attempts"][:6],
             }
             result["position_note"] = ("多起点求解（扶手覆盖率选解）"

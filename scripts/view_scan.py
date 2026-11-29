@@ -55,7 +55,8 @@ def look_at(position: np.ndarray, target: np.ndarray) -> np.ndarray:
     if np.linalg.norm(right) < 1e-6:
         right = np.array([1.0, 0.0, 0.0])
     right /= np.linalg.norm(right)
-    return np.column_stack([right, np.cross(right, forward), forward])
+    down = np.cross(forward, right)
+    return np.column_stack([right, down, forward])
 
 
 def candidates(centre: np.ndarray, distance: float, azimuths, elevations) -> list[dict]:
@@ -78,7 +79,7 @@ def candidates(centre: np.ndarray, distance: float, azimuths, elevations) -> lis
 
 
 def visible_pixels(T_cam_object: np.ndarray, bbox, cad: np.ndarray,
-                   width: int = 1280, height: int = 960) -> dict:
+                   width: int = 1280, height: int = 960, bin_px: int = 4) -> dict:
     """z-buffer 统计每个 bbox 面真正可见的像素数（带遮挡）。
 
     之前用"面朝相机就算可见"，结果是几乎所有候选都拿满分、排不出差别；
@@ -97,16 +98,19 @@ def visible_pixels(T_cam_object: np.ndarray, bbox, cad: np.ndarray,
     v = (fy * points_cam[:, 1] / np.maximum(z, 1e-6) + cy).astype(int)
     inside = front & (u >= 0) & (u < width) & (v >= 0) & (v < height) & on_surface
 
-    pixel = v * width + u
-    depth = np.where(inside, z, np.inf)
-    order = np.argsort(depth)
-    pixel_sorted = pixel[order]
-    _, first = np.unique(pixel_sorted, return_index=True)   # 每个像素最近的那个点
-    nearest = order[first]
+    valid_idx = np.flatnonzero(inside)
     counts = np.zeros(6, dtype=int)
-    for index in nearest:
-        counts[face[index]] += 1
-    names = ["-x", "+x", "-y", "+y", "-z", "+z"]
+    if len(valid_idx) > 0:
+        step = max(1, int(bin_px))
+        grid_w = width // step + 1
+        pixel = (v[valid_idx] // step) * grid_w + (u[valid_idx] // step)
+        order = np.argsort(z[valid_idx])
+        pixel_sorted = pixel[order]
+        _, first = np.unique(pixel_sorted, return_index=True)
+        nearest = valid_idx[order[first]]
+        for index in nearest:
+            counts[face[index]] += 1
+    names = ["-x", "-y", "-z", "+x", "+y", "+z"]
     return {name: int(counts[i]) for i, name in enumerate(names)}
 
 

@@ -116,6 +116,26 @@ def row_is_credible(row: dict, coarse_stage: bool) -> bool:
     return bool(row.get("pose_valid", True)) and bool(check.get("valid", True))
 
 
+def aggregate_template_pose(credible_rows: list[dict]) -> dict:
+    """融合多组模板位姿：平移取中位，姿态取离中位平移最近的一组。"""
+    from scipy.spatial.transform import Rotation as _R
+    tpl_trans = np.array([row["pose_base"]["translation"] for row in credible_rows], dtype=float)
+    template_t = np.median(tpl_trans, axis=0)
+    nearest = int(np.argmin(np.linalg.norm(tpl_trans - template_t, axis=1)))
+    quat = np.array(
+        _R.from_quat(credible_rows[nearest]["pose_base"]["quaternion"]).as_quat(),
+        dtype=float,
+    )
+    return {
+        "translation": [round(float(v), 5) for v in template_t],
+        "quaternion": [round(float(v), 6) for v in quat.tolist()],
+        "per_group_translation": [
+            [round(float(v), 5) for v in row["pose_base"]["translation"]]
+            for row in credible_rows
+        ],
+    }
+
+
 def row_degenerate_reason(row: dict) -> str:
     """说清楚一组为什么不可信（不要再把所有情况都叫"退化"）。"""
     axis = row.get("unconstrained_axis_obj")
@@ -545,8 +565,8 @@ def main() -> int:
         verdict = "REFUSE"
         reasons.append(f"姿态重复性 {rotation_spread:.2f}° > {max_rotation}")
 
-    # 成功则把这次结果存成"下次的先验"
-    if verdict == "OK":
+    # 成功则把这次结果存成"下次的先验"（仅限工件测量，不能让插槽覆盖工件先验）
+    if verdict == "OK" and args.preset == "workpiece":
         try:
             prior_file = REPO / "runtime" / "measurements" / "workpiece_prior.json"
             prior_file.write_text(json.dumps({
@@ -557,12 +577,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             pass
 
-    # 融合模板位姿：平移取各组中位；姿态取与中位平移最接近的那一组
-    # （姿态本身一致到 0.02–0.08°，不需要做四元数平均这种易错操作）
-    tpl_trans = np.array([row["pose_base"]["translation"] for row in credible_rows])
-    template_t = np.median(tpl_trans, axis=0)
-    nearest = int(np.argmin(np.linalg.norm(tpl_trans - template_t, axis=1)))
-    template_Rs = [R.from_quat(credible_rows[nearest]["pose_base"]["quaternion"]).as_matrix()]
+    template_pose = aggregate_template_pose(credible_rows)
 
     summary = {
         "stamp": stamp,
@@ -576,14 +591,7 @@ def main() -> int:
         # "中心 − 模板中心"反算 slot_origin，而模板中心的定义不确定：包围盒中心
         # 与质心差 28.8/47.7 mm，实测反算差 30–80 mm）。这里直接给 T_base_template，
         # 下游 slot_origin = 该位姿的平移，不再经过任何中心换算。
-        "pose_base_template": {
-            "translation": [round(float(v), 5) for v in template_t.mean(axis=0)],
-            "quaternion": [round(float(v), 6) for v in
-                           np.array(R.from_matrix(
-                               template_Rs[0]).as_quat()).tolist()],
-            "per_group_translation": [[round(float(v), 5) for v in row["pose_base"]["translation"]]
-                                      for row in credible_rows],
-        },
+        "pose_base_template": template_pose,
         "repeatability": {"translation_mm": round(translation_spread, 2),
                           "rotation_deg": round(rotation_spread, 3)},
         "coverage_median": round(coverage, 4),
