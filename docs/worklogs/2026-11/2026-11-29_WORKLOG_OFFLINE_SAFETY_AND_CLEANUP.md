@@ -67,3 +67,19 @@
 - **经验手册修复**（`docs/manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`）：闭合第 29 条未闭合代码块；将第 74 条调回第 75 条前；索引 71–87 行升序重排；修正第 72/85 条错引并记录 J4 已于 2026-11-29 修复；更新开工清单第 9 项为 `rehang_after_manual.py --apply --accept-drift`；在第 4/28/31/34/41/46/58/86 条末尾追加取代指针。
 - **检查器与大纲**：升级 `scripts/check_docs.py`（手册严格递增、代码围栏闭合、防 `agent_memory` 超 300 行及与 `execute_assembly_chunks.py`/`set_speed_slider.py` 常量交叉核对、工作日志跨零点兼容与 `APPEND_STYLE_GROUP` `[a-zA-Z]`），运行输出 `ALL DOC CHECKS PASSED`；新建 `docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`（保留 `2026-11-26_THESIS_OUTLINE_V2.md` 不动）；更新 `docs/TODO.md` 将本轮清理项勾选 `[x]`。
 - **仍存限制**：Batch 1–4 对真机驱动、MoveIt、KWR75 物理延迟和插装闭环的逻辑仅完成离线单测与 `--dry-run` / `--smoke` 校验；`A1`/`B` 二选一、KWR75 法兰后手眼重标定、`ft_latency_probe.py` 实测及 `弹仓_装配导出.STL` 重跑均需在后续上真机窗口完成。
+
+## 20:26 反向审计修复（`056f863`）与全章节文献/大纲补齐
+
+- **触发**：所有者要求排查今日各批次工作是否存在逻辑错误或遗漏细节，并确认论文大纲每一章节均有真实学位论文/期刊页面支撑，将缺失 T2 文献精读补入 Zotero 与 `docs/literature/notes/`。
+- **Stage 1（已提交 `056f863`，23 个文件）**：
+  - 修复代码与脚本安全缺陷：`cs625_panel.py`（仅 `EfficiencyTab`：空选回落全量 `--phases` 兜底与夹爪并发锁）、`ft_latency_probe.py`（每轮探测重置起始时间）、`recover_driver_stack.sh`（ESTAB 端口精确匹配、`activated=1` 状态门控及重载 `apply_real_cell_scene.py`）、`compliant_insert.py`（二次超时保护及废弃 `--time-scale`）、`move_tcp_linear.py`（纯旋转轨迹检测 `fraction < 0.98`）、`recover_control*.sh`（校验服务返回 `success`）、`plan_pose_ik.py` / `plan_pose_once.py`（工作空间校验闭锁 fail-closed）、`todo_week.py`（修复 `**本周**` 与 `---` 次序）、`check_docs.py`（跨午夜时间回卷、精确常量匹配与浮点正则修复），并于 `test/test_safety_audit_fixes.py` 新增 4 条单测。
+  - 统一文档口径：同步修正 `ADR-006`、`agent_memory.md`、`architecture_current.md`、`frames_and_topics.md`、`simulation.md`、`insertion_craft_to_force_control.md`、`2026-11-23_ELITE_CS625_MANUAL_SPEC.md`、`docs/README.md`、`observation_poses_recorded.yaml`、`2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md` 及 `docs/TODO.md`。
+  - Stage 1 校验：`pre_commit_check.sh` 输出 `436 passed in 16.07s`，`check_docs.py` `ALL DOC CHECKS PASSED`，`contract_checks.py` 通过。
+- **Stage 2（全章节文献支撑 + 第四章重构 + 大纲修复）**：
+  - 使用 `pymupdf` 从本地 Zotero PDF 抽取全文，新增 **10 篇 T1 全文精读**（每条 `[原文证据] p.X` 均经 PDF 原文核验）：`ELN57VBQ`（王通 2019，复合孔装配）、`T5UBQKXC`（Burusa 2024 ICRA，梯度局部 NBV）、`LMP8ZKRH`（Ramanagopal 2018 T-ASE，主动视觉运动规划）、`38GH7XHZ`（Dai 2022 ECCV，高反光深度恢复）、`XC9T2JMS`（Bayro-Corrochano 2000 JMIV，马达代数手眼标定）、`UMG97GT5`（Xu 2019 Sensors，RGB-D 分割配准）、`XSM2KUHX`（李锦 2025 齐鲁工大，模糊变导纳）、`EPYYZ7Y8`（Chen 2026 RA-L，视触导纳动态插孔）、`P7YA6Z4D`（Bonanno 2004 SPIE，NIF LRU）、`H6NUD24B`（刘小波 2017，NIF 放大器装校）。核实 `RGPQ2B72`（Goswami & Peshkin 1991）为无文本层扫描件，仅标注需 OCR 并以 `EPYYZ7Y8` 等替代支撑。
+  - 新增外部缺失权威引用清单 `docs/literature/2026-11-29_missing_refs_to_zotero.ris`（24 条 DOI 核验条目，覆盖 Whitney 1982、Sturges 1996、Gelfand 2003、Censi 2007、Zhang 2016、Zeng 2020、Kronander 2016、Johannink 2019、Daniilidis 1999、Rusinkiewicz 2001、Vahrenkamp 2015、Macenski 2022 及 ISO/MSA/GUM 规范等）。
+  - 更新 `scripts/citation_matrix.py` 与 `scripts/outline_inject_refs.py`，重新生成 `NOTES_INDEX.md`（103 篇精读）与 `CITATION_MATRIX.md`（覆盖第 1–6 章共 25 节、103 篇精读，当前唯一本地全文缺口为 `3.6` 重复测量 R&R/MSA，已由 `.ris` 补单）。
+  - 按「方案 1（精密插装误差传递建模与装配可行性分析）」重构 `docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md` 第 4 章并恢复完整 6 章及实验设计（`A1/A2/A3 + B`、`3.4`、`3.6`、`5.3`–`5.5`），回注 25 节引用附录。
+  - 导出 Zotero 笔记清单元数据：`python3 scripts/zotero_import_notes.py --db "/mnt/g/我的云端硬盘/Zotero/zotero.sqlite" --emit-manifest`（103 条，同步写入 Windows Temp；因 `/mnt/g/` 挂载盘 `shutil.copy2` 权限限制未直接修改 sqlite，改由用户在 Zotero GUI 内运行 `scripts/zotero_import.js` 安全导入）。
+- **执行模式声明**：本轮全部为离线静态核查、文献抽取与文档/代码修订，**未连接真机，未启动 Gazebo，零真机运动**。
+

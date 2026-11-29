@@ -1,0 +1,269 @@
+TY  - JOUR
+TI  - Quasi-Static Assembly of Compliantly Supported Rigid Parts
+AU  - Whitney, Daniel E.
+T2  - Journal of Dynamic Systems, Measurement, and Control
+PY  - 1982
+VL  - 104
+IS  - 1
+SP  - 65
+EP  - 77
+DO  - 10.1115/1.3149634
+KW  - 4.5 卡阻与楔紧力学边界
+N1  - 对应大论文 §4.5 卡阻与楔紧奠基论文（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Virtual Wedging in Three-Dimensional Peg Insertion Tasks
+AU  - Sturges, R. H.
+AU  - Laowattana, S.
+T2  - Journal of Mechanical Design
+PY  - 1996
+DO  - 10.1115/1.2826863
+KW  - 4.5 矩形深槽卡阻
+N1  - 对应大论文 §4.5 矩形/多边形三维插入楔紧分析（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Design of an Orthogonal Compliance for Polygonal Peg Insertion
+AU  - Sturges, R. H.
+AU  - Laowattana, S.
+T2  - Journal of Mechanical Design
+PY  - 1996
+DO  - 10.1115/1.2826840
+KW  - 4.5 矩形深槽柔顺设计
+N1  - 对应大论文 §4.5 多边形插装正交柔顺（库外检索补录）
+ER  -
+
+TY  - CONF
+TI  - Geometrically Stable Sampling for the ICP Algorithm
+AU  - Gelfand, Natasha
+AU  - Ikemoto, Leslie
+AU  - Rusinkiewicz, Szymon
+AU  - Levoy, Marc
+T2  - Fourth International Conference on 3-D Digital Imaging and Modeling (3DIM)
+PY  - 2003
+DO  - 10.1109/3DIM.2003.1235955
+KW  - 3.4 ICP 信息矩阵与几何稳定采样
+N1  - 对应大论文 §3.3/§3.4 点到面 ICP 协方差/信息矩阵退化（库外检索补录）
+ER  -
+
+TY  - CONF
+TI  - An accurate closed-form estimate of ICP's covariance
+AU  - Censi, Andrea
+T2  - IEEE International Conference on Robotics and Automation (ICRA)
+PY  - 2007
+DO  - 10.1109/ROBOT.2007.363961
+KW  - 3.4 ICP 协方差闭式估计
+N1  - 对应大论文 §3.4 点到面 ICP 协方差与局部不确定度目标函数（库外检索补录）
+ER  -
+
+TY  - CONF
+TI  - On Degeneracy of Optimization-based State Estimation Problems
+AU  - Zhang, Ji
+AU  - Kaess, Michael
+AU  - Singh, Sanjiv
+T2  - IEEE International Conference on Robotics and Automation (ICRA)
+PY  - 2016
+DO  - 10.1109/ICRA.2016.7487211
+KW  - 3.3/3.4 几何退化与奇异值判定
+N1  - 对应大论文 §3.3/§3.4 欠约束配准退化特征值判定（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - View planning in robot active vision: A survey
+AU  - Zeng, Rui
+AU  - Wen, Yu-Hui
+AU  - Zhao, Wang
+AU  - Liu, Yong-Jin
+T2  - Computational Visual Media
+PY  - 2020
+DO  - 10.1007/s41095-020-0179-3
+KW  - 1.2/3.4 主动视觉综述
+N1  - 对应大论文 §1.2 与 §3.4 主动视角规划综述（库外检索补录）
+ER  -
+
+TY  - BOOK
+TI  - Measurement Systems Analysis (MSA), Reference Manual, 4th Edition
+AU  - AIAG
+PB  - Automotive Industry Action Group
+PY  - 2010
+KW  - 3.6 Gage R&R / %GRR / NDC
+N1  - 对应大论文 §3.6 测量系统能力评价标准手册（库外补录）
+ER  -
+
+TY  - STD
+TI  - ISO 9283:1998 Manipulating industrial robots - Performance criteria and related test methods
+AU  - ISO
+PY  - 1998
+KW  - 3.6 工业机器人性能基准
+N1  - 补全 Zotero ZIL5I4QK 全文标准（库外补录）
+ER  -
+
+TY  - JOUR
+TI  - Gage R&R studies in measurement system analysis: A systematic literature review
+T2  - Quality Engineering
+PY  - 2022
+DO  - 10.1080/08982112.2022.2069505
+KW  - 3.6 Gage R&R 综述
+N1  - 对应大论文 §3.6 Gage R&R 方法学综述（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Specific Dynamic Parameters: A Novel Multi-View Stereo Vision Measurement System for Vector Nozzle
+T2  - Applied Sciences
+PY  - 2024
+DO  - 10.3390/app142411983
+KW  - 3.6 三维视觉测量 MSA / Gage R&R
+N1  - 对应大论文 §3.6 三维视觉重建与点云测量 MSA 实证（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Robotic 3D vision-guided harvesting of chicken fillets
+T2  - Computers and Electronics in Agriculture
+PY  - 2016
+DO  - 10.1016/j.compag.2015.11.021
+KW  - 3.6 机器人三维视觉点云 Gage R&R
+N1  - 对应大论文 §3.6 机器人点云感知系统 Gage R&R 与 ANOVA（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Stability Considerations for Variable Impedance Control
+AU  - Kronander, Klas
+AU  - Billard, Aude G.
+T2  - IEEE Transactions on Robotics
+PY  - 2016
+VL  - 32
+IS  - 5
+SP  - 1298
+EP  - 1305
+DO  - 10.1109/TRO.2016.2593492
+KW  - 5.5 变阻抗/变阻尼无源性稳定性
+N1  - 对应大论文 §5.5 时变阻抗/阻尼无源稳定性理论（纠偏原 CW6SUARC 错引；库外检索补录）
+ER  -
+
+TY  - CONF
+TI  - Residual Reinforcement Learning for Robot Control
+AU  - Johannink, Tobias
+AU  - Bahl, Shikhar
+AU  - Nair, Ashvin
+AU  - Luo, Jianlan
+AU  - Kumar, Avinash
+AU  - Loskyll, Matthias
+AU  - Ojea, Juan Aparicio
+AU  - Solowjow, Eugen
+AU  - Levine, Sergey
+T2  - IEEE International Conference on Robotics and Automation (ICRA)
+PY  - 2019
+DO  - 10.1109/ICRA.2019.8794127
+KW  - 5.5 残差强化学习基线
+N1  - 对应大论文 §5.5 残差位移消融对比出处（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Passivity of a class of sampled-data systems: Application to haptic interfaces
+AU  - Colgate, J. Edward
+AU  - Schenkel, Gerd G.
+T2  - Journal of Robotic Systems
+PY  - 1997
+VL  - 14
+IS  - 1
+SP  - 37
+EP  - 47
+DO  - 10.1002/(SICI)1097-4563(199701)14:1<37::AID-ROB4>3.0.CO;2-V
+KW  - 5.4 离散采样柔顺稳定性
+N1  - 对应大论文 §5.4 低频采样与延迟下导纳稳定性边界（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Hand-Eye Calibration Using Dual Quaternions
+AU  - Daniilidis, Konstantinos
+T2  - International Journal of Robotics Research
+PY  - 1999
+DO  - 10.1177/02783649922066213
+KW  - 3.1 对偶四元数手眼标定
+N1  - 对应大论文 §3.1 对偶四元数 AX=XB 原文（库外检索补录）
+ER  -
+
+TY  - CONF
+TI  - Efficient variants of the ICP algorithm
+AU  - Rusinkiewicz, Szymon
+AU  - Levoy, Marc
+T2  - Proceedings of Third International Conference on 3-D Digital Imaging and Modeling (3DIM)
+PY  - 2001
+DO  - 10.1109/IM.2001.924423
+KW  - 3.2 点到面 ICP 经典算法
+N1  - 对应大论文 §3.2 点到面 ICP 线性化经典依据（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Representing the robot's workspace through constrained manipulability analysis
+AU  - Vahrenkamp, Nikolaus
+AU  - Asfour, Tamim
+T2  - Autonomous Robots
+PY  - 2015
+DO  - 10.1007/s10514-014-9394-z
+KW  - 3.3 约束可操作度与可达性地图
+N1  - 对应大论文 §3.3 受限工作空间可达性表征（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Associating Uncertainty With Three-Dimensional Poses for Use in Estimation Problems
+AU  - Barfoot, Timothy D.
+AU  - Furgale, Paul T.
+T2  - IEEE Transactions on Robotics
+PY  - 2014
+DO  - 10.1109/TRO.2014.2298059
+KW  - 4.2 SE(3) 位姿不确定度传播
+N1  - 对应大论文 §4.2 三维位姿链式李群不确定度传播（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Joint stiffness identification of six-revolute industrial serial robots
+AU  - Dumas, Claire
+AU  - Caro, Stéphane
+AU  - Garnier, Sébastien
+AU  - Furet, Benoît
+T2  - Robotics and Computer-Integrated Manufacturing
+PY  - 2011
+DO  - 10.1016/j.rcim.2011.02.003
+KW  - 4.4 串联 6R 关节柔度识别
+N1  - 对应大论文 §4.4 串联六轴机械臂笛卡尔柔度变形建模（库外检索补录）
+ER  -
+
+TY  - JOUR
+TI  - Robot Operating System 2: Design, architecture, and uses in the wild
+AU  - Macenski, Steven
+AU  - Foote, Tully
+AU  - Gerkey, Brian
+AU  - Lalancette, Chris
+AU  - Woodall, William
+T2  - Science Robotics
+PY  - 2022
+DO  - 10.1126/scirobotics.abm6074
+KW  - 2.3 ROS 2 软件架构
+N1  - 对应大论文 §2.3 ROS 2 系统软件架构权威出处（库外检索补录）
+ER  -
+
+TY  - STD
+TI  - Evaluation of measurement data — Guide to the expression of uncertainty in measurement (JCGM 100:2008 / GUM)
+AU  - BIPM
+PY  - 2008
+KW  - 4.1/4.2 不确定度表达指南
+N1  - 对应大论文 §4.1–§4.2 A类随机与B类系统不确定度规范（库外补录）
+ER  -
+
+TY  - STD
+TI  - Evaluation of measurement data — Supplement 1 to the Guide to the expression of uncertainty in measurement — Propagation of distributions using a Monte Carlo method (JCGM 101:2008)
+AU  - BIPM
+PY  - 2008
+KW  - 4.3 蒙特卡洛分布传播标准
+N1  - 对应大论文 §4.3 蒙特卡洛仿真规范依据（库外补录）
+ER  -
+
+TY  - STD
+TI  - ISO/TS 15066:2016 Robots and robotic devices — Collaborative robots
+AU  - ISO
+PY  - 2016
+KW  - 2.4 协作机器人安全约束标准
+N1  - 对应大论文 §2.4 协作机器人速度与接触力安全标准依据（库外补录）
+ER  -

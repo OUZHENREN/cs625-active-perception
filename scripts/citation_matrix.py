@@ -37,6 +37,18 @@ OUT = REPO / "docs" / "literature" / "CITATION_MATRIX.md"
 
 # 章节 → (关键词, 需要哪类支撑)
 SECTIONS: dict[str, tuple[list[str], str, list[str]]] = {
+ "1.1 研究背景与意义": (["光学模块", "装校", "NIF", "洁净", "狭小"], "背景与工程指标",
+     [r"光学模块|光机", r"装校|LRU|NIF", r"间隙|洁净"]),
+ "1.2 国内外研究现状（四条线）": (["综述", "手眼标定", "位姿", "柔顺"], "国内外现状综述",
+     [r"综述|review|现状", r"光机|手眼|柔顺|位姿"]),
+ "2.1 任务与技术要求": (["指标", "间隙", "定位", "负载"], "工程指标对标",
+     [r"指标|公差", r"间隙|精度"]),
+ "2.2 机械与电气拓扑": (["六维力", "RS485", "夹爪", "协作机器人"], "平台硬件对标",
+     [r"六维力|KWR75|RS485", r"协作机器人|夹爪"]),
+ "2.3 视觉与软件架构": (["RGB-D", "ROS", "MoveIt", "高反光", "镜面"], "感知失效机理与软件栈",
+     [r"RGB-D|ROS|MoveIt|深度", r"镜面|高反光|反光"]),
+ "2.4 安全约束与执行边界": (["限速", "冲击", "安全", "关节限位"], "安全规范参考",
+     [r"限速|安全|保护|阈值|碰撞"]),
  "3.1 手眼标定与残差评价": (["手眼", "AX=XB", "标定", "残差", "重投影"], "方法来源",
      [r"AX\s*=\s*XB", r"手眼标定", r"eye[\s-]?(in|to)[\s-]?hand", r"Tsai", r"对偶四元数"]),
  "3.2 粗-精分层位姿解算": (["三平面", "RANSAC", "ICP", "配准", "粗精"], "方法来源",
@@ -55,7 +67,7 @@ SECTIONS: dict[str, tuple[list[str], str, list[str]]] = {
      [r"姿态误差", r"角度误差", r"间隙", r"clearance", r"偏差", r"杠杆"]),
  "4.3 蒙特卡洛与公差分配": (["蒙特卡洛", "公差", "精度分配", "灵敏度"], "参数依据",
      [r"蒙特卡洛", r"Monte Carlo", r"公差", r"tolerance", r"精度分配", r"灵敏度"]),
- "4.4 柔度变形（7 kg 偏心夹持）": (["柔度", "变形", "刚度", "静力学", "ANSYS", "负载"], "方法来源",
+ "4.4 柔度变形（偏心夹持）": (["柔度", "变形", "刚度", "静力学", "ANSYS", "负载"], "方法来源",
      [r"变形", r"刚度", r"静力学", r"ANSYS", r"柔度", r"deflection", r"stiffness"]),
  "4.5 卡阻与楔紧力学边界": (["卡阻", "楔紧", "jamming", "wedging", "摩擦", "倾角"], "方法来源",
      [r"卡阻", r"楔紧", r"jamming", r"wedging", r"摩擦", r"倾角"]),
@@ -78,32 +90,52 @@ SECTIONS: dict[str, tuple[list[str], str, list[str]]] = {
 }
 
 
-# 人工复核覆盖（2026-11-26 逐节核对）：自动词频在以下小节易被笔记模板用语或无关对象碰撞，
-# 这里的 key 是逐篇核对过论文正文工作并补充近期精读（N7KRDULX / JKP9YS3R / SKHVI4C5 / SP4IE6N4 / CPQNLDLY）的结果。
+# 人工复核覆盖（2026-11-29 逐节核对）：剔除 RE3RSLML(4.4)/RGBUCYKU/BJPEZ2IP/B5RU795I/J85Y8BDM/92KPMV94/P7CZ6JWL/CW6SUARC 等错配/弱支撑，
+# 并把 2026-11-29 新升 T1 的 10 篇（ELN57VBQ/T5UBQKXC/LMP8ZKRH/38GH7XHZ/XC9T2JMS/UMG97GT5/XSM2KUHX/EPYYZ7Y8/P7YA6Z4D/H6NUD24B）纳入对应小节。
 MANUAL_OVERRIDE: dict[str, list[str]] = {
-    "3.1 手眼标定与残差评价": ["N7KRDULX", "RGBUCYKU", "8G2H64GR", "T8IJCCH3"],
-    "3.2 粗-精分层位姿解算": ["HU8YMEZA", "JKP9YS3R", "SKHVI4C5", "BJPEZ2IP"],
-    "3.3 可达性判定": ["IDNHNTKH", "SUHKBEF7", "GX9BMX7X", "B5RU795I"],
-    "3.4 受约束局部视角优化": ["94THW73P", "4USD9WCL", "J85Y8BDM"],
-    "3.5 实验：局部优化对照": ["94THW73P", "92KPMV94", "4USD9WCL"],
+    "1.1 研究背景与意义": ["P7YA6Z4D", "H6NUD24B", "SP4IE6N4", "GRDUJ27W"],
+    "1.2 国内外研究现状（四条线）": ["H6NUD24B", "N7KRDULX", "JKP9YS3R", "KZ3CTUGL"],
+    "2.1 任务与技术要求": ["SP4IE6N4", "5A9MHS5X", "H6NUD24B", "BPLZ7AEK"],
+    "2.2 机械与电气拓扑": ["XSM2KUHX", "RLHBFRBA", "4YNM6N34"],
+    "2.3 视觉与软件架构": ["38GH7XHZ", "4USD9WCL", "EPYYZ7Y8"],
+    "2.4 安全约束与执行边界": ["IDNHNTKH", "KZ3CTUGL", "4YNM6N34"],
+    "3.1 手眼标定与残差评价": ["N7KRDULX", "XC9T2JMS", "8G2H64GR"],
+    "3.2 粗-精分层位姿解算": ["UMG97GT5", "HU8YMEZA", "JKP9YS3R", "SKHVI4C5"],
+    "3.3 可达性判定": ["SUHKBEF7", "GX9BMX7X", "LMP8ZKRH", "IDNHNTKH"],
+    "3.4 受约束局部视角优化": ["94THW73P", "T5UBQKXC", "38GH7XHZ", "4USD9WCL"],
+    "3.5 实验：局部优化对照": ["94THW73P", "T5UBQKXC", "4USD9WCL"],
     "4.1 误差源辨识": ["STCIFGDR", "9CABC9I6", "CPQNLDLY", "SUHKBEF7"],
-    "4.2 传播建模与角度误差杠杆放大": ["8G2H64GR", "T9FQSZ7I", "SP4IE6N4", "SKHVI4C5", "RE3RSLML"],
+    "4.2 传播建模与角度误差杠杆放大": ["8G2H64GR", "T9FQSZ7I", "H6NUD24B", "SP4IE6N4", "RE3RSLML"],
     "4.3 蒙特卡洛与公差分配": ["RE3RSLML", "KS6R8GVF", "FZVTUZMC"],
-    "4.4 柔度变形（7 kg 偏心夹持）": ["SP4IE6N4", "G9UUCJNL", "RE3RSLML", "CPQNLDLY"],
-    "4.5 卡阻与楔紧力学边界": ["SVBIUAB8", "HATPVGDA", "LB859ZEB"],
-    "4.6 验证实验：杠杆臂与卡阻边界": ["8G2H64GR", "T9FQSZ7I", "P7CZ6JWL"],
-    "5.3 接触状态识别": ["5A9MHS5X", "SVBIUAB8", "HATPVGDA"],
-    "5.4 位置型导纳与视觉-力觉切换": ["5A9MHS5X", "4YNM6N34", "RLHBFRBA"],
-    "5.5 导纳参数整定与变阻尼强化学习": ["KZ3CTUGL", "GEKIMA8P", "CW6SUARC"],
-    "5.6 实验：三档对照": ["GEKIMA8P", "RLHBFRBA", "5UFZI35T"],
-    "6.1–6.3 结论与展望（可靠度/对比证据）": ["RLHBFRBA", "U8EW6HDC", "5UFZI35T"],
+    "4.4 柔度变形（偏心夹持）": ["SP4IE6N4", "G9UUCJNL", "T9FQSZ7I", "GRDUJ27W"],
+    "4.5 卡阻与楔紧力学边界": ["ELN57VBQ", "SVBIUAB8", "LB859ZEB", "HATPVGDA"],
+    "4.6 验证实验：杠杆臂与卡阻边界": ["8G2H64GR", "T9FQSZ7I", "4YNM6N34"],
+    "5.1 KWR75 通信与驱动": ["XSM2KUHX", "SVBIUAB8", "RLHBFRBA", "HATPVGDA"],
+    "5.2 重力补偿与零漂标定": ["4QFLA6S4", "XSM2KUHX", "RLHBFRBA", "U8EW6HDC"],
+    "5.3 接触状态识别": ["ELN57VBQ", "5A9MHS5X", "SVBIUAB8", "HATPVGDA"],
+    "5.4 位置型导纳与视觉-力觉切换": ["EPYYZ7Y8", "U8EW6HDC", "5UFZI35T", "BPLZ7AEK", "5A9MHS5X"],
+    "5.5 导纳参数整定与变阻尼强化学习": ["KZ3CTUGL", "XSM2KUHX", "GEKIMA8P", "EPYYZ7Y8"],
+    "5.6 实验：三档对照": ["7ECW7Z52", "EPYYZ7Y8", "KZ3CTUGL", "4YNM6N34", "U8EW6HDC"],
+    "6.1–6.3 结论与展望（可靠度/对比证据）": ["7ECW7Z52", "EPYYZ7Y8", "U8EW6HDC", "5A9MHS5X"],
 }
 
 EXTERNAL_GAP_NOTES: dict[str, str] = {
-    "3.6 测量系统能力评价（R&R）": (
-        "Zotero 全库（3,411 条）检索结果：Gage R&R / MSA PDF 为 0 篇，仅存无附件标准条目 `ZIL5I4QK`（ISO 9283:1998）；"
-        "需库外导入 AIAG MSA 第 4 版与 ISO 9283 原文。"
-    ),
+    "1.2 国内外研究现状（四条线）": "已生成库外导入 `2026-11-29_missing_refs_to_zotero.ris` 补入主动视觉综述 Zeng et al. 2020 (`10.1007/s41095-020-0179-3`) 等奠基综述。",
+    "2.2 机械与电气拓扑": "须在正文补引 Elite CS625 用户手册（见 `2026-11-23_ELITE_CS625_MANUAL_SPEC.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。",
+    "2.3 视觉与软件架构": "库外 `.ris` 已备 ROS 2 权威架构文 Macenski et al. 2022 (`10.1126/scirobotics.abm6074`)。",
+    "2.4 安全约束与执行边界": "库外 `.ris` 已备协作机器人安全标准 ISO/TS 15066:2016。",
+    "3.1 手眼标定与残差评价": "库外 `.ris` 已备对偶四元数手眼奠基文 Daniilidis 1999 (`10.1177/02783649922066213`)。",
+    "3.2 粗-精分层位姿解算": "库外 `.ris` 已备点到面 ICP 经典算法 Rusinkiewicz & Levoy 2001 (`10.1109/IM.2001.924423`)。",
+    "3.3 可达性判定": "库外 `.ris` 已备可达性表征经典文 Vahrenkamp & Asfour 2015 (`10.1007/s10514-014-9394-z`)。",
+    "3.4 受约束局部视角优化": "点到面 ICP 信息矩阵/协方差退化经典文已备于 `.ris`：Gelfand 2003、Censi 2007、Zhang 2016、Zeng 2020（T1 的 `T5UBQKXC` 仅作局部采样基线对照）。",
+    "3.6 测量系统能力评价（R&R）": "Zotero 全库 3,411 条无 Gage R&R PDF（仅 `ZIL5I4QK` ISO 9283 元数据）；已于 `.ris` 补齐 AIAG MSA 第 4 版、ISO 9283 及 3 篇光学/视觉 MSA 期刊文。",
+    "4.1 误差源辨识": "库外 `.ris` 已备计量不确定度表达规范 JCGM 100:2008 (GUM)。",
+    "4.2 传播建模与角度误差杠杆放大": "库外 `.ris` 已备李群 `SE(3)` 位姿不确定度复合传播经典文 Barfoot & Furgale 2014 (`10.1109/TRO.2014.2298059`)。",
+    "4.3 蒙特卡洛与公差分配": "库外 `.ris` 已备蒙特卡洛分布传播国际规范 JCGM 101:2008 (GUM-S1)。",
+    "4.4 柔度变形（偏心夹持）": "已移除不相关的 RE3RSLML；库外 `.ris` 已备串联 6R 关节柔度识别 Dumas et al. 2011 (`10.1016/j.rcim.2011.02.003`)。",
+    "4.5 卡阻与楔紧力学边界": "已补入复合孔全文字层学位论文 `ELN57VBQ`；库外 `.ris` 已备卡阻与矩形三维楔紧奠基文 Whitney 1982 (`10.1115/1.3149634`) 与 Sturges & Laowattana 1996。",
+    "5.4 位置型导纳与视觉-力觉切换": "库外 `.ris` 已备离散采样稳定性 Colgate & Schenkel 1997；T1 已补入 2026 RA-L `EPYYZ7Y8`（位置臂视觉-力觉异步导纳）。",
+    "5.5 导纳参数整定与变阻尼强化学习": "原 `CW6SUARC` 不证时变阻尼无源性；库外 `.ris` 已纠偏补入 Kronander & Billard 2016 TRO (`10.1109/TRO.2016.2593492`) 与残差 RL Johannink 2019（注：`RGPQ2B72` 1991 原文件为扫描版无文字层，待 OCR）。",
 }
 
 
@@ -259,8 +291,6 @@ def main() -> int:
         if len(ranked) < args.min:
             gaps += 1
             out.append(f"⚠ **候选只有 {len(ranked)} 篇（要求 ≥{args.min}）** —— 证据正则：`{required}`；需补检索或补精读")
-            if section in EXTERNAL_GAP_NOTES:
-                out.append(f"> {EXTERNAL_GAP_NOTES[section]}")
             # 从 T2 里找候选
             sugg = [t for t in triage
                     if any(k in t["title"] for k in keywords)][:5]
@@ -269,6 +299,8 @@ def main() -> int:
                 out.append("T2 中可能的候选（需升 T1 精读后才能引用）：")
                 for s in sugg:
                     out.append(f"- `{s['itemKey']}` {s['year']} {s['title'][:52]}")
+        if section in EXTERNAL_GAP_NOTES:
+            out.append(f"> **库外/补充支撑提示**：{EXTERNAL_GAP_NOTES[section]}")
         out.append("")
         out.append("| # | Zotero | 年份 | 标题 | 该文献的章节结构 | 可核查的论断（带页码） | 笔记 |")
         out.append("|---|---|---|---|---|---|---|")

@@ -12,11 +12,13 @@
 
 用法：
     python3 scripts/outline_inject_refs.py
+    python3 scripts/outline_inject_refs.py --outline docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md
 退出码：0 成功；2 输入缺失。
 """
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import re
 import sys
@@ -48,27 +50,34 @@ def parse_matrix() -> dict[str, list[str]]:
 
 
 def main() -> int:
-    for path in (MATRIX, OUTLINE):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--outline", default=str(OUTLINE), help="目标大纲文件路径")
+    args = parser.parse_args()
+    outline_path = pathlib.Path(args.outline)
+    if not outline_path.is_absolute():
+        outline_path = REPO / outline_path
+    for path in (MATRIX, outline_path):
         if not path.exists():
             print(f"缺少输入：{path}")
             return 2
     sections = parse_matrix()
     block = [MARK, "",
              "> 由 `scripts/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；",
-             "> 每条给出该节最相关的 3 篇精读文献（Zotero itemKey），对应章节与页码证据见矩阵。", ""]
+             "> 每条给出该节最相关的 3–4 篇精读文献（Zotero itemKey），对应章节与页码证据见矩阵；",
+             "> 库外补入标准/原文见 `docs/literature/2026-11-29_missing_refs_to_zotero.ris`。", ""]
     empty = 0
     for name, keys in sections.items():
         if not keys:
-            block.append(f"- **{name}**：⚠ 暂无候选（需补检索）")
+            block.append(f"- **{name}**：⚠ 暂无 T1 PDF（见 `2026-11-29_missing_refs_to_zotero.ris`）")
             empty += 1
         else:
             block.append(f"- **{name}**：" + "、".join(f"`{k}`" for k in keys))
-    text = OUTLINE.read_text(encoding="utf-8")
+    text = outline_path.read_text(encoding="utf-8")
     if MARK in text:
         text = text[: text.index(MARK)].rstrip() + "\n\n"
     text = text.rstrip() + "\n\n" + "\n".join(block) + "\n"
-    OUTLINE.write_text(text, encoding="utf-8")
-    print(f"已注入 {len(sections)} 个小节的文献支撑（空缺 {empty} 个）→ {OUTLINE.relative_to(REPO)}")
+    outline_path.write_text(text, encoding="utf-8")
+    print(f"已注入 {len(sections)} 个小节的文献支撑（空缺 {empty} 个）→ {outline_path.relative_to(REPO)}")
     return 0
 
 
