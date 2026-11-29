@@ -62,6 +62,13 @@ def test_proxy_falls_back_to_tool0_when_tcp_frame_has_no_geometry():
     out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
     assert PROXY in out, "TCP 框架没有几何时必须退回 tool0，而不是静默跳过"
     assert out.count("<collision>") == 1
+    assert 'xyz="0 0 0.100"' in out, "落回法兰系 tool0 时必须使用法兰坐标原点 0 0 0.100"
+
+
+def test_proxy_keeps_tcp_origin_when_matched_on_my_end_effector_link():
+    xml = tool_xml("my_end_effector_link")
+    out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
+    assert 'xyz="0 0 -0.253"' in out
 
 
 def test_proxy_is_a_no_op_when_no_candidate_carries_a_collision():

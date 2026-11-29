@@ -20,8 +20,20 @@ def test_a_two_plane_group_is_not_credible():
     row = {"pose_valid": True, "symmetry_check": {"valid": True, "handle_score": 0.9},
            "unconstrained_axis_obj": 0}
     assert measure.row_is_credible(row, coarse_stage=False) is False
-    assert "缺一轴" in measure.row_degenerate_reason(row)
-    assert "x" not in measure.row_degenerate_reason(row) or True   # 理由里带轴编号
+    reason = measure.row_degenerate_reason(row)
+    assert "缺一轴" in reason and "0" in reason
+
+
+def test_aggregate_template_pose_returns_3d_median_without_type_error():
+    rows = [
+        {"pose_base": {"translation": [1.250, 0.145, 0.440], "quaternion": [0.0, 0.0, 0.0, 1.0]}},
+        {"pose_base": {"translation": [1.255, 0.146, 0.443], "quaternion": [0.0, 0.0, 0.01, 0.99995]}},
+        {"pose_base": {"translation": [1.260, 0.147, 0.445], "quaternion": [0.0, 0.0, 0.02, 0.9998]}},
+    ]
+    agg = measure.aggregate_template_pose(rows)
+    assert agg["translation"] == [1.255, 0.146, 0.443]
+    assert len(agg["quaternion"]) == 4
+    assert len(agg["per_group_translation"]) == 3
 
 
 def test_a_three_plane_group_is_credible():

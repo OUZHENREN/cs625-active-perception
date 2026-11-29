@@ -70,6 +70,54 @@ def test_rollover_drops_done_and_keeps_pending(tmp_path):
     assert "- [!] 装机（阻塞：法兰未加工）" in fresh   # 阻塞项必须保留
 
 
+def test_rollover_preserves_continuations_and_readonly_code_blocks(tmp_path):
+    """多行续行与非复选框代码区（如 ## 八、已定稿）在归档与滚存后必须完整保留。"""
+    sample = """# 待办（当前周）
+
+**本周**：2026-11-24（周一）～ 2026-11-30（周日）
+
+## 一、真机
+
+- [ ] 第一步
+      → 续行细节 A
+      · 量化依据 B
+- [x] 已完成
+      → 已完成项的续行也应随主项一起移出新周
+
+## 八、已定稿（只读，避免重复讨论）
+
+```text
+· 题目：测试保留只读块
+· 限位：±150°
+```
+
+## 九、本周已完成
+
+- [x] 本周事项
+"""
+    path = tmp_path / "TODO.md"
+    path.write_text(sample, encoding="utf-8")
+    header, week_line, sections = todo.parse(path)
+    start, end = todo.week_range(week_line)
+    fresh = todo.render(header, week_line, sections, drop_done=True,
+                        start=end + __import__("datetime").timedelta(days=1),
+                        end=end + __import__("datetime").timedelta(days=7))
+    assert "续行细节 A" in fresh and "量化依据 B" in fresh
+    assert "已完成项的续行也应随主项一起移出新周" not in fresh
+    assert "## 八、已定稿（只读，避免重复讨论）" in fresh
+    assert "· 题目：测试保留只读块" in fresh
+    assert "## 九、本周已完成" not in fresh
+
+
+def test_live_todo_roundtrip_loses_zero_readonly_or_continuation_lines():
+    live = ROOT / "docs" / "TODO.md"
+    header, week_line, sections = todo.parse(live)
+    start, end = todo.week_range(week_line)
+    fresh = todo.render(header, week_line, sections, drop_done=True, start=start, end=end)
+    assert "## 八、已定稿" in fresh
+    assert "rehang_after_manual.py --apply --accept-drift" in fresh
+
+
 def test_rollover_never_overwrites_existing_archive(tmp_path, monkeypatch):
     """同名归档已存在时必须拒绝，且不破坏已有文件（归档只新增不覆盖）。"""
     path = _write(tmp_path)
@@ -81,6 +129,6 @@ def test_rollover_never_overwrites_existing_archive(tmp_path, monkeypatch):
     archive_dir.mkdir()
     existing = archive_dir / todo.iso_week_name(start, end)
     existing.write_text("OLD ARCHIVE\n", encoding="utf-8")
-    sys.argv = ["todo_week.py", "--rollover"]
+    monkeypatch.setattr(sys, "argv", ["todo_week.py", "--rollover"])
     assert todo.main() == 2
     assert existing.read_text(encoding="utf-8") == "OLD ARCHIVE\n"

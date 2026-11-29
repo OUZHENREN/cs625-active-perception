@@ -6,22 +6,23 @@
 状态说明：**主力**＝日常会用到、有验收证据；**工具**＝特定场景用；**旧**＝保留可读，
 但新流程不再依赖（勿删）；**冻结**＝按 ADR-005 保留可运行，但不再是日常入口。
 
-> **当前主线（2026-11-13 起）**：两种模式跑同一条链路（`scripts/teaching/teaching_sequence.py`）——
-> 效率模式 `scripts/teaching/teaching_debug.py`（开发中）、示教/安全模式 `scripts/resume_teaching.sh`（已冻结）。
-> 六模式（`run_task.py` + `run_pick_and_place.py` + `cs625_ui.py`）按 ADR-005 **归类冻结**：
-> 源码保留、可运行，但不再作为入口（面板「运行」按钮与部分效率流程仍复用
-> `run_task.py --scope load --mode efficient`）。
-> 2026-11-13 已归档 12 个 0 引用脚本到 `docs/archive/2026-11-13-scripts-legacy/`。
+> **当前主线（2026-11-29 统一，ADR-006）**：**效率模式**是唯一开发与运行主线——命令行入口为
+> `scripts/run_task.py --scope load --mode efficient --world real` + `scripts/run_pick_and_place.py`
+> + `config/tasks/load_efficient.yaml`，操作面板为 `scripts/cs625_panel.py` 效率模式页。
+> 示教模式（`scripts/teaching/teaching_sequence.py` / `teaching_debug.py` / `resume_teaching.sh`，RVS）
+> 与六模式旧界面（`cs625_ui.py` / `src/cs625_rviz_panel`）均已冻结。
+> 2026-11-13 已归档 12 个旧脚本到 `docs/archive/2026-11-13-scripts-legacy/`；
+> 2026-11-29 已归档 14 个零调用孤儿脚本到 `docs/archive/2026-11-29-scripts-orphan/`。
 
 ## 1. 任务入口（先看这四个）
 
 | 脚本 | 作用 | 状态 |
 |---|---|---|
-| `scripts/teaching/teaching_debug.py` | **效率模式入口（当前主线）**：可只跑某一步、跳静置/门检、改速度、重复 N 次，自动归档 `runtime/debug_runs/` | 主力 |
-| `resume_teaching.sh` | **示教/安全模式入口（已冻结）**：门检全开、静置、位姿库、失败自动重启并续跑 | 冻结 |
-| `run_task.py` | 六模式入口（**冻结**，ADR-005）：`--scope {load,unload,full} --mode {safe,efficient} --world {real,sim}`，合并配置 → 过环境门禁 → 调阶段执行器 → 自动录像归档 | 冻结 |
-| `run_pick_and_place.py` | 阶段执行器（**冻结**）：load 的 13 段运动阶段 + 观测前缀（共 21 个阶段项）、unload 的 D1–D9；逐阶段速度、实测验收、`--plan-only` 串联规划 | 冻结 |
-| `execute_assembly_chunks.py` | 把一段关节轨迹按 chunk 下发到控制器；首点保护、`NO_MOTION`、诚实超时、`--action` 可切真机/仿真控制器 | 主力 |
+| `run_task.py` | **效率模式总入口（当前主线）**：`--scope load --mode efficient --world {real,sim}`，合并配置 → 过环境门禁 → 调阶段执行器 → 自动录像归档 | 主力 |
+| `run_pick_and_place.py` | **效率模式阶段执行器（当前主线）**：load 的观测与抓取/插入阶段、unload 的 D1–D9；逐阶段速度、实测验收、`--plan-only` 串联规划 | 主力 |
+| `scripts/teaching/teaching_debug.py` | 示教链调试入口（**冻结**，仅 RVS 示教回溯用） | 冻结 |
+| `resume_teaching.sh` | 示教/安全模式入口（**冻结**，ADR-006） | 冻结 |
+| `execute_assembly_chunks.py` | 把一段关节轨迹按 chunk 下发到控制器；首点保护、`--hold-only` 同步、在线关节限位看门狗、`NO_MOTION`、`--action` 可切真机/仿真控制器 | 主力 |
 | `model_environment.py` | 离线环境建模：点云 → 桌面/夹具/工件位姿 + 碰撞体 → `runtime/environment/<ts>/model.json`，并提供四种拒绝的门禁 | 主力 |
 
 ## 2. 感知与位姿
@@ -32,11 +33,9 @@
 | `icp_pose_once.py` | 单帧 ICP 配准（CAD 模板），输出位姿 + 覆盖率/残差 | 主力 |
 | `check_pose_stability.py` | 多帧共识门禁（位置 ≤2 mm、转角 ≤0.5°）；精观测位的验收工具 | 主力 |
 | `capture_process_images.py` | 阶段边界抓一帧彩色+深度+meta（训练"阶段识别"用） | 主力 |
-| `auto_label_four_class.py` | 几何自动标注（工件 CAD 投影 / 插槽点云投影） | 工具 |
 | `build_scene_model.py` | 多帧拼基座系点云 + 平面拟合 | 主力 |
 | `depth_pose_once.py` | 单帧深度 → 掩膜点云 → 6D 位姿（ICP 之外的老路径） | 旧 |
 | `coarse_to_fine_pose.py` | 粗→精的早期流水线（已被观测阶段取代） | 旧 |
-| `ros_rgb_observer.py` | 早期实时 RGB 观察器 | 旧 |
 
 ## 3. 仿真与场景
 
@@ -50,7 +49,6 @@
 | `sync_task_world.py` | 旧场景配置 ↔ SDF 世界的位姿同步（旧世界专用） | 旧 |
 | `build_environment_collision.py` | PCD → MoveIt 碰撞体（被 `model_environment` 覆盖） | 旧 |
 | `visual_mesh_publisher.py` | 按当前位姿发布盒子/插槽的可视网格 | 工具 |
-| `capture_environment.py` | 环境宽视角采集（训练负样本） | 工具 |
 
 ## 4. 标定与运动辅助
 
@@ -70,15 +68,15 @@
 |---|---|---|
 | `experiment_recorder.py` | 20 Hz 时序采集（关节/TCP/力力矩/阶段）+ `start/stop/status/set-phase` | 主力 |
 | `archive_experiment.py` | 裁剪（首尾空闲 / 连续静止 / 重复帧）→ `~/cs625_experiment_archive/<id>/` + 索引行 | 主力 |
-| `record_frames.py` | 旧版 1 Hz 录像 | 旧 |
 
 ## 6. 界面
 
 | 脚本 | 作用 | 状态 |
 |---|---|---|
-| `cs625_ui.py` | Qt 主操作面板：六模式按钮 + 当前流程卡 + 状态 + 监视 + **实时曲线**（关节/TCP/力力矩）+ 日志；相机图在**独立窗口** | 主力 |
-| `ui_plots.py` / `ui_plots_demo.py` | 自绘滚动曲线控件（10 Hz 合并重绘、暂停/清空/导出 CSV）+ 演示 | 主力 |
-| `src/cs625_rviz_panel` | RViz2 内嵌面板（同样六模式按钮），`rviz2 -d .../cs625_task.rviz` | 主力 |
+| `cs625_panel.py` | PyQt5 主操作面板（默认打开效率模式页 + 夹爪二次确认，安全页冻结） | 主力 |
+| `cs625_ui.py` | 旧六模式 Qt 控制台（已冻结，ADR-005/006） | 冻结 |
+| `ui_plots.py` | 自绘滚动曲线控件（10 Hz 合并重绘、暂停/清空/导出 CSV） | 工具 |
+| `src/cs625_rviz_panel` | RViz2 内嵌面板（六模式按钮，已冻结） | 冻结 |
 
 ## 7. 环境与构建（改动要谨慎）
 

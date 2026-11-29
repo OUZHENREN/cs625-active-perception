@@ -75,20 +75,16 @@ def test_phase_speeds_reject_zero_and_oversized_chunks(runner):
     assert any("transit.chunks" in item for item in problems)
 
 
-def test_validate_rejects_a_loose_joint_goal_tolerance(runner, run_task):
+def test_validate_rejects_a_loose_joint_goal_tolerance(runner, run_task, tmp_path):
     common = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
     mode_cfg = yaml.safe_load(
         (REPO / "config/tasks/load_efficient.yaml").read_text(encoding="utf-8"))
     merged = run_task.merge_configs(common, mode_cfg)
     merged["goal_joint_tolerance"] = 0.5
-    path = REPO / "runtime" / "test_loose_tolerance.yaml"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "test_loose_tolerance.yaml"
     path.write_text(yaml.safe_dump(merged), encoding="utf-8")
-    try:
-        with pytest.raises(SystemExit):
-            runner.load_config(str(path))
-    finally:
-        path.unlink(missing_ok=True)
+    with pytest.raises(SystemExit):
+        runner.load_config(str(path))
 
 
 def test_grip_current_comes_from_the_config(runner, run_task, tmp_path):

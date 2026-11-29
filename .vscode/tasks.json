@@ -37,7 +37,7 @@
       "label": "⑤ 自检 · 离线",
       "detail": "不碰机器人：pytest + 文档一致性 + 环境校验。改代码后先跑这个。",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 -m pytest test/ -q; echo '--- 文档一致性 ---'; python3 scripts/check_docs.py; echo '--- 环境 ---'; ros2 pkg list >/dev/null && echo 'ROS 环境正常'",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 -m pytest test/ -q && echo '--- 文档一致性 ---' && python3 scripts/check_docs.py && echo '--- 环境 ---' && ros2 pkg list >/dev/null && echo 'ROS 环境正常'",
       "problemMatcher": [],
       "group": "test"
     },

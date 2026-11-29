@@ -38,5 +38,4 @@ def test_clearance_returns_none_without_cloud():
     """没有可用点云时返回 (None, 0)，调用方必须拒绝而不是放行。"""
     distance, count = tool.workpiece_clearance(
         [0, 0, 0], measurement_path="/nonexistent.json")
-    assert distance is None or distance >= 0
-    assert count >= 0
+    assert (distance, count) == (None, 0)

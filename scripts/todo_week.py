@@ -42,39 +42,55 @@ def _label(path: pathlib.Path) -> str:
         return str(path)
 
 
-def parse(path: pathlib.Path) -> tuple[str, str, list[tuple[str, list[tuple[str, str]]]]]:
-    """返回 (文件头, 周区间行, [(小节标题, [(标记, 内容), ...]), ...])。"""
+def parse(path: pathlib.Path) -> tuple[str, str, list[tuple[str, list[tuple[str, str, list[str]]]]]]:
+    """返回 (文件头, 周区间行, [(小节标题, [("item"|"raw", mark, lines), ...]), ...])。"""
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     header: list[str] = []
     week_line = ""
-    sections: list[tuple[str, list[tuple[str, str]]]] = []
-    current: list[tuple[str, str]] | None = None
+    sections: list[tuple[str, list[tuple[str, str, list[str]]]]] = []
+    current: list[tuple[str, str, list[str]]] | None = None
+    in_fence = False
     for line in lines:
-        if line.startswith("## "):
+        if current is None:
+            if line.startswith("## "):
+                current = []
+                sections.append((line[3:].strip(), current))
+                continue
+            if not week_line:
+                found = HEADER_RE.match(line)
+                if found:
+                    week_line = line
+                    continue
+            header.append(line)
+            continue
+
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            current.append(("raw", "", [line]))
+            continue
+        if not in_fence and line.startswith("## "):
             current = []
             sections.append((line[3:].strip(), current))
             continue
-        match = ITEM_RE.match(line)
-        if match and current is not None:
-            current.append((match.group(1), match.group(2)))
-            continue
-        if not week_line:
-            found = HEADER_RE.match(line)
-            if found:
-                week_line = line
+        if not in_fence:
+            match = ITEM_RE.match(line)
+            if match:
+                current.append(("item", match.group(1), [line]))
                 continue
-        if current is None:
-            header.append(line)
+            if (line.startswith(" ") or line.startswith("\t")) and line.strip() and current and current[-1][0] == "item":
+                current[-1][2].append(line)
+                continue
+        current.append(("raw", "", [line]))
     if not week_line:
         raise SystemExit("TODO.md 里找不到 '**本周**：YYYY-MM-DD（…）～ YYYY-MM-DD' 行")
     return "\n".join(header), week_line, sections
 
 
 def stats(sections) -> tuple[int, int, int]:
-    done = sum(1 for _, items in sections for mark, _ in items if mark == "x")
-    todo = sum(1 for _, items in sections for mark, _ in items if mark == " ")
-    blocked = sum(1 for _, items in sections for mark, _ in items if mark == "!")
+    done = sum(1 for _, entries in sections for kind, mark, _ in entries if kind == "item" and mark == "x")
+    todo = sum(1 for _, entries in sections for kind, mark, _ in entries if kind == "item" and mark == " ")
+    blocked = sum(1 for _, entries in sections for kind, mark, _ in entries if kind == "item" and mark == "!")
     return done, todo, blocked
 
 
@@ -96,14 +112,30 @@ def iso_week_name(start: dt.date, end: dt.date) -> str:
 def render(header: str, week_line: str, sections, drop_done: bool,
            start: dt.date, end: dt.date) -> str:
     out = [header.rstrip(), "", f"**本周**：{start}（周一）～ {end}（周日）", ""]
-    for title, items in sections:
-        kept = [(m, t) for m, t in items if not (drop_done and m == "x")]
-        if not kept and drop_done:
+    for title, entries in sections:
+        kept = [
+            (kind, mark, lines)
+            for kind, mark, lines in entries
+            if not (drop_done and kind == "item" and mark == "x")
+        ]
+        has_content = any(
+            (kind == "item") or (kind == "raw" and any(ln.strip() and ln.strip() != "---" for ln in lines))
+            for kind, _m, lines in kept
+        )
+        if drop_done and not has_content:
             continue
         out.append(f"## {title}")
-        out.append("")
-        for mark, text in kept:
-            out.append(f"- [{mark}] {text}")
+        # Trim leading/trailing blank raw lines so spacing stays clean
+        body: list[str] = []
+        for _kind, _mark, lines in kept:
+            body.extend(lines)
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        if body:
+            out.append("")
+            out.extend(body)
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -120,8 +152,8 @@ def main() -> int:
     done, todo, blocked = stats(sections)
     start, end = week_range(week_line)
     print(f"当前周：{start} ～ {end}｜已完成 {done}｜未完成 {todo}｜阻塞 {blocked}")
-    for title, items in sections:
-        pending = [t for m, t in items if m != "x"]
+    for title, entries in sections:
+        pending = [lines[0] for kind, m, lines in entries if kind == "item" and m != "x"]
         if pending:
             print(f"  [{title}] 待办 {len(pending)} 条")
     if args.show or not args.rollover:

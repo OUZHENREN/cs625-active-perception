@@ -238,7 +238,8 @@ def test_measurement_gate_requires_configured_targets(run_task, merged_efficient
     assert any("observe_checks" in reason for reason in reasons)
 
 
-def test_full_efficient_step_phases_aligned_with_mainline(run_task):
+def test_full_efficient_step_phases_aligned_with_mainline(run_task, tmp_path, monkeypatch):
+    monkeypatch.setattr(run_task, "RUNTIME", tmp_path)
     common = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
     full_eff = yaml.safe_load(
         (REPO / "config/tasks/full_efficient.yaml").read_text(encoding="utf-8"))

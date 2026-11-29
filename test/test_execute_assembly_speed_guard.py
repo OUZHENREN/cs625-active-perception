@@ -138,3 +138,23 @@ def test_sync_step_is_wired_before_the_first_goal():
     assert "sync_command_position.py" in body
     assert body.index("sync_command_position.py") < body.index("client.send_goal_async")
     assert "--skip-command-sync" in source
+    assert "--hold-only" in body
+    assert '"--force"' not in body
+    assert "client.cancel_goal_async(" not in body
+
+
+def test_online_joint_limit_watchdog_helper_catches_out_of_range():
+    """2026-11-29：在线看门狗逻辑合并进主等待循环，直接验证越界判定函数。"""
+    ok = {
+        "shoulder_pan_joint": math.radians(34.0),
+        "shoulder_lift_joint": math.radians(-70.0),
+        "elbow_joint": math.radians(-148.0),
+        "wrist_1_joint": math.radians(-80.0),
+        "wrist_2_joint": math.radians(104.0),
+        "wrist_3_joint": math.radians(79.0),
+    }
+    assert executor.check_joint_limits_violation(ok) is None
+    bad = dict(ok)
+    bad["wrist_3_joint"] = math.radians(157.0)
+    violation = executor.check_joint_limits_violation(bad)
+    assert violation is not None and violation[0] == "wrist_3_joint"
