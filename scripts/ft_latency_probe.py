@@ -47,16 +47,44 @@ MAX_SPEED_RAD_S = 0.10
 
 def four_gates() -> bool:
     import subprocess
-    ok = True
     try:
-        out = subprocess.run([sys.executable, "scripts/control_health.py"],
-                             capture_output=True, text=True, timeout=60).stdout
-        print("control_health:", out.strip().splitlines()[-1] if out.strip() else "无输出")
-        ok &= "True" in out and "False" not in out
+        done = subprocess.run([sys.executable, str(REPO / "scripts" / "preflight_motion.py")],
+                              capture_output=True, text=True, timeout=60)
+        lines = (done.stdout or "").strip().splitlines()
+        print("preflight_motion:", lines[-1] if lines else f"exit={done.returncode}")
+        if done.returncode != 0:
+            for line in lines[-5:]:
+                print("  " + line)
+            return False
+        return True
     except Exception as error:      # noqa: BLE001
-        print("control_health 失败:", error)
+        print("preflight_motion 失败:", error)
         return False
-    return ok
+
+
+def ordered_positions(names: list[str], positions: list[float]) -> list[float]:
+    """按 JOINTS 规范顺序提取六轴关节角；缺少任一关节立即抛 ValueError。"""
+    mapping = dict(zip(names, positions))
+    missing = [j for j in JOINTS if j not in mapping]
+    if missing:
+        raise ValueError(f"/joint_states 缺少关节: {missing}")
+    return [float(mapping[j]) for j in JOINTS]
+
+
+def validate_probe_step(delta_rad: float, duration_s: float) -> None:
+    """硬断言探针幅值与速度上限（≤ MAX_STEP_DEG 与 MAX_SPEED_RAD_S）。"""
+    max_step_rad = math.radians(MAX_STEP_DEG)
+    if abs(delta_rad) > max_step_rad + 1e-9:
+        raise ValueError(
+            f"探针幅值 {math.degrees(abs(delta_rad)):.3f}° 超出硬上限 {MAX_STEP_DEG}°"
+        )
+    if duration_s <= 0.0:
+        raise ValueError(f"探针时长必须为正，收到 {duration_s}")
+    speed = abs(delta_rad) / duration_s
+    if speed > MAX_SPEED_RAD_S + 1e-9:
+        raise ValueError(
+            f"探针速度 {speed:.4f} rad/s 超出硬上限 {MAX_SPEED_RAD_S} rad/s"
+        )
 
 
 def read_joints(node, msg_type):
@@ -74,38 +102,49 @@ def read_joints(node, msg_type):
 def send_micro_trajectory(node, start, action_type, goal_type, delta_index, delta_rad,
                           duration_s):
     """发一条极小轨迹；返回 (下发时刻, 首次观测到变化时刻)。"""
+    import rclpy
+    from builtin_interfaces.msg import Duration
     from rclpy.action import ActionClient
+    from trajectory_msgs.msg import JointTrajectoryPoint
+
+    validate_probe_step(delta_rad, duration_s)
+    start_q = ordered_positions(list(start.name), list(start.position))
     client = ActionClient(node, action_type, "/arm_controller/follow_joint_trajectory")
     if not client.wait_for_server(timeout_sec=10.0):
         return None, None
     goal = goal_type()
     goal.trajectory.joint_names = list(JOINTS)
-    target = list(start.position)
+    target = list(start_q)
     target[delta_index] += delta_rad
-    from builtin_interfaces.msg import Duration
     for frac in (0.5, 1.0):
-        point = type(goal.trajectory.points[0])() if goal.trajectory.points else \
-            __import__("trajectory_msgs.msg", fromlist=["JointTrajectoryPoint"]).JointTrajectoryPoint()
-        point.positions = [s + (t - s) * frac for s, t in zip(start.position, target)]
+        point = JointTrajectoryPoint()
+        point.positions = [s + (t - s) * frac for s, t in zip(start_q, target)]
         point.velocities = [0.0] * len(JOINTS)
         point.time_from_start = Duration(sec=int(duration_s * frac),
                                          nanosec=int((duration_s * frac % 1) * 1e9))
         goal.trajectory.points.append(point)
-    t_send = time.time()
-    client.send_goal_async(goal)
-    # 轮询关节是否开始变化
-    t_move = None
-    end = time.time() + 3.0
-    while time.time() < end:
-        import rclpy
-        rclpy.spin_once(node, timeout_sec=0.005)
-        now_msg = read_joints(node, type(start))
-        if now_msg is not None:
-            moved = max(abs(a - b) for a, b in zip(now_msg.position, start.position))
-            if moved > 1e-4:
-                t_move = time.time()
-                break
-    return t_send, t_move
+
+    latest: dict[str, object] = {}
+    sub = node.create_subscription(type(start), "/joint_states",
+                                   lambda m: latest.__setitem__("j", m), 10)
+    try:
+        t_send = time.time()
+        client.send_goal_async(goal)
+        # 轮询关节是否开始变化（复用单个常驻订阅者，按关节名匹配）
+        t_move = None
+        end = time.time() + 3.0
+        while time.time() < end:
+            rclpy.spin_once(node, timeout_sec=0.005)
+            now_msg = latest.get("j")
+            if now_msg is not None:
+                now_q = ordered_positions(list(now_msg.name), list(now_msg.position))
+                moved = max(abs(a - b) for a, b in zip(now_q, start_q))
+                if moved > 1e-4:
+                    t_move = time.time()
+                    break
+        return t_send, t_move
+    finally:
+        node.destroy_subscription(sub)
 
 
 def main() -> int:
@@ -134,7 +173,8 @@ def main() -> int:
         print("读不到 /joint_states")
         return 2
     lat = []
-    for delta in (0.05, -0.05, 0.05):
+    step = math.radians(0.2)
+    for delta in (step, -step, step):
         t_send, t_move = send_micro_trajectory(
             node, start, FollowJointTrajectory, FollowJointTrajectory.Goal,
             5, delta, 0.25)

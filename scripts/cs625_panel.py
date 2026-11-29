@@ -47,6 +47,12 @@ RUN_STATE = REPO / "runtime" / "teaching_run_state.json"
 DEBUG_RUNS = REPO / "runtime" / "debug_runs"
 DEBUG = REPO / "scripts" / "teaching" / "teaching_debug.py"
 RESUME = REPO / "scripts" / "resume_teaching.sh"
+EFFICIENCY_GRIPPER_BUTTONS = (
+    ("状态", "status"),
+    ("初始化", "init"),
+    ("撑开/夹持", "grip"),
+    ("收拢/释放", "release"),
+)
 
 DEFAULT_SIZE = (2200, 1250)      # 4K 屏上会被 target_size() 覆盖
 MIN_SIZE = (1280, 760)
@@ -1241,6 +1247,9 @@ class VisionPipelineView(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001 - 没有 ROS 时保持空白即可
             return
 
+    def stop(self) -> None:
+        self._stop = True
+
     def _autosize_rows(self) -> None:
         """按字体与列宽计算每行真正需要的高度，并把表格收紧到内容高度。
 
@@ -1528,6 +1537,17 @@ class EfficiencyTab(QtWidgets.QWidget):
         param_grid.setColumnStretch(1, 1)
         left_layout.addWidget(param_box, 0)
 
+        gripper_box = QtWidgets.QGroupBox("夹爪控制（效率模式）")
+        gripper_row = QtWidgets.QHBoxLayout(gripper_box)
+        gripper_row.setContentsMargins(8, 4, 8, 4)
+        gripper_row.setSpacing(4)
+        for text, command in EFFICIENCY_GRIPPER_BUTTONS:
+            button = QtWidgets.QPushButton(text)
+            button.setFixedHeight(28)
+            button.clicked.connect(lambda _checked=False, c=command: self._gripper(c))
+            gripper_row.addWidget(button)
+        left_layout.addWidget(gripper_box, 0)
+
         buttons = QtWidgets.QHBoxLayout()
         buttons.setSpacing(4)
         self.btn_run = QtWidgets.QPushButton("执行所选阶段")
@@ -1640,14 +1660,48 @@ class EfficiencyTab(QtWidgets.QWidget):
 
         root.addWidget(right, 1)
 
+    def _gripper(self, command: str) -> None:
+        """效率模式夹爪控制（内撑式：grip=撑开至50 mm夹持，release=收拢至0 mm释放）。"""
+        warnings = {
+            "grip": "即将执行【撑开/夹持 (grip)】：内撑式夹爪将张开至约 50 mm 顶紧工件！确认周围无干涉后继续？",
+            "release": "即将执行【收拢/释放 (release)】：内撑式夹爪将收拢至 0 mm 并释放工件！请确认工件已放稳，避免摔落。",
+            "init": "即将执行【夹爪初始化 (init)】：夹爪将回零到闭合初始位！确认当前无负载后继续？",
+        }
+        if command in warnings:
+            reply = QtWidgets.QMessageBox.question(
+                self,
+                "夹爪动作二次确认",
+                warnings[command],
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No,
+            )
+            if reply != QtWidgets.QMessageBox.Yes:
+                self.log.append_line(f"[夹爪] 已取消 {command}", "warn")
+                return
+        script = REPO / "scripts" / "teaching" / "gripper.py"
+        self.log.append_line(f"$ python3 {script.name} {command}", "info")
+        process = QtCore.QProcess(self)
+        process.setWorkingDirectory(str(REPO))
+        process.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        process.readyReadStandardOutput.connect(
+            lambda: [self.log.append_line(line) for line in
+                     bytes(process.readAllStandardOutput()).decode("utf-8", "replace").splitlines()])
+        process.finished.connect(
+            lambda code, _status: self.log.append_line(
+                f"[夹爪] {command} 结束 code={code}", "ok" if code == 0 else "err"))
+        process.start(sys.executable, [str(script), command])
+
     def _build_command(self) -> list[str]:
         """效率模式跑的是【新流程】run_task.py，不再是示教链。
 
-        选中的阶段用 --until 截断（runner 支持"跑到某个阶段就停"）；
-        若要从中途开始，runner 目前没有 --start-from，这里只提示、仍然从流程开头跑。
+        选中的阶段按勾选顺序通过 --phases 传给 run_task.py；
+        全部勾选时省略 --phases 按完整流程执行。
         """
-        selected = [self.efficiency_phase_keys[index]
-                    for index, check in self.stage_checks.items() if check.isChecked()]
+        selected = [
+            self.efficiency_phase_keys[index]
+            for index in sorted(self.stage_checks)
+            if self.stage_checks[index].isChecked()
+        ]
         command = [sys.executable, str(REPO / "scripts" / "run_task.py"),
                    "--scope", EFFICIENCY_SCOPE, "--mode", EFFICIENCY_MODE,
                    "--world", "real"]
@@ -1655,16 +1709,8 @@ class EfficiencyTab(QtWidgets.QWidget):
             command.append("--dry-run")
         else:
             command.append("--confirm")
-        if selected:
-            order = [k for k in self.efficiency_phase_keys if k in selected]
-            if order:
-                last = order[-1]
-                command += ["--until", last]
-                first = order[0]
-                if first != self.efficiency_phase_keys[0]:
-                    self.log.append_line(
-                        f"[面板] 选中起点 {first}，但 runner 不支持 --start-from："
-                        f"将从流程开头跑到 {last}", "warn")
+        if selected and len(selected) < len(self.efficiency_phase_keys):
+            command += ["--phases", ",".join(selected)]
         return command
 
     def _run(self) -> None:
@@ -1773,6 +1819,7 @@ class PanelWindow(QtWidgets.QMainWindow):
                 self._ensure_camera_room(camera._image.width(), camera._image.height())
         self.tabs.addTab(self.safe, "安全模式")
         self.tabs.addTab(self.efficient, "效率模式")
+        self.tabs.setCurrentWidget(self.efficient)
         layout.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
 
@@ -1809,6 +1856,9 @@ class PanelWindow(QtWidgets.QMainWindow):
             camera = getattr(tab, "camera", None)
             if camera is not None:
                 camera.stop()
+            pipeline = getattr(tab, "pipeline", None)
+            if pipeline is not None and hasattr(pipeline, "stop"):
+                pipeline.stop()
         super().closeEvent(event)
 
 

@@ -23,6 +23,10 @@
 set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -f "${HOME}/.cs625_local.env" ]; then
+  # shellcheck disable=SC1091
+  . "${HOME}/.cs625_local.env"
+fi
 TIMEOUT=120
 QUIET=0
 while [ $# -gt 0 ]; do
@@ -47,7 +51,7 @@ LOG=/tmp/cs625_driver.log
 say() { [ "$QUIET" -eq 1 ] || echo "$@"; }
 
 reverse_channels() {
-  ss -tn 2>/dev/null | grep -cE ':5000[134] ' || true
+  ss -tn 2>/dev/null | awk '$1 == "ESTAB"' | grep -cE ':5000[134] ' || true
 }
 
 driver_pid() {
@@ -80,7 +84,8 @@ fi
 say "[recover] relaunching (log: ${LOG})"
 # shellcheck disable=SC1091
 source "${REPO}/scripts/source_dev_env.sh" --full >/dev/null 2>&1
-nohup env CS625_HOST_IP="${HOST_IP}" ros2 launch cs625_bringup real_base.launch.py \
+mkdir -p "${REPO}/runtime"
+setsid nohup env CS625_HOST_IP="${HOST_IP}" ros2 launch cs625_bringup real_base.launch.py \
   launch_driver:=true \
   robot_ip:="${ROBOT_IP}" \
   local_ip:="${HOST_IP}" \
@@ -90,17 +95,24 @@ nohup env CS625_HOST_IP="${HOST_IP}" ros2 launch cs625_bringup real_base.launch.
   launch_sensor_adapter:=false activate_joint_controller:=false \
   execute:=false require_confirmation:=true \
   >>"${LOG}" 2>&1 &
+echo $! > "${REPO}/runtime/driver.pgid"
 say "[recover] waiting for readiness (up to ${TIMEOUT}s)"
 
 deadline=$(( $(date +%s) + TIMEOUT ))
+activated=0
 while [ "$(date +%s)" -lt "${deadline}" ]; do
   sleep 5
   alive="$(driver_pid)"
   channels="$(reverse_channels)"
+  if [ -n "${alive}" ] && [ "${channels}" -ge 3 ] && [ "${activated}" -eq 0 ]; then
+    python3 "${REPO}/scripts/control_health.py" --activate >/dev/null 2>&1 || true
+    activated=1
+  fi
   controller="$(ros2 control list_controllers --controller-manager /eli_ros2_control_node 2>/dev/null \
                 | awk '/arm_controller/ {print $NF; exit}')"
   say "   driver=${alive:-none} channels=${channels}/3 controller=${controller:-?}"
   if [ -n "${alive}" ] && [ "${channels}" -ge 3 ] && [ "${controller}" = "active" ]; then
+    python3 "${REPO}/scripts/set_speed_slider.py" || echo "[recover] 警告：速度滑块未设置成功"
     say "[recover] READY"
     exit 0
   fi

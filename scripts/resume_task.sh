@@ -73,24 +73,38 @@ if [ "${GRASP_INDEX}" -ge 0 ] && [ "${START_INDEX}" -gt "${GRASP_INDEX}" ]; then
   echo "[resume] 恢复点在 grasp（第 $((GRASP_INDEX + 1)) 阶段）之后，检查夹爪是否夹着工件…"
   GRIP_STATUS="$(bash scripts/gripper_link.sh --status 2>&1 | tail -2)"
   echo "         ${GRIP_STATUS}"
-  if echo "${GRIP_STATUS}" | grep -qiE "position_mm *=? *(0|[0-9])($|[^0-9])" \
-     && ! echo "${GRIP_STATUS}" | grep -qiE "position_mm *=? *[4-9][0-9]"; then
+  GRIP_OK=$(python3 - "${GRIP_STATUS}" <<'PY'
+import json, re, sys
+text = sys.argv[1]
+matches = re.findall(r"\{.*\}", text)
+if not matches:
+    print("unknown")
+    raise SystemExit(0)
+try:
+    data = json.loads(matches[-1])
+except json.JSONDecodeError:
+    print("unknown")
+    raise SystemExit(0)
+pos = data.get("position_mm")
+if pos is None:
+    print("unknown")
+elif float(pos) < 35.0:
+    print("dropped")
+else:
+    print("ok")
+PY
+)
+  if [ "${GRIP_OK}" != "ok" ]; then
     if [ "${ALLOW_NO_GRASP}" -eq 0 ]; then
-      echo "[resume] REFUSED：夹爪看起来没夹着件（position_mm 偏小）。"
+      echo "[resume] REFUSED：夹爪未确认夹紧（${GRIP_OK}，需要 position_mm >= 35）。"
       echo "         工件可能已经掉落或没夹住；请先人工确认，再决定是否用 --allow-no-grasp。"
       exit 1
     fi
-    echo "[resume] 警告：夹爪未确认夹持，但 --allow-no-grasp 已给出，继续。"
+    echo "[resume] 警告：夹爪未确认夹持（${GRIP_OK}），但 --allow-no-grasp 已给出，继续。"
   fi
 fi
 
-# --- 安全检查 2：重挂（不动机器人） -----------------------------------------
-echo "[resume] 重发外部控制脚本（ensure_robot_ready.py --force）"
-python3 scripts/ensure_robot_ready.py --force || {
-  echo "[resume] FAILED：重挂失败（code=$?）；先看示教器状态，不要继续动臂"
-  exit 1
-}
-
+# --- 安全检查 2：可选重启驱动栈，随后再重挂 ---------------------------------
 if [ "${RESTART}" -eq 1 ]; then
   echo "[resume] 重启驱动栈（recover_driver_stack.sh --timeout 120）"
   if ! "${REPO}/scripts/recover_driver_stack.sh" --timeout 120; then
@@ -101,6 +115,12 @@ if [ "${RESTART}" -eq 1 ]; then
 else
   echo "[resume] 按要求跳过驱动栈重启"
 fi
+
+echo "[resume] 重发外部控制脚本（ensure_robot_ready.py --force）"
+python3 scripts/ensure_robot_ready.py --force || {
+  echo "[resume] FAILED：重挂失败（code=$?）；先看示教器状态，不要继续动臂"
+  exit 1
+}
 
 # --- 续跑 -------------------------------------------------------------------
 echo "[resume] 继续效率流程：run_task.py --resume"

@@ -117,8 +117,8 @@ def ports_up() -> bool:
         done = subprocess.run(["ss", "-tn"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return any(f":5000{port} " in line for line in done.stdout.splitlines()
-               for port in ("1", "3", "4"))
+    estab = [line for line in done.stdout.splitlines() if line.startswith("ESTAB")]
+    return all(any(f":5000{port} " in line for line in estab) for port in ("1", "3", "4"))
 
 
 def switch(activate: bool) -> bool:
@@ -215,6 +215,8 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="真的执行校正（失活→激活→重发）")
     parser.add_argument("--force", action="store_true",
                         help="不在停车位附近也允许校正（风险自负）")
+    parser.add_argument("--hold-only", action="store_true",
+                        help="只允许零位移轨迹对齐记忆；不可用时直接拒绝，绝不失活控制器或重发脚本")
     args = parser.parse_args()
 
     measured = read_measured()
@@ -242,29 +244,39 @@ def main() -> int:
         return 1
 
     # --- 真的校正 ---
-    if park is not None and park > PARK_TOLERANCE_DEG and not args.force:
-        print(f"[sync] 拒绝：当前离停车位姿 {park:.1f}°，校正会瞬间释放伺服，"
-              "可能让机械臂下坠/摆动。")
-        print("      请先把机械臂摆到停车位姿附近（J4 转轴与重力平行），"
-              "或确认无风险后加 --force。")
-        return 3
-
-    before = measured
-    # 优先：零位移轨迹（不释放伺服，因此不会漂移）
-    if ports_up() and hold_at_current(measured):
-        print("[sync] 已用零位移轨迹把记忆对齐（伺服未释放，不会漂移）")
+    if args.hold_only:
+        before = measured
+        if not ports_up():
+            print("[sync] --hold-only 拒绝：反控端口未全部 ESTAB，禁止失活控制器或重发脚本")
+            return 6
+        if not hold_at_current(measured):
+            print("[sync] --hold-only 拒绝：零位移轨迹不可用，禁止回落失活/重发；请人工检查后走任务 ⑭")
+            return 6
+        print("[sync] 已用零位移轨迹把记忆对齐（--hold-only，伺服未释放，不会漂移）")
     else:
-        print("[sync] 零位移轨迹不可用（端口断开或控制器未就绪），改用失活→激活；")
-        print("       注意：这一步会让伺服释放约 1.8 秒，J4 无抱闸，可能轻微下沉")
-        if not switch(False):
-            print("[sync] 失活 arm_controller 失败；未做任何改动")
-            return 4
-        if not switch(True):
-            print("[sync] 重新激活失败；请运行 scripts/recover_driver_stack.sh")
-            return 5
-        print("[sync] 控制器已重新激活（记忆 = 当前实际位置）")
-        if not ports_up() and resend_script():
-            print("[sync] 已重发外部控制脚本，反控端口恢复")
+        if park is not None and park > PARK_TOLERANCE_DEG and not args.force:
+            print(f"[sync] 拒绝：当前离停车位姿 {park:.1f}°，校正会瞬间释放伺服，"
+                  "可能让机械臂下坠/摆动。")
+            print("      请先把机械臂摆到停车位姿附近（J4 转轴与重力平行），"
+                  "或确认无风险后加 --force。")
+            return 3
+
+        before = measured
+        # 优先：零位移轨迹（不释放伺服，因此不会漂移）
+        if ports_up() and hold_at_current(measured):
+            print("[sync] 已用零位移轨迹把记忆对齐（伺服未释放，不会漂移）")
+        else:
+            print("[sync] 零位移轨迹不可用（端口断开或控制器未就绪），改用失活→激活；")
+            print("       注意：这一步会让伺服释放约 1.8 秒，J4 无抱闸，可能轻微下沉")
+            if not switch(False):
+                print("[sync] 失活 arm_controller 失败；未做任何改动")
+                return 4
+            if not switch(True):
+                print("[sync] 重新激活失败；请运行 scripts/recover_driver_stack.sh")
+                return 5
+            print("[sync] 控制器已重新激活（记忆 = 当前实际位置）")
+            if not ports_up() and resend_script():
+                print("[sync] 已重发外部控制脚本，反控端口恢复")
     time.sleep(1.5)
 
     after = read_measured()

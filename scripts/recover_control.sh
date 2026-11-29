@@ -7,9 +7,14 @@
 # whether to run scripts/recover_control_full.sh.
 # Usage: source_env; bash scripts/recover_control.sh
 set -u
-cd "$(dirname "$0")/.."
-bash -c 'source /opt/ros/jazzy/setup.bash; source "$HOME/cs625_legacy_underlay_jazzy/install/setup.bash"'
-timeout 20 ros2 service call /io_and_status_controller/resend_external_script std_srvs/srv/Trigger "{}" >/dev/null 2>&1
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${REPO}" || exit 1
+# shellcheck disable=SC1091
+source "${REPO}/scripts/source_dev_env.sh" --full || exit 1
+timeout 20 ros2 service call /io_and_status_controller/resend_external_script std_srvs/srv/Trigger "{}" >/dev/null 2>&1 || {
+  echo "FAIL: resend_external_script 失败" >&2
+  exit 1
+}
 sleep 1
 # 2026-11-20：滑块按我们的关节速度上限换算（scripts/set_speed_slider.py），
 # 不再写死 100%。失控跳变时这是唯一还生效的物理限速。

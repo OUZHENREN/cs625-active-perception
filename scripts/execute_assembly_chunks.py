@@ -103,6 +103,19 @@ SAFE_JOINT_LIMITS = (
     ("wrist_3_joint", math.radians(-150.0), math.radians(150.0)),
 )
 MIN_SEGMENT_SEC = 0.25           # 每段最短时间，避免时间戳过密导致控制器插值抖动
+REPO = pathlib.Path(__file__).resolve().parents[1]
+LAST_COMMANDED = REPO / "runtime" / "last_commanded_pose.json"
+
+
+def check_joint_limits_violation(
+    latest: dict[str, float],
+) -> tuple[str, float, float, float] | None:
+    """检查当前六轴是否超出绝对安全区间；越界时返回 (joint_name, value, low, high)。"""
+    for name, low, high in SAFE_JOINT_LIMITS:
+        value = latest.get(name)
+        if value is not None and not (low <= value <= high):
+            return (name, value, low, high)
+    return None
 
 
 def _arm_indices(names: list[str]) -> list[int]:
@@ -477,9 +490,8 @@ def reverse_ports_up() -> bool:
                              timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return any(f":{port}" in line and "ESTAB" in line
-               for line in out.splitlines()
-               for port in ("50001", "50003", "50004"))
+    estab = [line for line in out.splitlines() if line.startswith("ESTAB")]
+    return all(any(f":5000{port} " in line for line in estab) for port in ("1", "3", "4"))
 
 
 def main() -> int:
@@ -711,7 +723,6 @@ def main() -> int:
                 sec=int(shifted), nanosec=int((shifted - int(shifted)) * 1e9)
             )
             goal.trajectory.points.append(message)
-        scaled_total = governed[-1]
         # Slow the final approach instead of splitting the trajectory into
         # chunks: the tail keeps the same geometry (smooth) but has more time, so
         # contact and settling happen at low speed while the path stays single.
@@ -726,6 +737,8 @@ def main() -> int:
                     stretched = tail_start + (now - tail_start) * args.tail_scale
                     message.time_from_start = Duration(
                         sec=int(stretched), nanosec=int((stretched - int(stretched)) * 1e9))
+        last_pt = goal.trajectory.points[-1]
+        scaled_total = last_pt.time_from_start.sec + last_pt.time_from_start.nanosec * 1e-9
         # Tolerances (2026-11-05): a goal that carried only a POSITION tolerance left the
         # velocity tolerance at its zero default, so a trajectory that finished with a
         # residual tracking velocity (measured: 0.001 rad on elbow) was reported as
@@ -760,12 +773,12 @@ def main() -> int:
                 print("控制器记忆与实际位置不一致，先校正（旧记忆会被作废）：")
                 for line in (check.stdout or "").strip().splitlines()[-3:]:
                     print("  " + line)
-                fix = subprocess.run([sys.executable, str(sync), "--apply", "--force"],
+                fix = subprocess.run([sys.executable, str(sync), "--apply", "--hold-only"],
                                      capture_output=True, text=True, timeout=180)
                 for line in (fix.stdout or "").strip().splitlines()[-4:]:
                     print("  " + line)
                 if fix.returncode != 0:
-                    print("命令位置校正失败；拒绝下发轨迹（不做无同步的移动）")
+                    print("命令位置零位移同步失败（禁止自动失活/重发）；请人工检查现场并运行任务 ⑭ rehang_after_manual.py")
                     return 18
         offset = first_point_far(data)
         if offset > args.max_start_offset:
@@ -901,23 +914,14 @@ def main() -> int:
                     print("  Owner action: confirm the arm's pose on the pendant, "
                           "then run scripts/recover_control.sh deliberately.")
                 return 8
-        # 2026-11-20 硬闸：等待执行时持续采样关节角，任一关节超出绝对安全区间
-        # 立即取消目标。原因：当天出现过"臂走到 J6=157°，越过 ±150° 安全区间"，
-        # 而原来的实现只在执行结束后才校验。
-        deadline = time.time() + wait_budget
-        out_of_range = None
-        while not result_future.done() and time.time() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.05)
-            for name, low, high in SAFE_JOINT_LIMITS:
-                value = latest.get(name)
-                if value is not None and not (low <= value <= high):
-                    out_of_range = (name, value, low, high)
-                    break
+            # 2026-11-20 硬闸：执行期间持续采样关节角，任一关节超出绝对安全区间
+            # 立即取消目标（合并入主等待循环，避免原先写在主循环之后变成死代码）。
+            out_of_range = check_joint_limits_violation(latest)
             if out_of_range:
                 print(f"JOINT_OUT_OF_RANGE during execution: {out_of_range[0]}="
                       f"{out_of_range[1]:.3f} rad outside [{out_of_range[2]:.3f}, "
                       f"{out_of_range[3]:.3f}]; cancelling the goal NOW")
-                cancel = client.cancel_goal_async(handle)
+                cancel = handle.cancel_goal_async()
                 rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
                 return 17
         if not result_future.done():
@@ -971,7 +975,7 @@ def main() -> int:
     try:
         final = jobs[-1][1]["points"][-1]["q"]
         names = jobs[-1][1]["joint_names"]
-        target = pathlib.Path("runtime/last_commanded_pose.json")
+        target = LAST_COMMANDED
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps({
             "joint_names": names,

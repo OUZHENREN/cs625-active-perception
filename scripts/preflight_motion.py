@@ -42,9 +42,8 @@ def reverse_ports_up() -> bool:
                              timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return any(f":{port}" in line and "ESTAB" in line
-               for line in out.splitlines()
-               for port in ("50001", "50003", "50004"))
+    estab = [line for line in out.splitlines() if line.startswith("ESTAB")]
+    return all(any(f":5000{port} " in line for line in estab) for port in ("1", "3", "4"))
 
 
 def controller_active(node: Node) -> bool:

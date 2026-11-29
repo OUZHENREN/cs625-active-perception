@@ -251,14 +251,19 @@ def segment_plan(plan_path: pathlib.Path, segments: int,
     return paths
 
 
+def compute_retreat_target(xyz, quat, retreat_mm: float) -> np.ndarray:
+    """沿工具 -Z 轴（退出插槽方向，与 pose_math.py:97 一致）计算回退目标位姿。"""
+    axis = R.from_quat(quat).as_matrix() @ np.array([0.0, 0.0, 1.0])
+    return np.asarray(xyz, dtype=float) - axis * (retreat_mm / 1000.0)
+
+
 def retreat_along_tool(retreat_mm: float, monitor: Monitor, velocity: float) -> bool:
     measured = monitor.mean_tcp()
     if measured is None:
         print("   [retreat] cannot read the TCP; leaving the arm where it is")
         return False
     xyz, quat = measured
-    axis = R.from_quat(quat).as_matrix() @ np.array([0.0, 0.0, 1.0])
-    target = xyz + axis * (retreat_mm / 1000.0)
+    target = compute_retreat_target(xyz, quat, retreat_mm)
     print(f"   [retreat] moving {retreat_mm} mm back along the tool axis to "
           f"{np.round(target, 4).tolist()}")
     code, text = run([str(PLAN_LOCKED), *[f"{v:.6f}" for v in (*target, *quat)],
@@ -333,15 +338,16 @@ def main() -> int:
 
     paths = segment_plan(pathlib.Path("/tmp/compliant_insert_plan.json"),
                          args.segments, 2.0)
-    time_scale = 2.0
+    max_joint_speed = 0.04
     current: subprocess.Popen | None = None
     result = 0
     previous_residual: float | None = None
     for index, path in enumerate(paths):
-        print(f"segment {index + 1}/{len(paths)}  time_scale={time_scale}")
+        print(f"segment {index + 1}/{len(paths)}  max_joint_speed={max_joint_speed:.4f}")
         current = subprocess.Popen(
             [sys.executable, "-u", str(EXECUTOR), str(path),
-             "--time-scale", str(time_scale), "--goal-tolerance", "0.0003",
+             "--max-joint-speed", f"{max_joint_speed:.4f}",
+             "--goal-tolerance", "0.0003",
              "--verify-final", "0.0003", "--fault-poll", "0.2"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             cwd=str(REPO))
@@ -355,16 +361,20 @@ def main() -> int:
             residual_samples.append(fast - monitor.slow)
             if safety_now:
                 safety_hit = True
-                print(f"   [monitor] SAFETY trip: fast={fast:.3f} >= {args.safety}")
+                print(f"   [monitor] SAFETY trip: fast={fast:.3f} >= {monitor.safety:.3f}")
+                monitor.cancel_goal()
                 break
             if contact_now:
                 contact_hit = True
             while time.time() < deadline:
                 rclpy.spin_once(monitor, timeout_sec=0.01)
-        output, _ = current.communicate()
+        try:
+            output, _ = current.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            current.terminate()
+            output, _ = current.communicate(timeout=5)
         ok = "ALL_ASSEMBLY_CHUNKS_OK" in output
         if safety_hit:
-            monitor.cancel_goal()
             # Owner, 2026-11-04: there is NO automatic retreat.  A safety trip cancels
             # the trajectory and stops; where the arm goes next is the operator's
             # decision, not a scripted withdrawal.  (retreat_along_tool() is kept in the
@@ -393,8 +403,8 @@ def main() -> int:
         for line in output.splitlines()[-1:]:
             print("   ", line)
         if contact_hit:
-            time_scale = min(time_scale * 2.0, 8.0)
-            print(f"   contact detected during segment; next time_scale={time_scale}")
+            max_joint_speed = max(max_joint_speed * 0.5, 0.015)
+            print(f"   contact detected during segment; next max_joint_speed={max_joint_speed:.4f}")
     if result:
         write_effort_csv(monitor)     # also on an executed-stop path
         monitor.destroy_node()
