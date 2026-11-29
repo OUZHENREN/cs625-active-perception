@@ -181,12 +181,14 @@ def inject_tool_collision_proxy(xml: str, size: str, origin: str) -> str:
     # 现在按"哪个 link 真的带 <collision> 就改哪个"来找，顺序：TCP 框架 → tool0。
     candidates = ("my_end_effector_link", "tool0")
     m = None
+    matched_suffix = ""
     for suffix in candidates:
         for match in re.finditer(
                 rf'<link\s+name="([^"]*{re.escape(suffix)})"\s*>(.*?)</link>',
                 xml, re.S):
             if "<collision" in match.group(2):
                 m = match
+                matched_suffix = suffix
                 break
         if m is not None:
             break
@@ -196,7 +198,15 @@ def inject_tool_collision_proxy(xml: str, size: str, origin: str) -> str:
             "tool0），跳过工具碰撞代理（仿真里会保留张开态碰撞，进槽可能顶工件）\n")
         return xml
     body = m.group(2)
-    box = TOOL_COLLISION_PROXY.format(origin=origin, size=size)
+    # 2026-11-29 修复：DEFAULT_PROXY_ORIGIN="0 0 -0.253" 是按 my_end_effector_link (z=+0.353)
+    # 写的；若退回 tool0（位于法兰 z=0），中心必须改为 "0 0 0.100"（覆盖法兰 z=[-0.007, +0.207]），
+    # 否则盒子会被塞进腕部/前臂内部。
+    effective_origin = (
+        "0 0 0.100"
+        if matched_suffix == "tool0" and origin.strip() == DEFAULT_PROXY_ORIGIN
+        else origin
+    )
+    box = TOOL_COLLISION_PROXY.format(origin=effective_origin, size=size)
     new_body, count = re.subn(r"<collision>.*?</collision>", box, body, count=1,
                               flags=re.S)
     if count == 0:

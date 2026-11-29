@@ -14,7 +14,7 @@
   gz_type_name: "gz.msgs.Image"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
-  frame_id: "camera_depth_optical_frame"
+  frame_id: "camera_color_optical_frame"
 - ros_topic_name: "/sim/camera/camera_info"
   gz_topic_name: "/camera/camera_info"
   ros_type_name: "sensor_msgs/msg/CameraInfo"
@@ -28,4 +28,4 @@
   gz_type_name: "gz.msgs.PointCloudPacked"
   direction: GZ_TO_ROS
   qos_profile: SENSOR_DATA
-  frame_id: "camera_depth_optical_frame"
+  frame_id: "camera_color_optical_frame"

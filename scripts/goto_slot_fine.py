@@ -58,7 +58,7 @@ def main() -> int:
     print(f"      姿态 = {[round(v, 4) for v in quat]}")
     plan = subprocess.run(
         [sys.executable, str(PLANNER), *[f"{v:.6f}" for v in xyz + quat],
-         "--allow-outside-tcp-box", "--ik-seeds", "24", "--output", str(PLAN_FILE)],
+         "--ik-seeds", "24", "--output", str(PLAN_FILE)],
         capture_output=True, text=True, timeout=300)
     for line in (plan.stdout or "").strip().splitlines():
         print("  " + line)

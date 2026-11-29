@@ -74,6 +74,18 @@ def require_current_state_valid(node, names, positions, label: str = "current") 
         return False
     return True
 
+def _point_in_box(tcp_xyz, box: dict) -> tuple[bool, str]:
+    for axis, index in (("x", 0), ("y", 1), ("z", 2)):
+        limits = box.get(axis)
+        if not limits:
+            continue
+        low, high = float(limits[0]), float(limits[1])
+        value = float(tcp_xyz[index])
+        if not (low <= value <= high):
+            return False, f"TCP {axis}={value:.3f} 超出安全作业空间 [{low}, {high}]"
+    return True, ""
+
+
 def target_inside_workspace(tcp_xyz, bounds=None) -> tuple[bool, str]:
     """目标 TCP 必须落在安全作业空间内（config/tasks/common.yaml → workspace_bounds）。
 
@@ -88,15 +100,17 @@ def target_inside_workspace(tcp_xyz, bounds=None) -> tuple[bool, str]:
             bounds = config.get("workspace_bounds") or {}
         except Exception:  # noqa: BLE001
             bounds = {}
-    for axis, index in (("x", 0), ("y", 1), ("z", 2)):
-        limits = bounds.get(axis)
-        if not limits:
-            continue
-        low, high = float(limits[0]), float(limits[1])
-        value = float(tcp_xyz[index])
-        if not (low <= value <= high):
-            return False, f"TCP {axis}={value:.3f} 超出安全作业空间 [{low}, {high}]"
-    return True, ""
+    zones = bounds.get("zones")
+    if isinstance(zones, dict) and zones:
+        for _zone_name, box in zones.items():
+            ok, _ = _point_in_box(tcp_xyz, box or {})
+            if ok:
+                return True, ""
+        return False, (
+            f"TCP {[round(float(v), 3) for v in tcp_xyz[:3]]} 超出全部安全分区 "
+            f"{list(zones.keys())}"
+        )
+    return _point_in_box(tcp_xyz, bounds)
 
 
 

@@ -163,9 +163,6 @@ start_driver() {
     launch_sensor_adapter:=false activate_joint_controller:=false \
     execute:=false require_confirmation:=true >> "$log" 2>&1 &
   echo $! > runtime/driver.pgid
-  # 2026-11-20：滑块必须按我们的关节速度上限换算，避免失控跳变时全速冲出安全区间。
-  sleep 1
-  python3 scripts/set_speed_slider.py || echo "[开工] 警告：速度滑块未设置成功"
   echo "[开工] 已在后台启动驱动栈（进程组 $(cat runtime/driver.pgid)），日志 $log"
 }
 
@@ -179,10 +176,12 @@ kill_tree() {
   kill -TERM "$parent" 2>/dev/null
 }
 
+NEED_WAIT=1
 PID=$(pgrep -f "[r]os2 launch cs625_bringup" | head -1)
 if [ -n "$PID" ]; then
   if driver_healthy; then
     echo "[开工] 驱动栈已在运行，控制链健康（PID $PID）"
+    NEED_WAIT=0
     if [ "$CHECK_ONLY" = "1" ]; then
       report_camera_check_only
       exit 0
@@ -217,8 +216,13 @@ else
   start_driver || exit 1
 fi
 
-echo "[开工] 等待驱动栈起来（约 45 s）…"
-sleep 45
+if [ "$NEED_WAIT" = "1" ]; then
+  echo "[开工] 等待驱动栈起来（约 45 s）…"
+  sleep 45
+fi
+
+# 2026-11-20：驱动就绪后再设速度滑块，避免启动后 1 秒发不进去。
+python3 scripts/set_speed_slider.py || echo "[开工] 警告：速度滑块未设置成功"
 
 # 1) 激活控制器（任何一步失败都必须停在这里，不能"打印失败但仍显示完成"）
 python3 scripts/control_health.py --activate || {
@@ -226,7 +230,12 @@ python3 scripts/control_health.py --activate || {
   exit 3
 }
 
-# 2) 让机器人回到 RUNNING（safety 必须 NORMAL；--force 用于上一次运动被中止之后）
+# 2.5) 向 MoveIt 注入夹具与桌面碰撞体（桌面顶面下压 20 mm 余量防止抓取高度误报）
+python3 scripts/apply_real_cell_scene.py --include-tables --table-margin-mm 20 || {
+  echo "[开工] 警告：未能向 MoveIt 加载夹具与桌面碰撞体（请检查 move_group）"
+}
+
+# 3) 让机器人回到 RUNNING（safety 必须 NORMAL；--force 用于上一次运动被中止之后）
 echo "[开工] 重挂机器人（safety=NORMAL / robot_mode=RUNNING）…"
 if [ "$FORCE_READY" = "1" ]; then
   python3 scripts/ensure_robot_ready.py --force

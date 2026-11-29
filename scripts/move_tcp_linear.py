@@ -133,15 +133,29 @@ def main() -> int:
         _config = _yaml.safe_load((pathlib.Path(__file__).resolve().parents[1]
                                    / "config" / "tasks" / "common.yaml").read_text())
         _bounds = _config.get("workspace_bounds") or {}
-        for _axis, _index in (("x", 0), ("y", 1), ("z", 2)):
-            _limits = _bounds.get(_axis)
-            if not _limits:
-                continue
-            _low, _high = float(_limits[0]), float(_limits[1])
-            if not (_low <= xyz[_index] <= _high):
-                print(f"REFUSED: TCP {_axis}={xyz[_index]:.3f} 超出安全作业空间 "
-                      f"[{_low}, {_high}]")
+        _zones = _bounds.get("zones")
+        if isinstance(_zones, dict) and _zones:
+            _in_any = any(
+                all(
+                    (not _box.get(_ax)) or (float(_box[_ax][0]) <= xyz[_idx] <= float(_box[_ax][1]))
+                    for _ax, _idx in (("x", 0), ("y", 1), ("z", 2))
+                )
+                for _box in _zones.values()
+                if isinstance(_box, dict)
+            )
+            if not _in_any:
+                print(f"REFUSED: TCP {np.round(xyz, 3).tolist()} 超出全部安全分区 {list(_zones.keys())}")
                 return 7
+        else:
+            for _axis, _index in (("x", 0), ("y", 1), ("z", 2)):
+                _limits = _bounds.get(_axis)
+                if not _limits:
+                    continue
+                _low, _high = float(_limits[0]), float(_limits[1])
+                if not (_low <= xyz[_index] <= _high):
+                    print(f"REFUSED: TCP {_axis}={xyz[_index]:.3f} 超出安全作业空间 "
+                          f"[{_low}, {_high}]")
+                    return 7
     except Exception as _error:  # noqa: BLE001
         print(f"REFUSED: 无法读取安全作业空间（{_error}）")
         return 7

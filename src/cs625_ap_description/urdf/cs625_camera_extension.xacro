@@ -56,11 +56,17 @@
          must be set from the real extrinsics before the sensor pose is trusted. -->
     <link name="${prefix}camera_link">
       <!-- 相机本体可视化：与师兄那份 `camera_link` 的占位盒子一致（0.03 x 0.05 x 0.02 m）。
-           同样只显示、不加 collision，避免给工具新增实体碰撞。 -->
+           真机 MoveIt 启用实测外壳包络（0.030 x 0.080 x 0.030 m）防碰撞；
+           Gazebo 仿真保持无碰撞以免改变已有仿真接触行为。 -->
       <visual>
         <geometry><box size="0.030 0.050 0.020"/></geometry>
         <material name="camera_color"><color rgba="0.20 0.20 0.20 1.0"/></material>
       </visual>
+      <xacro:unless value="${sim_ignition}">
+        <collision>
+          <geometry><box size="0.030 0.080 0.030"/></geometry>
+        </collision>
+      </xacro:unless>
       <inertial>
         <!-- ESTIMATED, needs CAD mass/CoG.  Not measured.  The real depth eye is
              part of the tool mesh on my_end_effector_link, so this mass is again

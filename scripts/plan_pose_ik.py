@@ -61,6 +61,40 @@ def require_current_state_valid(node, names, positions, label: str = "current") 
         return False
     return True
 
+CANONICAL_JOINTS = (
+    "shoulder_pan_joint",
+    "shoulder_lift_joint",
+    "elbow_joint",
+    "wrist_1_joint",
+    "wrist_2_joint",
+    "wrist_3_joint",
+)
+
+
+def canonicalize_joint_state(
+    names: list[str],
+    positions: list[float],
+) -> tuple[list[str], list[float]]:
+    """把 /joint_states 按 CANONICAL_JOINTS 规范顺序重排，避免索引错位。"""
+    mapping = dict(zip(names, positions))
+    missing = [j for j in CANONICAL_JOINTS if j not in mapping]
+    if missing:
+        raise ValueError(f"/joint_states 缺少关节: {missing}")
+    return list(CANONICAL_JOINTS), [float(mapping[j]) for j in CANONICAL_JOINTS]
+
+
+def _point_in_box(tcp_xyz, box: dict) -> tuple[bool, str]:
+    for axis, index in (("x", 0), ("y", 1), ("z", 2)):
+        limits = box.get(axis)
+        if not limits:
+            continue
+        low, high = float(limits[0]), float(limits[1])
+        value = float(tcp_xyz[index])
+        if not (low <= value <= high):
+            return False, f"TCP {axis}={value:.3f} 超出安全作业空间 [{low}, {high}]"
+    return True, ""
+
+
 def target_inside_workspace(tcp_xyz, bounds=None) -> tuple[bool, str]:
     """目标 TCP 必须落在安全作业空间内（config/tasks/common.yaml → workspace_bounds）。
 
@@ -75,15 +109,17 @@ def target_inside_workspace(tcp_xyz, bounds=None) -> tuple[bool, str]:
             bounds = config.get("workspace_bounds") or {}
         except Exception:  # noqa: BLE001
             bounds = {}
-    for axis, index in (("x", 0), ("y", 1), ("z", 2)):
-        limits = bounds.get(axis)
-        if not limits:
-            continue
-        low, high = float(limits[0]), float(limits[1])
-        value = float(tcp_xyz[index])
-        if not (low <= value <= high):
-            return False, f"TCP {axis}={value:.3f} 超出安全作业空间 [{low}, {high}]"
-    return True, ""
+    zones = bounds.get("zones")
+    if isinstance(zones, dict) and zones:
+        for _zone_name, box in zones.items():
+            ok, _ = _point_in_box(tcp_xyz, box or {})
+            if ok:
+                return True, ""
+        return False, (
+            f"TCP {[round(float(v), 3) for v in tcp_xyz[:3]]} 超出全部安全分区 "
+            f"{list(zones.keys())}"
+        )
+    return _point_in_box(tcp_xyz, bounds)
 
 
 
@@ -181,17 +217,18 @@ def acceptable(candidate: list[float], names=None) -> bool:
         "wrist_2_joint": (-150.0, 150.0),
         "wrist_3_joint": (-150.0, 150.0),
     }
-    order = names or ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
-                      "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
+    order = list(names or CANONICAL_JOINTS)
     degrees = [math.degrees(candidate[i]) for i in range(len(candidate))]
+    by_name = {name: degrees[i] for i, name in enumerate(order[:len(degrees)])}
     for index, name in enumerate(order[:len(degrees)]):
         low, high = limits.get(name, (-180.0, 180.0))
         if not (low <= degrees[index] <= high):
             return False
-    lift, elbow = degrees[1], degrees[2]
+    lift = by_name.get("shoulder_lift_joint", degrees[1])
+    elbow = by_name.get("elbow_joint", degrees[2])
     if lift > -20.0 and abs(elbow) > 100.0:
         return False
-    wrists = degrees[3:6]
+    wrists = [by_name.get(w, 0.0) for w in ("wrist_1_joint", "wrist_2_joint", "wrist_3_joint")]
     if sum(1 for value in wrists if abs(value) > 140.0) >= 2:
         return False
     return True
@@ -231,8 +268,10 @@ def main() -> int:
     deadline = time.time() + 5
     while time.time() < deadline and "j" not in state:
         rclpy.spin_once(node, timeout_sec=0.2)
-    names = list(state["j"].name)
-    start = list(state["j"].position)
+    if "j" not in state:
+        print("code 4 读不到 /joint_states")
+        return 4
+    names, start = canonicalize_joint_state(list(state["j"].name), list(state["j"].position))
 
     # 目标点必须落在安全作业空间内（只查关节区间不够：今天曾把 TCP 移到 y=-0.17）
     inside, reason = target_inside_workspace(args.pose[:3])
@@ -366,8 +405,12 @@ def main() -> int:
             alpha = sample / args.steps
             test_points.append([start[i] + (candidate[i] - start[i]) * alpha
                                 for i in range(len(names))])
-        for index in sorted({len(test_points) // 3, 2 * len(test_points) // 3,
-                             len(test_points) - 1}):
+        sample_count = min(8, len(test_points))
+        indices = sorted({
+            int(round(k * (len(test_points) - 1) / max(1, sample_count - 1)))
+            for k in range(sample_count)
+        })
+        for index in indices:
             request_valid = GetStateValidity.Request()
             robot_state = RobotState()
             robot_state.joint_state.name = names

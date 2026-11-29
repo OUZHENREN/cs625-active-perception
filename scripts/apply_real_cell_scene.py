@@ -107,14 +107,21 @@ def mesh_path(model_uri: str) -> pathlib.Path:
     return meshes[0]
 
 
-def body_specs(scene: dict) -> list[dict]:
+def body_specs(scene: dict, table_margin_mm: float = 0.0) -> list[dict]:
     """Everything that must exist in the planning scene, as plain dicts."""
     specs = []
+    margin_m = max(0.0, float(table_margin_mm)) / 1000.0
     for box in table_boxes(scene):
+        cx, cy, cz = box["centre"]
+        sx, sy, sz = box["size"]
+        if margin_m > 0.0:
+            new_sz = max(0.01, sz - margin_m)
+            cz = cz - (sz - new_sz) / 2.0
+            sz = new_sz
         specs.append({"id": f"real_cell_{box['name']}", "kind": "box",
                       "frame": WORLD_FRAME,
-                      "pose": {"xyz": box["centre"], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]},
-                      "size": box["size"]})
+                      "pose": {"xyz": [cx, cy, cz], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]},
+                      "size": [sx, sy, sz]})
     for key, name in (("fixture", "slot_fixture"), ("module", "shielding_module")):
         entry = scene.get(key) or {}
         pose = entry.get("pose_world")
@@ -304,10 +311,13 @@ def main() -> int:
                              "height is centimetre-accurate, and a grasp pose that "
                              "clears the real table by 3 cm reports a false collision "
                              "against the box.")
+    parser.add_argument("--table-margin-mm", type=float, default=0.0,
+                        help="lower table top_z by this many mm (bottom stays fixed) "
+                             "to prevent false grasp-height rejections")
     args = parser.parse_args()
 
     scene = load_scene(pathlib.Path(args.config))
-    specs = body_specs(scene)
+    specs = body_specs(scene, table_margin_mm=args.table_margin_mm)
     if not args.include_module:
         specs = [spec for spec in specs if "shielding_module" not in spec["id"]]
     if not args.include_tables:
