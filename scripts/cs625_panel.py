@@ -1469,7 +1469,7 @@ class EfficiencyTab(QtWidgets.QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(4)
 
-        stage_box = QtWidgets.QGroupBox("选择阶段（勾选后按最小—最大连续执行）")
+        stage_box = QtWidgets.QGroupBox("选择阶段（按勾选阶段执行；重复阶段名如 observe:slot_coarse 会一并命中）")
         stage_grid = QtWidgets.QGridLayout(stage_box)
         stage_grid.setContentsMargins(8, 6, 8, 6)
         stage_grid.setHorizontalSpacing(10)
@@ -1541,11 +1541,14 @@ class EfficiencyTab(QtWidgets.QWidget):
         gripper_row = QtWidgets.QHBoxLayout(gripper_box)
         gripper_row.setContentsMargins(8, 4, 8, 4)
         gripper_row.setSpacing(4)
+        self._gripper_buttons: list[QtWidgets.QPushButton] = []
+        self._gripper_process: QtCore.QProcess | None = None
         for text, command in EFFICIENCY_GRIPPER_BUTTONS:
             button = QtWidgets.QPushButton(text)
             button.setFixedHeight(28)
             button.clicked.connect(lambda _checked=False, c=command: self._gripper(c))
             gripper_row.addWidget(button)
+            self._gripper_buttons.append(button)
         left_layout.addWidget(gripper_box, 0)
 
         buttons = QtWidgets.QHBoxLayout()
@@ -1678,30 +1681,44 @@ class EfficiencyTab(QtWidgets.QWidget):
             if reply != QtWidgets.QMessageBox.Yes:
                 self.log.append_line(f"[夹爪] 已取消 {command}", "warn")
                 return
+        if self._gripper_process is not None:
+            self.log.append_line("[夹爪] 上一条夹爪指令仍在执行，请稍候", "warn")
+            return
         script = REPO / "scripts" / "teaching" / "gripper.py"
         self.log.append_line(f"$ python3 {script.name} {command}", "info")
+        for btn in self._gripper_buttons:
+            btn.setEnabled(False)
         process = QtCore.QProcess(self)
+        self._gripper_process = process
         process.setWorkingDirectory(str(REPO))
         process.setProcessChannelMode(QtCore.QProcess.MergedChannels)
         process.readyReadStandardOutput.connect(
             lambda: [self.log.append_line(line) for line in
                      bytes(process.readAllStandardOutput()).decode("utf-8", "replace").splitlines()])
-        process.finished.connect(
-            lambda code, _status: self.log.append_line(
-                f"[夹爪] {command} 结束 code={code}", "ok" if code == 0 else "err"))
+
+        def _done(code: int, _status) -> None:
+            self.log.append_line(
+                f"[夹爪] {command} 结束 code={code}", "ok" if code == 0 else "err")
+            self._gripper_process = None
+            for btn in self._gripper_buttons:
+                btn.setEnabled(True)
+
+        process.finished.connect(_done)
         process.start(sys.executable, [str(script), command])
 
     def _build_command(self) -> list[str]:
         """效率模式跑的是【新流程】run_task.py，不再是示教链。
 
         选中的阶段按勾选顺序通过 --phases 传给 run_task.py；
-        全部勾选时省略 --phases 按完整流程执行。
+        全部勾选时省略 --phases 按完整流程执行；空选返回 [] 拒绝触发全流程。
         """
         selected = [
             self.efficiency_phase_keys[index]
             for index in sorted(self.stage_checks)
             if self.stage_checks[index].isChecked()
         ]
+        if not selected:
+            return []
         command = [sys.executable, str(REPO / "scripts" / "run_task.py"),
                    "--scope", EFFICIENCY_SCOPE, "--mode", EFFICIENCY_MODE,
                    "--world", "real"]
@@ -1709,7 +1726,7 @@ class EfficiencyTab(QtWidgets.QWidget):
             command.append("--dry-run")
         else:
             command.append("--confirm")
-        if selected and len(selected) < len(self.efficiency_phase_keys):
+        if len(selected) < len(self.efficiency_phase_keys):
             command += ["--phases", ",".join(selected)]
         return command
 
@@ -1717,6 +1734,10 @@ class EfficiencyTab(QtWidgets.QWidget):
         if self._process is not None:
             return
         command = self._build_command()
+        if not command:
+            self.log.append_line("[拒绝] 请至少勾选一个阶段再执行", "warn")
+            QtWidgets.QMessageBox.warning(self, "未选择阶段", "请至少勾选一个阶段再执行。")
+            return
         self.log.append_line("$ " + " ".join(command), "info")
         process = QtCore.QProcess(self)
         process.setWorkingDirectory(str(REPO))

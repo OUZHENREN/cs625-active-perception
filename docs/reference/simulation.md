@@ -29,7 +29,7 @@ src/cs625_simulation/worlds/cs625_real_cell.sdf        地面 + 两张实测桌�
 config/cs625_real_cell_scene.yaml                      生成的位姿（勿手改）
         │
         ▼  scripts/apply_real_cell_scene.py
-MoveIt 规划场景碰撞体（默认只发夹具；--include-tables / --include-module 按需）
+MoveIt 规划场景碰撞体（手工直跑默认只发夹具；`scripts/start_real_stack.sh` 真机启动已自动加载 `--include-tables --table-margin-mm 20`）
 ```
 
 重新生成（真机换桌/挪夹具之后必须重跑）：
@@ -354,10 +354,9 @@ cs625_camera_extension.xacro
 ```text
 工具网格 gripper_0920.stl  bbox z ∈ [-0.007, +0.207] m，宽轴 x = 294.6 mm，窄轴 y = 85 mm
 URDF: flange --(xyz=0)--> tool0 --> 夹爪；flange --(−0.046,0,0.353)--> my_end_effector_link（TCP，兄弟节点）
-SRDF tip = my_end_effector_link；/tcp_pose_broadcaster/pose 发布的就是它的位姿
-→ 所有任务位姿（pre_grasp / insert / baseline …）都是【法兰位姿】，不存在 207 mm 换算错误
+SRDF tip = my_end_effector_link；/tcp_pose_broadcaster/pose 发布的就是它的位姿（即各任务配置中约定的相对法兰偏移 (-0.046, 0, 0.353) m 处 TCP 位姿；URDF `tool0` 为零偏占位，仅仿真 `sim_robot_description.py` 中设为 `0 0 0.100` 占位近似）
 pre_insert 工具网格与夹具顶梁的接触点 (1.2494, 0.0022, 0.3653)
-camera_link 碰撞体说明：早期曾因 vendor 描述的占位盒在 insert 路径上撞夹具而整体删除；2026-11-29 已在 `cs625_camera_extension.xacro` 中仅对真机（`<xacro:unless value="${sim_ignition}">`）恢复实际尺寸 `0.030 × 0.080 × 0.030 m` 碰撞盒，并在 `cs625_active_perception.srdf` 中对 `camera_mount_link`/`tool0`/`wrist_3_link` 添加自碰撞豁免
+camera_link 碰撞体与 2026-11-29 仿真口径修正：`cs625_camera_extension.xacro` 仅对真机（`<xacro:unless value="${sim_ignition}">`）恢复 `0.030 × 0.080 × 0.030 m` 碰撞盒并加 SRDF 自碰撞豁免；仿真同批已修复 `sim_gz_bridge.yaml` 相机帧统一 `camera_color_optical_frame` 及 `cs625_parallel_gripper.xacro` 左指位置接口
 ```
 
 ### 3.8 完全没建模的部分
@@ -380,7 +379,7 @@ camera_link 碰撞体说明：早期曾因 vendor 描述的占位盒在 insert �
 | 项目 | 现状 |
 |---|---|
 | 夹具几何 | 已换成真机 RVS 几何（`assets/cs625_real_cell/slot_fixture`，60k 面、0.2×0.745×0.508 m），模型原点 = `slot_origin`；旧仿真夹具保留但不再使用 |
-| 桌面与默认策略 | 两张实测桌面的盒子在 xy 上有 0.144 m² 重叠；桌面高度厘米级精度（帧间位姿残差 ±2~3 cm），抓取姿态距桌面只有 3 cm，把桌子当实心盒会产生"假碰撞"，所以默认只发夹具，`--include-tables` / `--include-module` 按需 |
+| 桌面与默认策略 | 两张实测桌面的盒子在 xy 上有 0.144 m² 重叠；桌面高度厘米级精度（帧间位姿残差 ±2~3 cm），抓取姿态距桌面只有 3 cm，手工直跑默认只发夹具；**真机启动脚本 `start_real_stack.sh` 自 2026-11-29 起默认传 `--include-tables --table-margin-mm 20`**（顶面下压 20 mm，底面固定，避免假碰撞又防撞桌） |
 | 工件 | 用实测 CAD 位姿；包围盒底面比工件桌顶面低 14.8 mm（模型系与 CAD 系差异），在 Gazebo 当动力学体生成需另抬 14.8 mm |
 | 相机与力口径 | 真机 uint16 mm vs 仿真 32FC1 米（按 mm 假设差 1000 倍）；仿真渲染在彩色眼（真机两路独立后配准）→ PARTIAL；仿真机械臂没有 F/T 传感器，`wrench` 与 effort 列为空（实验摘要写"未采集"） |
 | 夹爪与物理 | 两指直动简化板、非真实连杆，接触判定靠 attach/ACM；Gazebo 里机械臂/夹爪本体/夹具/桌子都没有 mesh 碰撞体（只有 primitive 有效） |

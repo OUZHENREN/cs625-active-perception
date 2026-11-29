@@ -51,7 +51,15 @@ LOG=/tmp/cs625_driver.log
 say() { [ "$QUIET" -eq 1 ] || echo "$@"; }
 
 reverse_channels() {
-  ss -tn 2>/dev/null | awk '$1 == "ESTAB"' | grep -cE ':5000[134] ' || true
+  local count=0
+  local estab
+  estab="$(ss -tn 2>/dev/null | awk '$1 == "ESTAB"')"
+  for port in 50001 50003 50004; do
+    if printf '%s\n' "$estab" | grep -qE ":${port} "; then
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
 }
 
 driver_pid() {
@@ -105,14 +113,17 @@ while [ "$(date +%s)" -lt "${deadline}" ]; do
   alive="$(driver_pid)"
   channels="$(reverse_channels)"
   if [ -n "${alive}" ] && [ "${channels}" -ge 3 ] && [ "${activated}" -eq 0 ]; then
-    python3 "${REPO}/scripts/control_health.py" --activate >/dev/null 2>&1 || true
-    activated=1
+    if python3 "${REPO}/scripts/control_health.py" --activate >/dev/null 2>&1; then
+      activated=1
+    fi
   fi
   controller="$(ros2 control list_controllers --controller-manager /eli_ros2_control_node 2>/dev/null \
                 | awk '/arm_controller/ {print $NF; exit}')"
   say "   driver=${alive:-none} channels=${channels}/3 controller=${controller:-?}"
   if [ -n "${alive}" ] && [ "${channels}" -ge 3 ] && [ "${controller}" = "active" ]; then
     python3 "${REPO}/scripts/set_speed_slider.py" || echo "[recover] 警告：速度滑块未设置成功"
+    python3 "${REPO}/scripts/apply_real_cell_scene.py" --include-tables --table-margin-mm 20 >/dev/null 2>&1 \
+      || echo "[recover] 警告：碰撞场景未加载成功"
     say "[recover] READY"
     exit 0
   fi

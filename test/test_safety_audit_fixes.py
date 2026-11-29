@@ -33,8 +33,13 @@ def _load_with_ros_stubs(name: str, rel_path: str):
         "control_msgs.msg",
         "geometry_msgs",
         "geometry_msgs.msg",
+        "moveit_msgs",
+        "moveit_msgs.msg",
+        "moveit_msgs.srv",
         "sensor_msgs",
         "sensor_msgs.msg",
+        "shape_msgs",
+        "shape_msgs.msg",
         "std_msgs",
         "std_msgs.msg",
         "trajectory_msgs",
@@ -61,7 +66,22 @@ def _load_with_ros_stubs(name: str, rel_path: str):
     _stub("builtin_interfaces.msg", Duration=type("Duration", (), {}))
     _stub("control_msgs.action", FollowJointTrajectory=type("FollowJointTrajectory", (), {}))
     _stub("control_msgs.msg", JointTolerance=type("JointTolerance", (), {}))
-    _stub("geometry_msgs.msg", PoseStamped=type("PoseStamped", (), {}))
+    _stub("geometry_msgs.msg", PoseStamped=type("PoseStamped", (), {}), Pose=type("Pose", (), {}))
+    _stub(
+        "moveit_msgs.msg",
+        BoundingVolume=type("BoundingVolume", (), {}),
+        Constraints=type("Constraints", (), {}),
+        OrientationConstraint=type("OrientationConstraint", (), {}),
+        PositionConstraint=type("PositionConstraint", (), {}),
+        RobotState=type("RobotState", (), {}),
+    )
+    _stub(
+        "moveit_msgs.srv",
+        GetMotionPlan=type("GetMotionPlan", (), {}),
+        GetPositionIK=type("GetPositionIK", (), {}),
+        GetStateValidity=type("GetStateValidity", (), {}),
+    )
+    _stub("shape_msgs.msg", SolidPrimitive=type("SolidPrimitive", (), {}))
     _stub("sensor_msgs.msg", JointState=type("JointState", (), {}))
     _stub("std_msgs.msg", String=type("String", (), {}))
     _stub("trajectory_msgs.msg", JointTrajectoryPoint=type("JointTrajectoryPoint", (), {}))
@@ -230,3 +250,50 @@ def test_vscode_tasks_safety_smoke():
         cmd = task.get("command", "")
         for rel in re.findall(r"(scripts/[A-Za-z0-9_./-]+\.(?:py|sh))", cmd):
             assert (ROOT / rel).is_file(), f"VS Code 任务引用了不存在的脚本: {rel}"
+
+
+def test_panel_efficiency_tab_rejects_empty_phase_selection():
+    src = (ROOT / "scripts" / "cs625_panel.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    eff_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EfficiencyTab")
+    build_cmd = next(n for n in eff_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_build_command")
+    run_cmd = next(n for n in eff_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
+    build_src = ast.get_source_segment(src, build_cmd) or ""
+    run_src = ast.get_source_segment(src, run_cmd) or ""
+    assert "if not selected:" in build_src and "return []" in build_src
+    assert "if not command:" in run_src
+
+
+def test_ft_latency_probe_rereads_joints_each_iteration():
+    src = (ROOT / "scripts" / "ft_latency_probe.py").read_text(encoding="utf-8")
+    loop_block = src[src.index("for delta in (step, -step, step):"):]
+    assert "read_joints(node, JointState)" in loop_block
+    assert "send_micro_trajectory(\n            node, current_start," in loop_block
+
+
+def test_plan_pose_workspace_bounds_fail_closed(monkeypatch):
+    ik = _load_with_ros_stubs("ik_bounds_test", "scripts/plan_pose_ik.py")
+    once = _load_with_ros_stubs("once_bounds_test", "scripts/plan_pose_once.py")
+    for mod in (ik, once):
+        assert mod.target_inside_workspace([0.6, 0.4, 0.3], bounds={})[0] is False
+        assert mod.target_inside_workspace([0.6, 0.4, 0.3], bounds={"zones": {"a": {}}})[0] is False
+
+    monkeypatch.setattr(
+        pathlib.Path,
+        "read_text",
+        lambda self, *a, **kw: (_ for _ in ()).throw(OSError("missing"))
+        if self.name == "common.yaml"
+        else pathlib.Path.read_text(self, *a, **kw),
+    )
+    assert ik.target_inside_workspace([0.6, 0.4, 0.3])[0] is False
+
+
+def test_check_docs_worklog_midnight_and_reject_post_midnight_jump():
+    spec = importlib.util.spec_from_file_location("cd_test", ROOT / "scripts" / "check_docs.py")
+    cd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cd)
+
+    assert cd.validate_worklog_timestamps([(22, 10), (23, 55), (0, 30), (1, 15)]) is None
+    assert cd.validate_worklog_timestamps([(22, 0), (1, 0), (14, 0)]) is not None
+    assert cd.validate_worklog_timestamps([(25, 99), (26, 0)]) is not None
+    assert cd.validate_worklog_timestamps([(10, 0), (10, 0)]) is not None

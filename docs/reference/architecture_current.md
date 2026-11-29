@@ -21,7 +21,7 @@
 │   nbv_from_reference.py    已验证站位查表 + 0°交叉核对         │
 │   plan_pose_ik.py / move_tcp_linear.py / execute_assembly_chunks.py │
 │   rehang_after_manual.py / sync_command_position.py / control_health.py │
-│   compliant_insert.py / kwr75_ft_driver.py（十二月力控联调中） │
+│   compliant_insert.py / ft_sensor_node.py / ft_sensor_record.py（KWR75 联调） │
 ├──────────────────────────────────────────────────────────────┤
 │ ROS 2 包（src/，12 个，功能状态诚实分级）                      │
 │   [真机活跃使用] interfaces / description / bringup /         │
@@ -68,26 +68,24 @@
 | 15 | 转平 | `straighten_in_slot.py`：绕 TCP 自身 Y 轴 0.5°/步，遇阻回退，报告自由转动空间 |
 | 16 | 释放 | 需 `--allow-release`，默认拒绝 |
 
-**贯穿性守卫**（任何模式下都不跳过）：
+**示教链历史守卫（已随示教模式冻结；现行效率主线见 ADR-006 与 `agent_memory.md` §1.5）**：
 
 ```text
-· 保护停止后不自动重试；连续两次 NO_MOTION → 自动重启驱动栈 → 仍失败则整链中止
+· 保护停止后不自动重试；发生 NO_MOTION 或恢复需求交由人类决策与 recover_driver_stack.sh / rehang_after_manual.py
 · 工件附近（低于安全高度）禁止横向移动，必须先竖直抬升（LIFT_FIRST_LATERAL_M = 20 mm）
-· 速度契约：计划的 max|dq|/dt 不得超过请求速度的 1.5 倍，否则拒绝出计划
-· 持件阶段巡航速度硬上限 CARRY_SPEED_CAP = 0.013 m/s
+· 速度契约：计划的 max|dq|/dt 不得超过请求速度的 1.5 倍，否则拒绝出计划；执行层硬上限由 execute_assembly_chunks.py 强制
+· 示教链历史巡航速度上限 CARRY_SPEED_CAP = 0.013 m/s（已冻结）
 ```
 
 ---
 
-## 4. 插入权威与位姿固化
+## 4. 插入权威与位姿固化（效率主线以 `common.yaml` 为准，见 ADR-006）
 
 ```text
-优先级：runtime/slot_reference_verified.json
+· 现行效率主线（ADR-006）：唯一权威源为 `config/tasks/common.yaml` 与 `load_efficient.yaml`（当前候选 A1/B 待定案后同步 `slot_origin`）。
+· 已冻结示教链历史顺序：runtime/slot_reference_verified.json
       → config/tasks/common.yaml 的 teaching_slot_reference（备份）
-      → 当天 R1（仅当两者都不存在）
-
-原因：当天 R1 与已验证位姿实测差 33 mm，用它直接算插入目标会撞槽（2026-11-05）
-R1 仍然采集，但只打印距离，不参与计算
+      → 当天 R1（11-05 实测与已验证位姿差 33 mm，只作对比不参与计算）
 ```
 
 ---

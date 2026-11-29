@@ -47,6 +47,7 @@ def parse(path: pathlib.Path) -> tuple[str, str, list[tuple[str, list[tuple[str,
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     header: list[str] = []
+    post_header: list[str] = []
     week_line = ""
     sections: list[tuple[str, list[tuple[str, str, list[str]]]]] = []
     current: list[tuple[str, str, list[str]]] | None = None
@@ -62,7 +63,9 @@ def parse(path: pathlib.Path) -> tuple[str, str, list[tuple[str, list[tuple[str,
                 if found:
                     week_line = line
                     continue
-            header.append(line)
+                header.append(line)
+            else:
+                post_header.append(line)
             continue
 
         if line.strip().startswith("```"):
@@ -84,6 +87,8 @@ def parse(path: pathlib.Path) -> tuple[str, str, list[tuple[str, list[tuple[str,
         current.append(("raw", "", [line]))
     if not week_line:
         raise SystemExit("TODO.md 里找不到 '**本周**：YYYY-MM-DD（…）～ YYYY-MM-DD' 行")
+    if post_header:
+        return "\n".join(header), week_line + "\n" + "\n".join(post_header), sections
     return "\n".join(header), week_line, sections
 
 
@@ -111,7 +116,13 @@ def iso_week_name(start: dt.date, end: dt.date) -> str:
 
 def render(header: str, week_line: str, sections, drop_done: bool,
            start: dt.date, end: dt.date) -> str:
-    out = [header.rstrip(), "", f"**本周**：{start}（周一）～ {end}（周日）", ""]
+    extra_lines = week_line.splitlines()[1:] if "\n" in week_line else []
+    out = [header.rstrip(), "", f"**本周**：{start}（周一）～ {end}（周日）"]
+    if extra_lines:
+        while extra_lines and not extra_lines[-1].strip():
+            extra_lines.pop()
+        out.extend(extra_lines)
+    out.append("")
     for title, entries in sections:
         kept = [
             (kind, mark, lines)

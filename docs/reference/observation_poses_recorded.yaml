@@ -5,9 +5,7 @@
 #   那份是示教/效率模式实际使用的配置，会被 set_observation_pose.py 改写；
 #   这份只追加，不参与任何流程。
 #
-# 追加方式：
-#   source scripts/source_dev_env.sh --full
-#   python3 scripts/record_pose.py --name <名字> --note "<备注>" [--dataset <数据目录>]
+# 历史追加方式（注：scripts/record_pose.py 已归档至 docs/archive/2026-11-29-scripts-orphan/，现用 goto_park_pose / common.yaml）：
 #
 # 字段：recorded_at / name / source / note / joints(names,rad) / tcp(xyz,quat_xyzw) /
 #       dataset(可选) / camera(可选统计)

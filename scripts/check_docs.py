@@ -6,11 +6,12 @@ nothing changed on disk, because the script anchored on a heading that had since
 and str.replace silently matched nothing.  Documentation edits need the same verification as
 code edits, so this script checks the properties that a silent failure would break:
 
-  1. every "## N." section in the manual is present exactly once and numbered 1..N without gaps;
-  2. the index table rows match the sections one-to-one;
+  1. every "## N." section in the manual is present in strict ascending order 1..N and code fences are balanced;
+  2. the manual index table rows match sections 1..N in ascending order;
   3. every repository path mentioned in the docs actually exists;
   4. every commit hash mentioned in the docs exists in git;
-  5. agent_memory.md has no duplicated top-level bullet keys.
+  5. agent_memory.md stays ≤300 lines, has no duplicated rule keys, and matches key code safety constants;
+  6. docs/TODO.md structure and recent work-log chronological timestamps (with single midnight wrap) hold.
 
 Usage:
     python3 scripts/check_docs.py [--verbose]
@@ -66,7 +67,8 @@ def check_manual() -> None:
     else:
         print(f"  [ok] sections 1..{max(numbers)} complete, unique and ascending")
 
-    index_rows = [int(m) for m in re.findall(r"^\| (\d+) \|", text, flags=re.MULTILINE)]
+    index_block = text[text.index("## 索引"):text.index("## 1.")]
+    index_rows = [int(m) for m in re.findall(r"^\| (\d+) \|", index_block, flags=re.MULTILINE)]
     if index_rows != expected:
         problem(f"manual index rows {len(index_rows)} do not match ascending 1..{len(expected)} "
                 f"(missing={sorted(set(expected) - set(index_rows))}, "
@@ -207,13 +209,19 @@ def check_agent_memory() -> None:
 
     exec_src = (REPO / "scripts" / "execute_assembly_chunks.py").read_text()
     slider_src = (REPO / "scripts" / "set_speed_slider.py").read_text()
-    m_speed = re.search(r"^MAX_JOINT_SPEED_RAD_S\s*=\s*([0-9.]+)", exec_src, re.MULTILINE)
-    m_delta = re.search(r"^MAX_JOINT_DELTA_RAD\s*=\s*([0-9.]+)", exec_src, re.MULTILINE)
-    m_slider = re.search(r"^DEFAULT_FRACTION\s*=\s*([0-9.]+)", slider_src, re.MULTILINE)
+    pick_src = (REPO / "scripts" / "run_pick_and_place.py").read_text()
+    num_pat = r"([0-9]+(?:\.[0-9]+)?)"
+    m_speed = re.search(rf"^MAX_JOINT_SPEED_RAD_S\s*=\s*{num_pat}", exec_src, re.MULTILINE)
+    m_hard = re.search(rf"^HARD_MAX_JOINT_SPEED_RAD_S\s*=\s*{num_pat}", exec_src, re.MULTILINE)
+    m_delta = re.search(rf"^MAX_JOINT_DELTA_RAD\s*=\s*{num_pat}", exec_src, re.MULTILINE)
+    m_slider = re.search(rf"^DEFAULT_FRACTION\s*=\s*{num_pat}", slider_src, re.MULTILINE)
+    m_backoff = re.search(rf"^INSERT_TOOL_X_BACKOFF_M\s*=\s*{num_pat}", pick_src, re.MULTILINE)
     checks = [
-        ("MAX_JOINT_SPEED_RAD_S", m_speed, r"MAX_JOINT_SPEED_RAD_S\s*=\s*([0-9.]+)"),
-        ("MAX_JOINT_DELTA_RAD", m_delta, r"MAX_JOINT_DELTA_RAD\s*=\s*([0-9.]+)"),
-        ("DEFAULT_FRACTION", m_slider, r"DEFAULT_FRACTION\s*=\s*([0-9.]+)"),
+        ("MAX_JOINT_SPEED_RAD_S", m_speed, rf"\bMAX_JOINT_SPEED_RAD_S\s*=\s*{num_pat}"),
+        ("HARD_MAX_JOINT_SPEED_RAD_S", m_hard, rf"\bHARD_MAX_JOINT_SPEED_RAD_S\s*=\s*{num_pat}"),
+        ("MAX_JOINT_DELTA_RAD", m_delta, rf"\bMAX_JOINT_DELTA_RAD\s*=\s*{num_pat}"),
+        ("DEFAULT_FRACTION", m_slider, rf"\bDEFAULT_FRACTION\s*=\s*{num_pat}"),
+        ("INSERT_TOOL_X_BACKOFF_M", m_backoff, rf"\bINSERT_TOOL_X_BACKOFF_M\s*=\s*{num_pat}"),
     ]
     for name, src_match, doc_pat in checks:
         if not src_match:
@@ -270,7 +278,29 @@ def check_todo_structure() -> None:
 
 
 WORKLOG_SECTION = re.compile(r"^#{2,3}\s+\d{1,2}:\d{2}\b")
-WORKLOG_BANNED = re.compile(r"^###\s*$")
+
+
+def validate_worklog_timestamps(times: list[tuple[int, int]]) -> str | None:
+    """校验工作日志时间戳递增性（允许单次跨越午夜 18:xx–23:xx -> 00:xx–05:xx）。"""
+    wrapped = False
+    prev_mins = -1
+    for hh, mm in times:
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return f"invalid HH:MM timestamp {(hh, mm)}"
+        if wrapped and hh >= 6:
+            return f"post-midnight timestamp {hh:02d}:{mm:02d} exceeded 05:59"
+        mins = hh * 60 + mm
+        if mins < prev_mins:
+            prev_hh = prev_mins // 60
+            if not wrapped and prev_hh >= 18 and hh < 6:
+                wrapped = True
+            else:
+                return f"time-stamped sections are not chronological ({['%02d:%02d' % t for t in times]})"
+        prev_mins = mins
+    duplicates = {t for t in times if times.count(t) > 1}
+    if duplicates:
+        return f"duplicate section timestamps {['%02d:%02d' % t for t in sorted(duplicates)]}"
+    return None
 
 
 def check_worklog_format() -> None:
@@ -291,23 +321,9 @@ def check_worklog_format() -> None:
                     times.append((int(stamp.group(1)), int(stamp.group(2))))
         if len(times) < 2:
             continue
-        wrapped = False
-        prev_mins = -1
-        for hh, mm in times:
-            mins = hh * 60 + mm
-            if mins < prev_mins:
-                prev_hh = prev_mins // 60
-                if not wrapped and prev_hh >= 18 and hh < 6:
-                    wrapped = True
-                else:
-                    problem(f"{path.name}: time-stamped sections are not chronological "
-                            f"({['%02d:%02d' % t for t in times]})")
-                    break
-            prev_mins = mins
-        duplicates = {t for t in times if times.count(t) > 1}
-        if duplicates:
-            problem(f"{path.name}: duplicate section timestamps "
-                    f"{['%02d:%02d' % t for t in sorted(duplicates)]}")
+        err = validate_worklog_timestamps(times)
+        if err:
+            problem(f"{path.name}: {err}")
 
 
 def main() -> int:

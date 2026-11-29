@@ -84,6 +84,8 @@ def canonicalize_joint_state(
 
 
 def _point_in_box(tcp_xyz, box: dict) -> tuple[bool, str]:
+    if not isinstance(box, dict) or not any(box.get(axis) for axis in ("x", "y", "z")):
+        return False, "workspace_bounds 边界配置缺失或为空，拒绝放行"
     for axis, index in (("x", 0), ("y", 1), ("z", 2)):
         limits = box.get(axis)
         if not limits:
@@ -106,13 +108,15 @@ def target_inside_workspace(tcp_xyz, bounds=None) -> tuple[bool, str]:
     if bounds is None:
         try:
             config = _yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
-            bounds = config.get("workspace_bounds") or {}
-        except Exception:  # noqa: BLE001
-            bounds = {}
+            bounds = (config or {}).get("workspace_bounds")
+        except Exception as exc:  # noqa: BLE001
+            return False, f"workspace_bounds 读取失败，拒绝放行: {exc}"
+    if not isinstance(bounds, dict) or not bounds:
+        return False, "workspace_bounds missing/unreadable"
     zones = bounds.get("zones")
     if isinstance(zones, dict) and zones:
         for _zone_name, box in zones.items():
-            ok, _ = _point_in_box(tcp_xyz, box or {})
+            ok, _ = _point_in_box(tcp_xyz, box if isinstance(box, dict) else {})
             if ok:
                 return True, ""
         return False, (

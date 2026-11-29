@@ -1,4 +1,4 @@
-# 坐标系与话题约定（2026-11-07）
+# 坐标系与话题约定（2026-11-29）
 
 > 取代归档的 `frames_and_topics.md`（那份只覆盖早期 P3/P4 话题）。
 
@@ -30,7 +30,7 @@ base_link → shoulder_link → upperarm_link → forearm_link
 | `/box_precision_view_tcp_pose` | `PoseStamped` | S2：工件精观测视角 |
 | `/box_grasp_tcp_pose`、`/box_pre_grasp_tcp_pose` | `PoseStamped` | 师兄桥按 S3 推出的抓取/预抓取 |
 
-> RVS 桥（9999）发布；RVS 命令端口 7000、RVS_AI_Center 2024。三者都不在运行期参与控制。
+> 以上 `/slot_target_pose`、`/box_*` 为已冻结示教链 RVS 桥（9999）发布话题（RVS 命令端口 7000、RVS_AI_Center 2024）；效率模式主线使用 ROS 相机与 `measure_object.py` / `slot_corner_anchor.py`，不依赖 RVS。
 
 ## 3. 状态与安全
 
@@ -46,8 +46,9 @@ base_link → shoulder_link → upperarm_link → forearm_link
 
 | 话题 | 现状 |
 |---|---|
-| `/joint_states`（effort 字段） | 125 Hz，可读 Σ|τ| 作为接触代理 |
-| 六维力 | **传感器未安装**，`force_torque_sensor_broadcaster` 无数据；面板显示"未采集" |
+| `/joint_states`（effort 字段） | 125 Hz，可读 Σ\|τ\| 作为接触代理 |
+| `/ft_sensor/wrench`、`diagnostics` | **坤维 KWR75 驱动话题**（`scripts/ft_sensor_node.py`，RS485 **1 kHz** 流模式；`experiment_recorder.py` 按 20 Hz 采样归档）；待传感器装机后接入真实力控闭环 |
+| `force_torque_sensor_broadcaster` | 官方驱动内置只读端口当前无外置六维力硬件数据（非 KWR75） |
 
 ## 5. 相机与点云
 

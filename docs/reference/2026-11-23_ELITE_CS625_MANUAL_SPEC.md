@@ -35,7 +35,7 @@
 ### 1.2 改进型 DH 参数（Modified / Craig DH，用于校核 URDF / 运动学求解器）
 手册第 2.1.1 节（表 2-1）给出的官方改进型 DH 参数（Modified / Craig DH）：
 
-| 关节 Joint | $\theta\text{ [rad]}$ | $a\text{ [m]}$ | $d\text{ [m]}$ | $\alpha\text{ [rad]}$ | 结构对应段 |
+| 关节 Joint | $\theta_i\text{ [rad]}$ | $a_{i-1}\text{ [m]}$ | $d_i\text{ [m]}$ | $\alpha_{i-1}\text{ [rad]}$ | 结构对应段 |
 |---|---|---|---|---|---|
 | **Joint 1** | 0 | 0 | 0.235 | 0 | 基座高度 $h = 235\text{ mm}$ |
 | **Joint 2** | 0 | 0 | 0 | $\pi/2$ | 肩部偏置 |

@@ -223,8 +223,9 @@ def main() -> int:
         rclpy.spin_until_future_complete(node, future, timeout_sec=30)
         result = future.result()
         points = result.solution.joint_trajectory.points if result else []
-        if not points:
-            print(f"ROTATE_PLAN_FAIL fraction={result.fraction if result else '?'}")
+        fraction = float(getattr(result, "fraction", 0.0)) if result else 0.0
+        if not points or fraction < 0.98:
+            print(f"ROTATE_PLAN_FAIL fraction={fraction:.3f}")
             return 3
         trajectory = result.solution.joint_trajectory
         payload = {"joint_names": list(trajectory.joint_names),

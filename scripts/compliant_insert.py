@@ -273,7 +273,7 @@ def retreat_along_tool(retreat_mm: float, monitor: Monitor, velocity: float) -> 
         print("   [retreat] plan refused; the arm stays put (owner intervention)")
         return False
     code, text = run([str(EXECUTOR), "/tmp/compliant_retreat.json",
-                      "--time-scale", "3.0", "--goal-tolerance", "0.004",
+                      "--max-joint-speed", "0.03", "--goal-tolerance", "0.004",
                       "--verify-final", "0.004", "--fault-poll", "0.2"], timeout=600.0)
     ok = "ALL_ASSEMBLY_CHUNKS_OK" in text
     print(f"   [retreat] {'OK' if ok else 'FAILED'}")
@@ -372,7 +372,11 @@ def main() -> int:
             output, _ = current.communicate(timeout=15)
         except subprocess.TimeoutExpired:
             current.terminate()
-            output, _ = current.communicate(timeout=5)
+            try:
+                output, _ = current.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                current.kill()
+                output, _ = current.communicate(timeout=2)
         ok = "ALL_ASSEMBLY_CHUNKS_OK" in output
         if safety_hit:
             # Owner, 2026-11-04: there is NO automatic retreat.  A safety trip cancels

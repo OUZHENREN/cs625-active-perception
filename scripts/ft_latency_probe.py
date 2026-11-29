@@ -176,8 +176,14 @@ def main() -> int:
     lat = []
     step = math.radians(0.2)
     for delta in (step, -step, step):
+        current_start = read_joints(node, JointState)
+        if current_start is None:
+            print("轮间读取 /joint_states 失败，停止探测")
+            node.destroy_node()
+            rclpy.shutdown()
+            return 2
         t_send, t_move = send_micro_trajectory(
-            node, start, FollowJointTrajectory, FollowJointTrajectory.Goal,
+            node, current_start, FollowJointTrajectory, FollowJointTrajectory.Goal,
             5, delta, 0.25)
         if t_send and t_move:
             lat.append((t_move - t_send) * 1000)

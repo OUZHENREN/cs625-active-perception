@@ -21,7 +21,9 @@
 
 | 文档 | 用途 |
 |---|---|
-| [`worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md`](worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md) | **最新交接**：视觉里程碑现状、可用能力表、安全红线、未完成项 |
+| [`worklogs/2026-11/2026-11-29_WORKLOG_OFFLINE_SAFETY_AND_CLEANUP.md`](worklogs/2026-11/2026-11-29_WORKLOG_OFFLINE_SAFETY_AND_CLEANUP.md) | **最新日志**：离线安全加固、单一主线与文档清理全记录 |
+| [`decisions/ADR-006-efficiency-mainline-and-single-authority.md`](decisions/ADR-006-efficiency-mainline-and-single-authority.md) | **最新架构决策**：效率唯一主线与冻结边界 |
+| [`worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md`](worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md) | **视觉里程碑交接**：可用能力表与未完成项基线 |
 | [`plans/2026-11.md`](plans/2026-11.md) | **本月做什么**：三件交付、每周产物、验收线、明确不做 |
 | [`plans/2026-11-13_PLAN_NBV_CHAPTER.md`](plans/2026-11-13_PLAN_NBV_CHAPTER.md) | **NBV 这一章怎么写**：章纲、三个贡献点、E1–E5 实验协议、限制与预期图表 |
 | [`worklogs/2026-11/2026-11-13_WORKLOG_P7_ARCHIVE_AND_PLAN_A.md`](worklogs/2026-11/2026-11-13_WORKLOG_P7_ARCHIVE_AND_PLAN_A.md) | 11-13 全天：P7 归档、方案 A 选站、文档纠错 |
@@ -108,7 +110,7 @@ python3 scripts/cs625_panel.py
 | ① | 开工 · 真机 | 驱动栈 + MoveIt + 四项门 |
 | ② | 安全模式 · 示教 | `resume_teaching.sh`（已冻结） |
 | ③ | 效率模式 · 调试 | `teaching_debug.py --interactive`（旧示教调试外壳，已冻结） |
-| ④ | 面板 · 效率页（4K，示教页已冻结） | `cs625_panel.py`（默认效率页，只在 `EfficiencyTab` 改动） |
+| ④ | `④ 面板 · 两模式（4K）` | `cs625_panel.py`（默认效率页，后续仅在 `EfficiencyTab` 改动；示教页已冻结） |
 | ⑤ | 自检 · 离线 | pytest + 文档一致性 + 环境 |
 | ⑥ | DSH · 启动/打开界面 | 复用已在跑的 dsh web 实例 |
 | ⑦ | 相机 · 查看/换档 | `camera_view.py`（只碰相机，不碰机械臂/夹爪） |

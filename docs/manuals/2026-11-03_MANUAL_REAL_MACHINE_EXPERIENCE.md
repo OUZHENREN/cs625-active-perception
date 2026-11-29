@@ -556,7 +556,7 @@ scripts/recover_driver_stack.sh --timeout 120
     保护停止伴随 J4 明显下垂、手动摆动感到顿挫。
 
 为什么记这条：
-  这是本仓库唯一一次"软件动作直接造成硬件损伤"的事故。它同时说明两件事：
+  这是本仓库唯一一次"软件动作直接造成硬件损伤"的事故（注：J4 抱闸已于 2026-11-29 完成硬件修复，本条保留作碰撞教训）。它同时说明两件事：
   ① 自动换位/大幅改构型在没有可靠环境碰撞模型时，代价可能是硬件；
   ② 夹爪与腕部的自碰撞（gripper ↔ wrist）是真实风险，不能靠"规划能过"就放行。
 ```
@@ -1991,7 +1991,7 @@ model_environment 报 "no metadata.jsonl (depth frames carry no pose)"。
 
 处置：
   1. 立即停止发送任何运动指令；
-  2. 机械臂重启 → `ensure_robot_ready.py --force` → 2° 探针复核；
+  2. 机械臂重启 → `rehang_after_manual.py --apply --accept-drift`（或无偏移时 `ensure_robot_ready.py --force`）→ 2° 探针复核；
   3. 重新摆位时先确认取出路径上没有窄区阻挡，再记录接触点。
 
 预防：
@@ -2369,7 +2369,7 @@ x=1.1805 变成 **1.0582**，即移动了 **−122.25 mm**（是命令量的 16 
     # 示教器上的报警文字是唯一权威：写"工具力超限"就不是碰撞
 
 处置：
-  1. 示教器复位 → `recover_control.sh` → `rehang_after_manual.py --apply --accept-drift`；
+  1. 示教器复位 → `rehang_after_manual.py --apply --accept-drift`（先对齐记忆再重发外部程序；切本地或有偏移时不要直接跑 `recover_control.sh`）；
   2. 若同一段重复触发，把**接近高度抬高**（本例预插入 z=0.478 只比夹具顶面高 36 mm）
      或**降低速度**（0.05 → 0.01 rad/s）。
 
@@ -2460,6 +2460,6 @@ x=1.1805 变成 **1.0582**，即移动了 **−122.25 mm**（是命令量的 16 
 8. **抱闸检查**：断电后逐个关节轻推——任一关节能自由摆动 = 该轴抱闸未动作，
    禁止动臂与接触实验（见第 30 条；2026-11-14 J4 曾受损，已于 2026-11-29 修复）
 9. **中止或手拖后必须对齐并重挂**：上一次运动被中止、保护停止或切本地手拖 → 动臂前先跑
-   `python3 scripts/rehang_after_manual.py --apply --accept-drift`（内部先 `sync_command_position.py --apply --hold-only` 再 `ensure_robot_ready.py --force`），
+   `python3 scripts/rehang_after_manual.py --apply --accept-drift`（内部先 `sync_command_position.py --apply [--force]` 失活/重激活控制器对齐记忆，注意伺服会瞬间释放须人工监护；再调 `ensure_robot_ready.py --force`），
    并用 2° 微动探针确认机器人真的跟指令走（见第 31/73 条）
 ```
