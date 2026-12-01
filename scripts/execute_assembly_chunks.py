@@ -87,6 +87,11 @@ SAFE_TRANSIT_PHASES = (
                             # 因此仍然是 0.10
     "goto_park_pose",       # 一键回停车位（goto_park_pose.py）
     "goto_workpiece_coarse",  # 一键回工件粗观测位（goto_workpiece_coarse.py）
+    # 2026-12-01 所有者："从停车位附近到插槽插入位这一段定义为安全区间，不再分段"。
+    # 该段是纯自由空间换位（z 由 0.47→0.03 沿倾斜工具轴下降），已在 2026-11-26/12-01
+    # 多次实走验证；分段的意义是"每 25° 停一次核对"，而这一段的几何是确定的。
+    # 保留项：逐点绝对区间检查、碰撞校验、在线看门狗、到位复核、速度治理。
+    "goto_slot_insert",
 )
 
 
@@ -438,6 +443,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="跳过发送前的逐点碰撞校验（**不推荐**，默认每段都校验）")
     parser.add_argument("--phase", default="",
                         help="阶段名；只有 SAFE_TRANSIT_PHASES 白名单里的阶段才允许提速")
+    parser.add_argument(
+        "--max-effort-rise", type=float, default=0.0,
+        help="力矩看门狗（相对基线）：执行中 6 轴 |effort| 之和比动作开始时的基线"
+             "高出该值并连续确认即取消。适合姿态本身就让静态力矩很高的场合"
+             "（2026-12-01 实测：平放 9.6、倾斜 21.8）。0 表示不启用，改用绝对阈值")
+    parser.add_argument(
+        "--max-effort", type=float, default=25.0,
+        help="力矩看门狗：6 轴 |effort| 之和超过该值并连续确认即取消轨迹（默认 25；"
+             "正常换位约 10–20，2026-12-01 卡死时为 46）")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
@@ -788,6 +802,7 @@ def main() -> int:
             )
             return 7
         effort_state, peak = effort_alive()
+        effort_baseline = float(peak)   # 动作开始前的静态负载，供 --max-effort-rise 使用
         if effort_state != "alive":
             # 记录失败瞬间的机器人状态：只报"力矩死流"无法区分是保护停止、
             # 模式切换还是话题掉线，而这三者的处置完全不同。
@@ -873,6 +888,32 @@ def main() -> int:
                 except OSError:
                     pass
                 return 9
+            # 力矩看门狗（所有者 2026-12-01）：卡死时 Σ|effort| 会从 ~10 跳到 30–46，
+            # 而机器人自身的保护要到 46 才急停——中间这段会让机械臂把工件"翘起来"。
+            # 因此这里用更低的阈值提前终止：连续 3 个采样超过阈值才判（避免单点噪声）。
+            effort_ceiling = None
+            if args.max_effort_rise > 0:
+                effort_ceiling = effort_baseline + args.max_effort_rise
+            elif args.max_effort > 0:
+                effort_ceiling = args.max_effort
+            if effort_ceiling is not None and len(efforts) >= 3:
+                recent = efforts[-3:]
+                if min(recent) > effort_ceiling:
+                    handle.cancel_goal_async()
+                    print(f"EFFORT_LIMIT: 连续 3 次采样 Σ|effort| "
+                          f"{[round(v, 1) for v in recent]} 超过阈值 "
+                          f"{effort_ceiling:.1f}（基线 {effort_baseline:.1f} + "
+                          f"上升 {args.max_effort_rise if args.max_effort_rise > 0 else '-'}）; "
+                          "已取消轨迹（可能是工件卡住/槽壁干涉）")
+                    try:
+                        estop_marker.write_text(json.dumps({
+                            "t": time.time(),
+                            "reason": f"effort_limit {recent}",
+                            "file": str(path),
+                        }))
+                    except OSError:
+                        pass
+                    return 15
             if not motion_seen and start_positions:
                 motion_seen = max(
                     (abs(latest.get(name, value) - value)
