@@ -2452,6 +2452,7 @@ def reference_insert_chain() -> dict:
     #   ② S0 精观测实测插槽中心反算 → x/y 差 <3 mm。
     # 参考文件仍保留为**回退**，并在使用回退时打印原因。
     slot_xyz = slot_quat = None
+    _common = None
     try:
         import yaml as _yaml
         _common = _yaml.safe_load(COMMON_CONFIG.read_text())
@@ -3329,11 +3330,11 @@ def main() -> int:
                     xyz, quat = chain.get("insert", (cfg.insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
                 elif name == "straighten":
-                    xyz, quat = chain.get("straighten", (cfg.insert, cfg.insert_q))
+                    xyz, quat = chain.get("straighten", (cfg.insert, cfg.insert_tcp_q))
                     speed = cfg.assembly_velocity_scale
                 else:  # withdraw
                     xyz = current_tcp() - active_axis * (cfg.safe_clear_mm / 1000.0)
-                    quat = chain.get("straighten", (cfg.insert, cfg.insert_q))[1]
+                    quat = chain.get("straighten", (cfg.insert, cfg.insert_tcp_q))[1]
                     speed = cfg.assembly_velocity_scale
                 profile = profile_for(cfg.speeds, name, speed,
                                       cfg.time_scale, cfg.max_chunks)

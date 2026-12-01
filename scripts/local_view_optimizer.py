@@ -458,10 +458,36 @@ def optimize_station(
     }
 
 
+def load_workpiece_pose_from_json(path: str | pathlib.Path) -> dict[str, list[float]]:
+    """从 measure_object.py 输出 JSON 提取实时工件位姿（translation + quaternion）。"""
+    payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    if isinstance(payload.get("pose_base_template"), dict):
+        pb = payload["pose_base_template"]
+        if "translation" in pb and "quaternion" in pb:
+            return {"translation": [float(v) for v in pb["translation"]],
+                    "quaternion": [float(v) for v in pb["quaternion"]]}
+    groups = payload.get("per_group") or []
+    valid = [g["pose_base"] for g in groups
+             if isinstance(g, dict) and isinstance(g.get("pose_base"), dict)
+             and "translation" in g["pose_base"] and "quaternion" in g["pose_base"]]
+    if not valid:
+        raise ValueError(f"{path} 中未找到可用的 pose_base_template 或 per_group[*].pose_base")
+    # 对多组平移取逐轴中位，选离中位最近的组对应四元数
+    ts = np.array([g["translation"] for g in valid], dtype=float)
+    med_t = np.median(ts, axis=0)
+    idx = int(np.argmin(np.linalg.norm(ts - med_t, axis=1)))
+    return {
+        "translation": [float(v) for v in med_t],
+        "quaternion": [float(v) for v in valid[idx]["quaternion"]],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--station", default=None, help="指定 workpiece_views 键名，例如 0@20261120")
     parser.add_argument("--all-stations", action="store_true", help="评估所有 validated=true 且含 workpiece_pose 的站位")
+    parser.add_argument("--workpiece-pose-json", default=None,
+                        help="实时 measure_object.py 输出 JSON：覆盖 common.yaml 里的历史 workpiece_pose")
     parser.add_argument("--template", default=None, help="工件 STL 路径（默认优先 弹仓_装配导出.STL，缺失回落 shielding_module.stl）")
     parser.add_argument("--stride", type=int, default=16, help="像素光线采样步长（16 -> 80x60=4800 条光线）")
     parser.add_argument("--laterals-mm", default="-40,0,40", help="局部侧移网格（mm）")
@@ -482,18 +508,27 @@ def main() -> int:
     pitches = tuple(float(v) for v in args.pitches.split(",") if v.strip())
     rolls = tuple(float(v) for v in args.rolls.split(",") if v.strip())
 
+    live_wp = load_workpiece_pose_from_json(args.workpiece_pose_json) if args.workpiece_pose_json else None
     selected: list[tuple[str, dict]] = []
     if args.all_stations:
         for k, entry in views.items():
-            if isinstance(entry, dict) and entry.get("validated") is True and "workpiece_pose" in entry:
-                selected.append((k, entry))
+            if isinstance(entry, dict) and entry.get("validated") is True and (
+                "workpiece_pose" in entry or live_wp is not None
+            ):
+                ent = dict(entry)
+                if live_wp is not None:
+                    ent["workpiece_pose"] = live_wp
+                selected.append((k, ent))
     else:
         key = args.station or "0@20261120"
         entry = views.get(key)
-        if not isinstance(entry, dict) or "workpiece_pose" not in entry:
+        if not isinstance(entry, dict) or ("workpiece_pose" not in entry and live_wp is None):
             print(f"找不到可用站位 {key}")
             return 2
-        selected.append((key, entry))
+        ent = dict(entry)
+        if live_wp is not None:
+            ent["workpiece_pose"] = live_wp
+        selected.append((key, ent))
 
     print(f"模板网格: {resolved_stl} (faces={len(mesh.triangles)}, L={np.linalg.norm(bbox_max-bbox_min):.4f} m)")
     print(f"{'站位':<14}{'yaw':>6}{'候选':>5}{'被拒':>5} | {'名义score':>9}{'最优score':>10} | "
@@ -535,6 +570,11 @@ def main() -> int:
                 f"glare={row['glare_ratio']*100:>4.1f}% vis={row['visible_ratio']*100:>4.1f}% "
                 f"hits={row['hit_count']} Δt={row['tcp_delta_mm']:.1f}mm Δθ={row['tcp_delta_deg']:.1f}°"
             )
+        best = results[0]["best"]
+        xyz = " ".join(f"{v:.6f}" for v in best["tcp"])
+        quat = " ".join(f"{v:.6f}" for v in best["quat"])
+        print("\n最优候选规划校验命令（先 plan-only，确认无碰撞/腕限后再执行）：")
+        print(f"  python3 scripts/plan_pose_ik.py {xyz} {quat} --output runtime/plan_ch3_opt.json")
 
     if args.out:
         out_path = pathlib.Path(args.out)

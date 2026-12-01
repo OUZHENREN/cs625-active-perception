@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
-"""一键到"插槽插入位"（四步链，2026-12-01 所有者定：该段为安全区间，不分段）。
+"""一键到"插槽插入位"（四步链，仅用于空载/目视校位或力控前对位；槽内直行仍需笛卡尔轨迹）。
 
-为什么是四步而不是一步（手册第 87 条）
---------------------------------------
+为什么是四步而不是一步（手册第 87/88/89 条）
+--------------------------------------------
 师兄链路的物理含义是四个独立步骤，合并任何两步都会让工具斜着蹭槽壁：
 
-    pre_insert  [x_pre, y, 0.473]  斜 −10°，高位
+    pre_insert  [1.1098, −0.0441, 0.4732]  斜 −10°，高位
       ↓ ① 竖直降 100 mm           （摘下 2026-11-04 追加的额外抬高）
-    P0          [x_pre, y, 0.373]  斜 −10°
-      ↓ ② 沿工具轴降 350 mm        （纯 TCP Z 平移；世界 x 会自动增加约 61 mm）
-    insert      [1.1706, −0.0487, 0.0315]  斜 −10°   ← 插到底**但仍倾斜**
-      ↓ ③ 原地转 +10°              （**位置不变**，只改姿态）
-    straighten  [1.1706, −0.0487, 0.0315]  平放       ← 最终到位
+    P0          [1.1098, −0.0441, 0.3732]  斜 −10°
+      ↓ ② 沿工具轴降 350 mm        （世界 x 自动增加约 60.8 mm）
+    insert      [1.1706, −0.0450, 0.0285]  斜 −10°   ← 插到底**但仍倾斜**
+      ↓ ③ 带退让转 +10°            （ΔX≈−5.68 mm / ΔY≈+0.87 mm；原地转平会挤压工件）
+    straighten  [1.1649, −0.0441, 0.0285]  平放       ← 最终到位
 
 两个目标可选
 ------------
-    --target derived  （默认）用 config slot_origin 推导（= slot × T_s_tcp，平放位）
-    --target hand     用 runtime/insert_calibration.json 里 S02 手摆位（斜 −10°）
+    --target derived  （默认）优先读 config 2026-12-01 定案四位姿，缺键时回退 slot_origin 推导
+    --target hand     用 runtime/insert_calibration.json 里当前 active_set 手摆位（斜 −10°）
 
-安全
-----
-· 该段已登记进 `SAFE_TRANSIT_PHASES`（所有者 2026-12-01）→ **不按 25° 自动分段**；
-· 但全部安全闸照旧：逐点绝对关节区间、碰撞校验、在线看门狗、到位复核、速度治理；
-· 接近类动作默认 0.02 rad/s（所有者 2026-11-26 定），可用 --max-joint-speed 调整；
+安全（2026-12-01 审计修正）
+--------------------------
+· 本脚本**不在** `SAFE_TRANSIT_PHASES` 白名单内：保留 0.10 rad/s 硬上限、0.25 s 时间戳地板
+  与 25° 自动分段；
+· 注意：当前使用 `plan_pose_ik.py` 做关节空间插值，**不得用于夹持工件进入 2 mm 窄槽**
+  （持件槽内直行须用笛卡尔直线/力控）；
+· 接近类动作默认 0.02 rad/s（所有者 2026-11-26 定），可用 --max-joint-speed / --max-effort-rise 调整；
 · 每步失败立即停止，不会带着错误继续下一步。
 
 用法
@@ -155,6 +157,8 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true", help="真正移动（默认只规划）")
     parser.add_argument("--target", choices=("derived", "hand"), default="derived")
     parser.add_argument("--max-joint-speed", type=float, default=0.02)
+    parser.add_argument("--max-effort", type=float, default=25.0)
+    parser.add_argument("--max-effort-rise", type=float, default=0.0)
     parser.add_argument("--stop-at", choices=("pre_insert", "P0", "insert", "straighten"),
                         default="straighten", help="执行到哪一步停（默认走完四步）")
     args = parser.parse_args()
@@ -163,7 +167,7 @@ def main() -> int:
     names = [s[0] for s in steps]
     limit = names.index(args.stop_at)
     print(f"目标 = {args.target}｜走完到 {args.stop_at}｜速度 {args.max_joint_speed} rad/s")
-    print(f"该段属于安全区间（{PHASE}），不按 25° 自动分段")
+    print(f"执行阶段：{PHASE}（受 0.10 rad/s 硬上限与 25° 分段约束）")
     print(STRAIGHTEN_RETREAT_NOTE + "\n")
     for name, xyz, quat in steps:
         print(f"  {name:12s} xyz={[round(float(v),4) for v in xyz]}  "
@@ -189,6 +193,8 @@ def main() -> int:
         run = subprocess.run(
             [sys.executable, str(EXECUTOR), str(plan),
              "--max-joint-speed", str(args.max_joint_speed),
+             "--max-effort", str(args.max_effort),
+             "--max-effort-rise", str(args.max_effort_rise),
              "--goal-tolerance", "0.0005", "--phase", PHASE],
             capture_output=True, text=True, timeout=3600)
         print("\n".join("  " + ln for ln in (run.stdout or "").strip().splitlines()[-4:]))

@@ -87,12 +87,26 @@ SAFE_TRANSIT_PHASES = (
                             # 因此仍然是 0.10
     "goto_park_pose",       # 一键回停车位（goto_park_pose.py）
     "goto_workpiece_coarse",  # 一键回工件粗观测位（goto_workpiece_coarse.py）
-    # 2026-12-01 所有者："从停车位附近到插槽插入位这一段定义为安全区间，不再分段"。
-    # 该段是纯自由空间换位（z 由 0.47→0.03 沿倾斜工具轴下降），已在 2026-11-26/12-01
-    # 多次实走验证；分段的意义是"每 25° 停一次核对"，而这一段的几何是确定的。
-    # 保留项：逐点绝对区间检查、碰撞校验、在线看门狗、到位复核、速度治理。
-    "goto_slot_insert",
 )
+# 注：不得将 goto_slot_insert 放进 SAFE_TRANSIT_PHASES——其包含槽内下降与转平，
+# 必须保留 0.10 rad/s 硬上限与 0.25 s 时间戳地板（2026-12-01 审计修正）。
+
+
+EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占用）
+
+
+def compute_effort_ceiling(
+    max_effort: float,
+    max_effort_rise: float,
+    baseline: float,
+) -> float | None:
+    """结合绝对上限与相对基线增量，两者同时开启时取较严者，防止相对阈值屏蔽绝对红线。"""
+    candidates: list[float] = []
+    if max_effort > 0:
+        candidates.append(float(max_effort))
+    if max_effort_rise > 0:
+        candidates.append(float(baseline) + float(max_effort_rise))
+    return min(candidates) if candidates else None
 
 
 # 绝对安全关节区间（弧度）。超出即认为"不该在这里"，执行中立即取消。
@@ -842,6 +856,8 @@ def main() -> int:
             print("REJECTED")
             return 4
         result_future = handle.get_result_async()
+        # 清空发包前的静态探针采样，避免残留采样在起动前误触 EFFORT_LIMIT
+        efforts.clear()
 
         # Wait for the controller's own verdict instead of guessing.  The
         # controller aborts a trajectory at (duration + goal_time_tolerance),
@@ -891,18 +907,19 @@ def main() -> int:
             # 力矩看门狗（所有者 2026-12-01）：卡死时 Σ|effort| 会从 ~10 跳到 30–46，
             # 而机器人自身的保护要到 46 才急停——中间这段会让机械臂把工件"翘起来"。
             # 因此这里用更低的阈值提前终止：连续 3 个采样超过阈值才判（避免单点噪声）。
-            effort_ceiling = None
-            if args.max_effort_rise > 0:
-                effort_ceiling = effort_baseline + args.max_effort_rise
-            elif args.max_effort > 0:
-                effort_ceiling = args.max_effort
+            # 同时设定 --max-effort 与 --max-effort-rise 时取两者较严者，避免屏蔽绝对上限。
+            effort_ceiling = compute_effort_ceiling(
+                args.max_effort, args.max_effort_rise, effort_baseline
+            )
             if effort_ceiling is not None and len(efforts) >= 3:
                 recent = efforts[-3:]
                 if min(recent) > effort_ceiling:
-                    handle.cancel_goal_async()
+                    cancel = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
                     print(f"EFFORT_LIMIT: 连续 3 次采样 Σ|effort| "
                           f"{[round(v, 1) for v in recent]} 超过阈值 "
-                          f"{effort_ceiling:.1f}（基线 {effort_baseline:.1f} + "
+                          f"{effort_ceiling:.1f}（绝对 {args.max_effort:.1f} / "
+                          f"基线 {effort_baseline:.1f} + "
                           f"上升 {args.max_effort_rise if args.max_effort_rise > 0 else '-'}）; "
                           "已取消轨迹（可能是工件卡住/槽壁干涉）")
                     try:
@@ -913,7 +930,7 @@ def main() -> int:
                         }))
                     except OSError:
                         pass
-                    return 15
+                    return EFFORT_LIMIT_EXIT_CODE
             if not motion_seen and start_positions:
                 motion_seen = max(
                     (abs(latest.get(name, value) - value)

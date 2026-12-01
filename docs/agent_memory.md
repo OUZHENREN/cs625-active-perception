@@ -8,7 +8,7 @@
   规则和数值；每个数字都能在原文件对应小节里查到。
 - 需要看某条旧结论的完整上下文、事故经过或旧口径写法时，按小节编号去 history 里查，
   原编号与标题保持不变。
-最后更新：2026-11-29
+最后更新：2026-12-01
 
 ## 1. 铁律 / 工作方式
 
@@ -121,8 +121,8 @@
 
 | 项目 | 当前权威值 | 出处 |
 |---|---|---|
-| 插槽权威位姿 | `slot_origin`（`config/tasks/common.yaml`）与 `A1`/`B` 二选一真机验证（视觉推导 `A1`: `1.17059, -0.048674, 0.031519`；手摆真值 `B`: `1.1625, -0.0450, 0.0284`） | `config/tasks/common.yaml`、手册第 66/78/87 条、ADR-006 |
-| 插入终点 | `insert`（−10° 斜插到位）→ 原地转 +10° → `straighten`/`insert_tcp`（水平转正）；代码 `INSERT_TOOL_X_BACKOFF_M = 0.0`（当前 `run_pick_and_place.py` 执行三段，物理目标含 P0 四步待分步） | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、ADR-006 |
+| 插槽参考位姿 | 2026-12-01 目视定案 L2 参考：`insert` `[1.17060, -0.04500, 0.02850]`（斜 10.00°）、`straighten` `[1.16492, -0.04413, 0.02850]`（平放，带退让 ΔX=−5.68 / ΔY=+0.87 mm）；仅作参考基准，每次插装须当次观测推导 | `config/tasks/common.yaml`、手册第 88/89 条、`pose_trust_hierarchy.md` |
+| 插入终点 | `pre_insert` → 竖直降 100 mm → `P0` → 沿倾斜轴降 350 mm → `insert`（−10° 斜插到位）→ 带退让转 +10°（ΔX≈−5.7 mm / ΔY≈+0.9 mm，原地转平会挤压工件）→ `straighten`；代码 `INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、手册第 87–89 条 |
 | 持件与插入限速 | 接触/装配段 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（近工件/近槽 `--max-joint-speed 0.02` rad/s，对齐 0.005 m/s 节奏）；示教侧 `CARRY_SPEED_CAP = 0.013` 已冻结 | `scripts/execute_assembly_chunks.py`、`config/tasks/load_efficient.yaml` |
 | 安全高度 | `SAFE_HEIGHT_Z = 0.53` | 原 §4（2026-11-05 险情），代码 `lift_before_lateral()` |
 | 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（2026-11-10 验明，≤3 mm 量级） | `docs/reference/pose_conventions.md` §4.1、原 §131 |
@@ -249,6 +249,6 @@
 
 **示教模式已冻结（所有者 2026-11-26）**：`scripts/teaching/teaching_sequence.py` 及其链路**不再修改**——那一侧用 RVS 走位；当前唯一开发主线是效率模式（`scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）。
 
-**插入链四步（2026-11-27 定）**：pre_insert(斜) → ①竖直降100 → P0(斜) → ②沿工具轴降350(纯平移) → 插入位(斜, pos 1.1706/−0.0487/0.0315) → ③原地转+10° → 转正位(平, 同位置)。**师兄 `insert`=平放=我们 `straighten`；我们 `insert`=斜−10°**。报告位姿必须给 (x,y,z,quat)。
+**插入链四步（2026-11-27 定；2026-12-01 修正转平退让）**：pre_insert(斜) → ①竖直降100 → P0(斜) → ②沿工具轴降350 → 插入位 `insert` [1.1706, −0.0450, 0.0285]（斜 10.00°）→ ③带退让（ΔX≈−5.7 mm / ΔY≈+0.9 mm）转平 → `straighten` [1.16492, −0.04413, 0.02850]（2 mm 间隙内原地转平会挤压工件）。**师兄 `insert`=平放=我们 `straighten`；我们 `insert`=斜−10°**。报告位姿必须给 (x,y,z,quat)。
 
 **插槽位姿会漂移，必须每次重新观测（所有者 2026-12-01）**：插槽/工件的绝对位姿存在轻微移动，`config/tasks/common.yaml:slot_origin` 等常量**只是参考基准，不是权威**。每次作业的顺序必须是：**当次观测 → 当次测量 → 当次推导 insert/straighten → 执行**；禁止直接复用上次或配置里的位姿做插入。旧值只能用来判断漂移量级。

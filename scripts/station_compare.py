@@ -3,25 +3,40 @@
 
 输入 CSV 字段（每行一次测量）：
     station, mode, repeat, coverage, repeatability_mm, duration_s, accepted
-        station            站位名（如 "0@20261120"）
-        mode               nominal（标称位姿）/ optimized（局部优化位姿）
-        repeat             重复编号
-        coverage           覆盖率 0–1
-        repeatability_mm   同会话重复性（mm）
-        duration_s         该次测量耗时
-        accepted           True/False（规划或测量是否成功）
+    可选列：rotation_deg, failure_mode
 
 用法：
-    python3 scripts/station_compare.py --csv ch3_station_compare.csv
-输出：每站两种模式的覆盖率/重复性/耗时对比 + 失败模式统计。
+    python3 scripts/station_compare.py --csv runtime/ch3_station_compare.csv
+输出：每站两种模式的通过率/覆盖率/平移与姿态重复性/耗时对比（仅对 accepted=True 统计）
+      + 配对改善 + 失败模式帕累托表。
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
+
+
+def _is_accepted(val: str | None) -> bool:
+    return str(val or "").strip().lower() in ("true", "1", "yes", "ok", "pass")
+
+
+def _parse_float(val: str | None) -> float | None:
+    text = str(val or "").strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _fmt(vals: list[float], fmt: str) -> str:
+    return format(statistics.median(vals), fmt) if vals else "N/A"
 
 
 def main() -> int:
@@ -33,43 +48,62 @@ def main() -> int:
     with open(args.csv, encoding="utf-8-sig") as fh:
         rows = list(csv.DictReader(fh))
     if not rows:
-        print("空文件"); return 1
+        print("空文件")
+        return 1
 
     grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in rows:
-        grouped[(r["station"], r["mode"])].append(r)
+        grouped[(r["station"].strip(), r["mode"].strip())].append(r)
 
-    stations = sorted({r["station"] for r in rows})
-    print(f"{'站位':16s} {'模式':10s} {'n':>3s} {'成功率':>7s} "
-          f"{'覆盖率':>8s} {'重复性mm':>9s} {'耗时s':>7s}")
+    stations = sorted({r["station"].strip() for r in rows})
+    has_rot = "rotation_deg" in rows[0]
+    header = (f"{'站位':16s} {'模式':10s} {'n':>3s} {'通过率':>7s} "
+              f"{'覆盖率':>8s} {'平移mm':>8s} "
+              + (f"{'姿态deg':>8s} " if has_rot else "")
+              + f"{'耗时s':>7s}")
+    print(header)
     for station in stations:
         for mode in ("nominal", "optimized"):
             sub = grouped.get((station, mode), [])
             if not sub:
                 continue
-            ok = sum(1 for r in sub if str(r["accepted"]).lower() in ("true", "1", "yes"))
-            cov = [float(r["coverage"]) for r in sub if r["coverage"]]
-            rep = [float(r["repeatability_mm"]) for r in sub if r["repeatability_mm"]]
-            dur = [float(r["duration_s"]) for r in sub if r["duration_s"]]
-            print(f"{station:16s} {mode:10s} {len(sub):3d} {ok/len(sub)*100:6.0f}% "
-                  f"{statistics.median(cov) if cov else 0:8.4f} "
-                  f"{statistics.median(rep) if rep else 0:9.3f} "
-                  f"{statistics.median(dur) if dur else 0:7.1f}")
+            ok_rows = [r for r in sub if _is_accepted(r.get("accepted"))]
+            cov = [v for v in (_parse_float(r.get("coverage")) for r in ok_rows) if v is not None]
+            rep = [v for v in (_parse_float(r.get("repeatability_mm")) for r in ok_rows) if v is not None]
+            rot = [v for v in (_parse_float(r.get("rotation_deg")) for r in ok_rows) if v is not None]
+            dur = [v for v in (_parse_float(r.get("duration_s")) for r in ok_rows) if v is not None]
+            line = (f"{station:16s} {mode:10s} {len(sub):3d} {len(ok_rows)/len(sub)*100:6.0f}% "
+                    f"{_fmt(cov, '8.4f'):>8s} {_fmt(rep, '8.3f'):>8s} ")
+            if has_rot:
+                line += f"{_fmt(rot, '8.3f'):>8s} "
+            line += f"{_fmt(dur, '7.1f'):>7s}"
+            print(line)
         print()
 
-    # 成对改善统计
-    print("配对比较（同站位 optimized − nominal）：")
+    print("配对比较（同站位 optimized vs nominal，仅统计通过项）：")
     for station in stations:
-        nom = grouped.get((station, "nominal"), [])
-        opt = grouped.get((station, "optimized"), [])
+        nom = [r for r in grouped.get((station, "nominal"), []) if _is_accepted(r.get("accepted"))]
+        opt = [r for r in grouped.get((station, "optimized"), []) if _is_accepted(r.get("accepted"))]
         if not nom or not opt:
+            print(f"  {station:16s} 缺少可配对通过样本（nominal={len(nom)}, optimized={len(opt)}）")
             continue
-        cov_n = statistics.median([float(r["coverage"]) for r in nom if r["coverage"]] or [0])
-        cov_o = statistics.median([float(r["coverage"]) for r in opt if r["coverage"]] or [0])
-        rep_n = statistics.median([float(r["repeatability_mm"]) for r in nom if r["repeatability_mm"]] or [0])
-        rep_o = statistics.median([float(r["repeatability_mm"]) for r in opt if r["repeatability_mm"]] or [0])
-        print(f"  {station:16s} 覆盖率 {cov_n:.4f}→{cov_o:.4f}"
-              f"｜重复性 {rep_n:.3f}→{rep_o:.3f} mm")
+        cov_n = [v for v in (_parse_float(r.get("coverage")) for r in nom) if v is not None]
+        cov_o = [v for v in (_parse_float(r.get("coverage")) for r in opt) if v is not None]
+        rep_n = [v for v in (_parse_float(r.get("repeatability_mm")) for r in nom) if v is not None]
+        rep_o = [v for v in (_parse_float(r.get("repeatability_mm")) for r in opt) if v is not None]
+        print(f"  {station:16s} 覆盖率 {_fmt(cov_n, '.4f')}→{_fmt(cov_o, '.4f')}"
+              f"｜平移重复性 {_fmt(rep_n, '.3f')}→{_fmt(rep_o, '.3f')} mm")
+
+    # 失败模式帕累托统计
+    failures = [r for r in rows if not _is_accepted(r.get("accepted"))]
+    print(f"\n失败统计：{len(failures)}/{len(rows)} ({len(failures)/len(rows)*100:.1f}%)")
+    if failures:
+        counts = Counter(
+            (r.get("failure_mode") or "未标注原因").strip() or "未标注原因"
+            for r in failures
+        )
+        for reason, cnt in counts.most_common():
+            print(f"  {cnt:3d}× ({cnt/len(failures)*100:5.1f}%)  {reason}")
     return 0
 
 

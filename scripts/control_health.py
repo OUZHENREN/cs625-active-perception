@@ -256,24 +256,48 @@ def robot_program_running(timeout_sec: float = 3.0) -> bool | None:
     """
     try:
         import rclpy
+        from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
+                               ReliabilityPolicy)
         from std_msgs.msg import Bool
     except Exception:  # noqa: BLE001
         return None
     got: dict = {}
+    node = None
+    we_inited = False
     try:
+        if not rclpy.ok():
+            rclpy.init(args=None)
+            we_inited = True
         node = rclpy.create_node("control_health_task_running")
-        sub = node.create_subscription(
-            Bool, "/io_and_status_controller/robot_task_running",
-            lambda msg: got.setdefault("v", bool(msg.data)), 10)
+        # Elite /io_and_status_controller/* 状态话题常为 transient_local (latched)，
+        # 同时挂 latched 与 volatile 两个订阅以兼容两种驱动发布者。
+        latched = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
+                             reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        cb = lambda msg: got.setdefault("v", bool(msg.data))  # noqa: E731
+        subs = [
+            node.create_subscription(Bool, "/io_and_status_controller/robot_task_running",
+                                     cb, latched),
+            node.create_subscription(Bool, "/io_and_status_controller/robot_task_running",
+                                     cb, 10),
+        ]
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
             rclpy.spin_once(node, timeout_sec=0.1)
             if "v" in got:
                 break
-        node.destroy_node()
-        del sub
+        for sub in subs:
+            node.destroy_subscription(sub)
     except Exception:  # noqa: BLE001 - 探针失败不能影响健康检查
         return None
+    finally:
+        if node is not None:
+            try:
+                node.destroy_node()
+            except Exception:  # noqa: BLE001
+                pass
+        if we_inited and rclpy.ok():
+            rclpy.shutdown()
     return got.get("v")
 
 

@@ -317,10 +317,60 @@
 - 写 `docs/reference/post_upgrade_inputs.md`
 
 ### 结果
-- **6 项阻塞输入**：新 TCP（法兰→TCP 距离+朝向）/ KWR75 安装方向与厚度 / 新高眼结果 /
+- **6 项阻塞输入**：新 TCP（法兰→TCP 距离+朝向）/ KWR75 安装方向与厚度 / 新手眼结果 /
   新 URDF / 末端质量质心 / 相机是否原地未动
 - **5 项强需要**：传感器 frame 约定、零漂噪声基线、通信方式、新夹爪几何、规划场景同步
 - 给出一句话交接单，所有者可直接抄给
 
 ### 决策或遗留
 - 明确不需要：法兰测量记录、拆装过程记录、既有位姿手工复测（我按新 TCP 自动换算并报差值）
+
+## 22:50 晚间交叉审计与全部错误纠正
+
+### 做了什么
+- 针对今日（16:33–22:23）15 次提交的全部代码、测试、E 盘数据与计划文档开展独立交叉复核，并直接修复已确认错误：
+  1. **真机安全缺陷修复**：
+     - `scripts/control_health.py`：`robot_program_running()` 原在 `controller_active()` 关闭 rclpy 后未重新 `init()`，导致恒抛异常被吞成 `None`、门检形同虚设；补齐 `rclpy.init()/shutdown()` 与 `TRANSIENT_LOCAL` QoS；
+     - `scripts/execute_assembly_chunks.py`：移出误加入 `SAFE_TRANSIT_PHASES` 的 `goto_slot_insert`；修复力矩看门狗取消未等待回执、退出码 15 与 `REFUSED_CONTACT` 撞码（改为 20）、发包前未清空 `efforts` 缓存、`--max-effort-rise` 屏蔽 `--max-effort` 四个缺陷；
+     - `scripts/run_pick_and_place.py`：初始化 `_common = None` 消除回退 `UnboundLocalError`，修复 `straighten/withdraw` 回退误用倾斜 `cfg.insert_q` 的问题。
+  2. **第 3 章算法与论文口径纠偏**：
+     - 核查 `config/handeye/tcp_to_camera.json` 证实真实相机外参等效旋转角为 **90.74°（绕 −Z）** 而非 180° 倒装（20:05 结论系误将合成测试虚构矩阵当真值），已撤销全仓库“相机倒装 180° 导致 Tsai–Lenz 奇异”口径；
+     - 修复 `scripts/handeye_compare.py` 三处数学缺陷（`quat_from_rot` >120° 符号翻转、Daniilidis 二次方程误写为 `||u||²=||w||²` 改为正交约束 `u·w=0`、`holdout_rae` 改用 SO(3) 弦均值旋转），补齐经典 Tsai–Lenz 对比；
+     - 修复 `scripts/rr_analysis.py` 单操作员 `b=1` 漏减 `MS_err` 导致虚低 `%GRR`、缺失 AIAG 交互池化与 95% 置信区间、未校验非均衡设计、NDC 未截断等问题；
+     - 对齐 `scripts/collect_ch3.py` 与 `handeye_compare.py` 的 D1 表头并补齐 `station_compare.py` 失败过滤与帕累托统计。
+  3. **纯视觉基线数据重洗与脚本修复**：
+     - 实地核查 E 盘原始目录：`C_Robot_Data` 经 MD5 确认为 `装动作` 副本；原 17 段完整任务混入了 1 段零力矩虚拟机（`20250624013956`）与 1 段 133 s 静止段（`20260413043836`），剔除后有效完整任务为 **15 段（插入 10 / 拔出 5）**，J2 P90 修正为插入 **379.0 ± 87.1 N·m** / 拔出 **338.6 ± 48.7 N·m**（ddof=1）；
+     - 同步修复 `process_senior_trials.py` / `make_purevision_figure.py` 旧输出路径、热图色标（±500 N·m）、子图编号 (a)–(i) 与 `trial_record.py` 追加模式写 UTF-8 BOM 及忽略 `--file` 的 bug，并重跑更新 E 盘产物；
+     - 校正“4.5 Hz 有效更新率”表述（`54.1%` 相同值源于 `20260416002723` 静止占比 92% 落入 0.744 N·m 量化死区，运动段仅 19.2%–29.8%）。
+  4. **文档与测试一致性修复**：
+     - 恢复 `docs/TODO.md` 的 `## 八、已定稿`（含 `rehang_after_manual.py`）与 `## 九、本周已完成`，修复已破坏的 `test/test_todo_week.py`；
+     - 校正 `post_upgrade_inputs.md`（URDF 连杆 `flange → my_end_effector_link`、`rpy=0`、3D TCP `(-46, 0, 353) mm`、KWR75 弯矩 `2.9 N·m` 及影响文件清单）、手册第 88/89 条（正反公式与开工清单）及两份 12 月计划中的自相矛盾。
+
+### 结果
+- 全量离线单测 + `check_docs.py` 回归验证通过（无真机运动）。
+
+### 决策或遗留
+- 仍留待下次动臂前补齐：D1/D2 真机采集桥接脚本（`verify_handeye_board.py` 存 `T_base_ee`、`local_view_optimizer.py` 支持实时粗位姿输入）及 `common.yaml` 卸料旧键同步。
+
+## 23:12 第 3 章工作量补齐：离线基线落盘 + D1/D2/D3 采集桥接 + 协议升级
+
+### 做了什么
+- 将第 3 章工作量评估中发现的 4 项缺口直接落地，而非只停留在建议：
+  1. **补齐三处真机采集桥接**：
+     - `scripts/local_view_optimizer.py` 新增 `--workpiece-pose-json`，可直接吃实时粗测 JSON 并输出 `plan_pose_ik.py` 校验命令；
+     - `scripts/verify_handeye_board.py` 录制 `.npz` 同时保存 `T_base_tcp` 与 `T_base_flange`，并新增 `--export-csv` 一键导出 `handeye_compare.py` 所需 26 列 CSV；
+     - `scripts/collect_ch3.py` 新增 `--log-d2` / `--log-d3`，自动从 `measure_object.py` JSON 追加写 D2/D3 CSV（D3 同时留存 x/y/z/yaw 四分量）。
+  2. **完成并落盘第 3 章纯离线三大基线**（`docs/reference/ch3_offline_baselines.md`）：
+     - **E4 全 17 站位物理与作业空间余量表**（tier 1 10 站全在 `workpiece` 区，工具前端距桌面余量 711–758 mm，明确标出 `+18/+23/+27` 共用同一 TCP）；
+     - **3.4 真 CAD（`弹仓_装配导出.STL`, 276,642 面）全 11 站位离线局部优化对比**：5 个入选 D2 的独立站位 $\lambda_{\min}$ 增幅 `+8.6%～+27.6%`，且多数最优候选可见面积反降，直接印证传统可见面积打分失效；
+     - **O1 历史自遮挡实证（49 次真机精观测）**：`handle < 0.50` 通过率 0/5（0%），`0.50–0.85` 3/9（0.56 mm / 0.335°），`≥0.85` 26/35（0.24 mm / 0.060°）；`cov < 0.90` 通过率 0/13（0%），`≥0.95` 24/28（85.7%, 0.24 mm / 0.069°）。
+  3. **升级第 3 章真机采集协议**（同步更新 `2026-12_PLAN_CH3_VISION_DATA.md`、`docs/TODO.md`、`collect_ch3.py`）：
+     - D2 升级为 **5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次**；
+     - D3 升级为 **5 位置 × 2 独立会话 × 3 重复 = 30 次**（总测次不变但补齐再现性 `σ_repro`）；
+     - 新增简化外部遮挡 **D4（O2-mini，9 次，约 20 min）** 与 49 次 O1 自遮挡共同坐实题目“遮挡”。
+
+### 结果
+- 新增 `test/test_ch3_bridges.py` 3 项桥接测试全部通过；全量单测 **459 passed**，`check_docs.py` 全通，无真机运动。
+
+### 决策或遗留
+- 第 3 章离线与工具端已全部闭环，仅剩真机采集 D2/D3/D4（拆机前）与 D1（装机重标定后）。

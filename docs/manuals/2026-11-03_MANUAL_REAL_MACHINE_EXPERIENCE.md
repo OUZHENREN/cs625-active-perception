@@ -2454,7 +2454,7 @@ x=1.1805 变成 **1.0582**，即移动了 **−122.25 mm**（是命令量的 16 
 症状（2026-12-01）：花了一整天想把"插入位/转正位"定案成一组权威常量，
 先按测量推导、再按手摆真值、又按目视微调，反复来回：
   · 测量推导 insert  x = 1.1706，手摆 insert  x = 1.1625（差 8.1 mm）
-  · 手摆 straighten  y = −0.0471，目视又要求 −0.0491（差 2 mm）
+  · 手摆 straighten  y = −0.04713，目视最终修正到 −0.04413（差 +3.0 mm；中途曾误移反至 −0.04913）
   · 倾角推导 9.51° vs 手摆 10.00°
 
 所有者 2026-12-01 指出根因：
@@ -2468,8 +2468,8 @@ x=1.1805 变成 **1.0582**，即移动了 **−122.25 mm**（是命令量的 16 
 
 正确作业顺序（每次真机插装都走一遍）：
   ① 回插槽精观测位（S0，`goto_slot_fine.py`）→ ② `measure_object.py --preset slot` 采 ≥3 组
-  → ③ 用当次模板位姿推导 `insert = slot × T_s_tcp`、`straighten = insert × Ry(+10°)`
-  → ④ 四步链执行（pre_insert → P0 → insert → 带退让转平）
+  → ③ 用当次模板位姿推导 `straighten(平放) = slot × T_s_tcp`、`insert(斜−10°) = straighten × Ry(−10°)`（与第 87 条及 `pose_math.py` 一致）
+  → ④ 四步链执行（pre_insert → P0 → insert → 带退让转平 ΔX≈−5.7 mm / ΔY≈+0.9 mm）
   → ⑤ 记录当次测量值与上次之差（漂移量）
 
 预防：
@@ -2500,9 +2500,10 @@ effort 从 9.71 飙到 **46.04**，机器人触发 ROBOT_EMERGENCY_STOP（safety
     说明**姿态本身有偏差**或槽内余隙不足，属于"取出位姿需要单独标定"的问题
     （手册第 72 条：插入位 ≠ 取出位）。
 
-力矩看门狗（配套 `--max-effort` / `--max-effort-rise`）：
+力矩看门狗（配套 `--max-effort` / `--max-effort-rise`，超限退出码 20，等待取消回执）：
   · 绝对阈值 25 在"倾斜姿态静态力矩已达 21.8"时会误停；
-  · 用 `--max-effort-rise`（相对基线）更合适，例如 `--max-effort-rise 12`。
+  · 两者同时指定时代码取较严上限 `min(max_effort, baseline + max_effort_rise)`，
+    既可用 `--max-effort-rise 12` 贴近基线监控，也不会屏蔽绝对安全上限（如 `--max-effort 35`）。
 
 预防：
   · 任何"取出/撤出"动作先问：进来的路径是什么？原路返回；
@@ -2514,7 +2515,8 @@ effort 从 9.71 飙到 **46.04**，机器人触发 ROBOT_EMERGENCY_STOP（safety
 
 ```text
 1. 四项门：safety=1、robot=7、arm_controller active、
-   control_health.py 的 sockets/controller/joint_states 全 True
+   control_health.py 的 sockets/controller/joint_states/robot_program 全 True
+   （`robot_task_running` 为 false 时下发轨迹会 NO_MOTION，需先跑 `recover_control.sh`）
 2. 反控三端口：ss -tn | grep -E ":5000[134] " → 3 条 ESTAB
 3. 力矩活着：静止 Σ|effort| ≈ 15.8（不是 0）
 4. 关节都在 ±180° 内（手拖过之后尤其要查）

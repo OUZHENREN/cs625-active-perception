@@ -131,8 +131,40 @@ def main() -> int:
     parser.add_argument("--record", default=None, help="记录标签，例如 A / B")
     parser.add_argument("--consistency", nargs=2, default=None, metavar=("A", "B"),
                         help="比较两个已记录姿态的一致性")
+    parser.add_argument("--export-csv", default=None,
+                        help="将多份 --record 保存的 .npz 导出为 handeye_compare.py 所需 26 列 CSV")
+    parser.add_argument("--fit", nargs="*", default=[], help="配合 --export-csv：标定位姿 .npz 列表 (holdout=0)")
+    parser.add_argument("--holdout", nargs="*", default=[], help="配合 --export-csv：留出位姿 .npz 列表 (holdout=1)")
+    parser.add_argument("--frame", choices=("tcp", "flange"), default="tcp",
+                        help="导出 ee 矩阵口径（tcp → 求 T_tcp_cam；flange → 求 T_flange_cam）")
     parser.add_argument("--timeout", type=float, default=12.0)
     args = parser.parse_args()
+
+    if args.export_csv:
+        import csv
+        ee_key = "T_base_tcp" if args.frame == "tcp" else "T_base_flange"
+        items = [(p, 0) for p in args.fit] + [(p, 1) for p in args.holdout]
+        if not items:
+            raise SystemExit("--export-csv 必须通过 --fit / --holdout 提供至少一个 .npz 文件")
+        out_path = pathlib.Path(args.export_csv)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["pose_id"] + [f"ee_{k:02d}" for k in range(12)]
+                       + [f"ct_{k:02d}" for k in range(12)] + ["holdout"])
+            for npz_path, ho in items:
+                data = dict(np.load(npz_path))
+                if ee_key not in data or "T_cam_board" not in data:
+                    raise SystemExit(
+                        f"{npz_path} 缺少 {ee_key} 或 T_cam_board（旧版 .npz 仅存了 T_base_cam，需用新版重采）"
+                    )
+                ee = np.asarray(data[ee_key], dtype=float)[:3, :4].reshape(-1)
+                ct = np.asarray(data["T_cam_board"], dtype=float)[:3, :4].reshape(-1)
+                w.writerow([pathlib.Path(npz_path).stem]
+                           + [f"{v:.9f}" for v in ee]
+                           + [f"{v:.9f}" for v in ct] + [ho])
+        print(f"已导出 {len(items)} 条位姿（口径 {ee_key}）→ {out_path}")
+        return 0
 
     if args.consistency:
         first = dict(np.load(args.consistency[0]))
@@ -181,9 +213,12 @@ def main() -> int:
         print("  ⚠ 重投影 RMS > 1 px：内参或板参数可能不对，先别用它算精度")
     if args.record:
         path = runtime / f"board_{args.record}.npz"
-        np.savez(path, T_base_cam=T_base_cam, T_cam_board=T_cam_board,
+        T_flange_tcp = np.asarray(handeye["T_flange_tcp"], dtype=float)
+        T_base_flange = T_base_tcp @ np.linalg.inv(T_flange_tcp)
+        np.savez(path, T_base_tcp=T_base_tcp, T_base_flange=T_base_flange,
+                 T_base_cam=T_base_cam, T_cam_board=T_cam_board,
                  T_base_board=T_base_board)
-        print(f"已记录 {path}（再拍一次后用 --consistency {path} <另一个> 比较）")
+        print(f"已记录 {path}（含 T_base_tcp / T_base_flange / T_cam_board，可用于 --consistency 与 --export-csv）")
     return 0
 
 
