@@ -241,12 +241,51 @@ def activate_controller(timeout_sec: float = 15.0) -> tuple[bool, str]:
     return active, f"{ARM_CONTROLLER}: {state or 'unknown'}"
 
 
+
+def robot_program_running(timeout_sec: float = 3.0) -> bool | None:
+    """外部控制程序（robot program）是否真的在跑。
+
+    2026-12-01 教训：急停之后 `robot_mode` 仍报 7（RUNNING），但
+    `/io_and_status_controller/robot_task_running` 是 **false** —— 此时下发轨迹会
+    "被接受但一步不动"（NO_MOTION）。四项门只看 robot_mode 会漏掉这种情况。
+
+    返回：
+        True  —— 程序在跑
+        False —— 明确报 false（需要 recover_control.sh）
+        None  —— 话题不可用（老版本驱动 / 未发布），按"未知"处理，不判失败
+    """
+    try:
+        import rclpy
+        from std_msgs.msg import Bool
+    except Exception:  # noqa: BLE001
+        return None
+    got: dict = {}
+    try:
+        node = rclpy.create_node("control_health_task_running")
+        sub = node.create_subscription(
+            Bool, "/io_and_status_controller/robot_task_running",
+            lambda msg: got.setdefault("v", bool(msg.data)), 10)
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+            if "v" in got:
+                break
+        node.destroy_node()
+        del sub
+    except Exception:  # noqa: BLE001 - 探针失败不能影响健康检查
+        return None
+    return got.get("v")
+
+
 def inspect() -> tuple[dict, str | None]:
     active, state = controller_active()
+    running = robot_program_running()
     checks = {
         "sockets": sockets_ok(),
         "controller": active,
         "joint_states": joints_flowing(),
+        # None（话题不可用）不判失败；只有明确 False 才算不安全
+        "robot_program": running is not False,
     }
     return checks, state
 
@@ -271,6 +310,10 @@ def main() -> int:
     if not bad:
         return 0
     print("unhealthy:", bad)
+    if not checks["robot_program"]:
+        print("  [提示] robot_task_running = false：外部控制程序没在跑。")
+        print("         robot_mode 可能仍显示 7(RUNNING)，但此时下发轨迹会 NO_MOTION。")
+        print("         处置：bash scripts/recover_control.sh 然后 python3 scripts/ensure_robot_ready.py --force")
     if not checks["joint_states"]:
         # 2026-11-19 教训：机器人断电后，驱动的 safety_mode 会变成 7
         # （ROBOT_EMERGENCY_STOP），看起来像急停，其实是"读不到机器人"的产物。

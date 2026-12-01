@@ -52,6 +52,12 @@ PHASE = "goto_slot_insert"
 TILT_DEG = -10.0
 BACKOFF_M = 0.350          # 沿工具轴后退距离（师兄常数）
 EXTRA_Z_M = 0.100          # 额外竖直抬高（所有者 2026-11-04 要求）
+# 转正（斜→平）必须带退让（所有者 2026-12-01 目视定案）：
+# 2 mm 间隙内"原地转平"会把工件挤压，实测在 x=1.1706 转平后工件被夹紧、
+# 退到 x=1.1649 才松开。相对插入位的退让量（世界系，m）：
+STRAIGHTEN_RETREAT_XYZ = (-0.0057, 0.0009, 0.0)
+STRAIGHTEN_RETREAT_NOTE = ("转平退让 ΔX=-5.7 mm / ΔY=+0.9 mm（2026-12-01 目视定案）。"
+                           "原地转平会在 2 mm 间隙内挤压工件。")
 
 
 def pose_matrix(xyz, quat) -> np.ndarray:
@@ -111,11 +117,12 @@ def chain(target: str) -> list[tuple[str, np.ndarray, np.ndarray]]:
     p0 = np.asarray(ins_tilted, dtype=float) - tool_z * BACKOFF_M
     pre = p0.copy()
     pre[2] += EXTRA_Z_M
+    straighten_xyz = np.asarray(ins_flat, dtype=float) + np.asarray(STRAIGHTEN_RETREAT_XYZ)
     return [
         ("pre_insert", pre, np.asarray(q_tilted)),
         ("P0", p0, np.asarray(q_tilted)),
         ("insert", np.asarray(ins_tilted), np.asarray(q_tilted)),
-        ("straighten", np.asarray(ins_flat), np.asarray(q_flat)),
+        ("straighten", straighten_xyz, np.asarray(q_flat)),
     ]
 
 
@@ -133,7 +140,8 @@ def main() -> int:
     names = [s[0] for s in steps]
     limit = names.index(args.stop_at)
     print(f"目标 = {args.target}｜走完到 {args.stop_at}｜速度 {args.max_joint_speed} rad/s")
-    print(f"该段属于安全区间（{PHASE}），不按 25° 自动分段\n")
+    print(f"该段属于安全区间（{PHASE}），不按 25° 自动分段")
+    print(STRAIGHTEN_RETREAT_NOTE + "\n")
     for name, xyz, quat in steps:
         print(f"  {name:12s} xyz={[round(float(v),4) for v in xyz]}  "
               f"quat={[round(float(v),4) for v in quat]}")
