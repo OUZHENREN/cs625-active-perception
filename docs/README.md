@@ -40,6 +40,7 @@
 | 0f | [`reference/slot_measurement_verdict.md`](reference/slot_measurement_verdict.md) | **插槽识别可用性判定**（重复性✅ / 准确性待一项验证） |
 | 0d | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控实验设计**（手册第 23 条六条经验的力信号映射，第 5 章实验用） |
 | 0c | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | **文献空白与我们的增量点**（手眼残差 / 接触误判率 / 停走节拍）——写论文直接用 |
+| 0h | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **加装 KWR75 后的输入清单**：所有者需提供 6 项阻塞输入（新 TCP / 传感器厚度 / 手眼 / URDF / 质量 / 相机状态）|
 | 0d | [`reference/milestones.md`](reference/milestones.md) | **里程碑**：M1 = 2026-10-22 第一次完整跑通装入（只有过程记录，无力矩） |
 | 0e | [`plans/2026-12_PLAN_CH3_VISION_DATA.md`](plans/2026-12_PLAN_CH3_VISION_DATA.md) | **第 3 章数据采集协议**：三批数据 + 现有缺口 + 空档期可做的离线工作 |
 | 0c | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月计划（现行）**：力控找可靠插入路径 + A/B 配对对照实验 |
