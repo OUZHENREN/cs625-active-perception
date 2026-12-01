@@ -40,6 +40,7 @@
 | 0f | [`reference/slot_measurement_verdict.md`](reference/slot_measurement_verdict.md) | **插槽识别可用性判定**（重复性✅ / 准确性待一项验证） |
 | 0d | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控实验设计**（手册第 23 条六条经验的力信号映射，第 5 章实验用） |
 | 0c | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | **文献空白与我们的增量点**（手眼残差 / 接触误判率 / 停走节拍）——写论文直接用 |
+| 0d | [`reference/milestones.md`](reference/milestones.md) | **里程碑**：M1 = 2026-10-22 第一次完整跑通装入（只有过程记录，无力矩） |
 | 0c | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月计划（现行）**：力控找可靠插入路径 + A/B 配对对照实验 |
 | 0b | [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：收敛实验口径与十二月力控主线（原 [V2](plans/2026-11-26_THESIS_OUTLINE_V2.md) 保留作基线） |
 | 0 | [`reference/data_map.md`](reference/data_map.md) | **我有哪些数据、放在哪里、怎么读**（力矩/点云/指标/实验归档）——一条命令：`python3 scripts/data_report.py` |
