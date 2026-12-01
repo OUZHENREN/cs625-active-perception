@@ -2473,14 +2473,34 @@ def reference_insert_chain() -> dict:
         flat, tilted, pre = _pm.insert_from_slot(
             slot_xyz, slot_quat,
             tilt_deg=SLOT_TILT_DEG, extra_height_m=PRE_INSERT_EXTRA_M)
-        return {
-            "pre_insert": _retract_along_tool_x(pre, INSERT_TOOL_X_BACKOFF_M),
-            "insert": _retract_along_tool_x(tilted, INSERT_TOOL_X_BACKOFF_M),
-            "straighten": _retract_along_tool_x(flat, INSERT_TOOL_X_BACKOFF_M),
-        }
     except Exception as error:  # noqa: BLE001 - 推导失败回落常量，但要说清楚
         print(f"[insert] 参考位姿推导失败（{error}），回落 config 常量")
         return {}
+
+    # 2026-12-01 真机定案（所有者）：**config 里显式给定的三个位姿优先**，推导只作交叉校验。
+    # 依据：
+    #   · `insert` 与 `straighten` **不在同一位置** —— 平放转正必须退让，
+    #     实测退让 ΔX=−5.7 mm / ΔY=+0.9 mm（原地转平在 2 mm 间隙内挤压工件）；
+    #   · `insert_q` 是 −10° 倾斜（约 10.00°，所有者判定优于推导的 9.51°），
+    #     而推导出来的 flat 是平放 —— 两者不能互相替代；
+    #   · 手册第 88 条：插槽位姿会漂移，推导值只能当参考，不能覆盖真机定案值。
+    derived = {
+        "pre_insert": _retract_along_tool_x(pre, INSERT_TOOL_X_BACKOFF_M),
+        "insert": _retract_along_tool_x(tilted, INSERT_TOOL_X_BACKOFF_M),
+        "straighten": _retract_along_tool_x(flat, INSERT_TOOL_X_BACKOFF_M),
+    }
+    explicit_keys = ("pre_insert", "insert", "straighten")
+    if all(k in (_common or {}) and k + "_q" in (_common or {}) for k in explicit_keys):
+        chain = {}
+        for key in explicit_keys:
+            chain[key] = ([float(v) for v in _common[key]],
+                          [float(v) for v in _common[key + "_q"]])
+        drift = {k: round(float(np.linalg.norm(
+            np.asarray(chain[k][0]) - np.asarray(derived[k][0])) * 1000), 1) for k in explicit_keys}
+        print(f"[insert] 插入链来源：config 真机定案位姿；与 slot_origin 推导的偏差 {drift} mm")
+        return chain
+    print("[insert] config 缺少显式位姿键，回落到 slot_origin 推导")
+    return derived
 
 
 def approach_staging_point(pre_xyz, radius_m: float) -> np.ndarray:

@@ -100,8 +100,31 @@ def hand_pose() -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(entry["tcp"], dtype=float), np.asarray(entry["quat"], dtype=float)
 
 
+def chain_from_config() -> list[tuple[str, np.ndarray, np.ndarray]] | None:
+    """2026-12-01 起优先使用 config 里**真机定案**的四个位姿。
+
+    定案值来自真机目视确认（插入位斜 10°、转正位平放且带退让），
+    比 `slot_origin` 推导更可信（手册第 88 条：插槽会漂移）。
+    """
+    import yaml
+    cfg = yaml.safe_load(COMMON.read_text(encoding="utf-8"))
+    keys = ("pre_insert", "insert", "straighten")
+    if not all(k in cfg and k + "_q" in cfg for k in keys):
+        return None
+    out = [("pre_insert", np.asarray(cfg["pre_insert"], float), np.asarray(cfg["pre_insert_q"], float)),
+           ("P0", np.asarray(cfg["pre_insert"], float) - np.asarray([0.0, 0.0, EXTRA_Z_M]),
+            np.asarray(cfg["pre_insert_q"], float)),
+           ("insert", np.asarray(cfg["insert"], float), np.asarray(cfg["insert_q"], float)),
+           ("straighten", np.asarray(cfg["straighten"], float), np.asarray(cfg["straighten_q"], float))]
+    return out
+
+
 def chain(target: str) -> list[tuple[str, np.ndarray, np.ndarray]]:
     """返回四步链：[(名称, xyz, quat), ...]。"""
+    if target == "derived":
+        from_cfg = chain_from_config()
+        if from_cfg is not None:
+            return from_cfg
     if target == "hand":
         ins_tilted, q_tilted = hand_pose()
         from scipy.spatial.transform import Rotation as R

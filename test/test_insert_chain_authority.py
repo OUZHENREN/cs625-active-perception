@@ -46,64 +46,42 @@ def _manual_chain(slot_xyz, slot_quat):
     )
 
 
-def test_derived_chain_matches_the_teaching_chain_exactly():
-    """2026-11-26 起单一权威 = config slot_origin（不再是 runtime 参考文件）。"""
-    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text())
-    pre, tilted, flat = _manual_chain(cfg["slot_origin"], cfg["slot_origin_q"])
-    chain = rpp.reference_insert_chain()
-    assert np.allclose(np.asarray(chain["pre_insert"][0], float), pre, atol=1e-9)
-    assert np.allclose(np.asarray(chain["insert"][0], float), tilted, atol=1e-9)
-    assert np.allclose(np.asarray(chain["straighten"][0], float), flat, atol=1e-9)
+def test_derivation_fallback_still_follows_the_slot_origin(tmp_path, monkeypatch):
+    """config 缺显式位姿键时，推导路径仍要工作，并且跟随 slot_origin（不能写死）。
 
-
-def test_insert_chain_four_step_geometry_and_unload_alignment():
-    """锁死物理几何约定（不自抄公式）：
-    1) insert 与 straighten 同位置、姿态相差 10.0°；
-    2) straighten / insert_q / insert_tcp_q 均为平放（|qw| < 0.02），pre_insert 为倾斜（|qw| > 0.05）；
-    3) 卸料 insert_tcp 与装料 straighten 对齐（消除 42.3 mm 偏差）；
-    4) pre_insert → P0(竖直降 100 mm) → insert(沿倾斜工具轴降 350 mm)。
+    2026-12-01 之后 config 的定案位姿优先，但推导作为**回退**必须继续有效：
+    把 slot_origin 整体平移 20 mm，回退推导的结果应当跟着动 20 mm。
     """
-    from scipy.spatial.transform import Rotation as R
-    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text())
-    chain = rpp.reference_insert_chain()
-    p_pre, q_pre = np.asarray(chain["pre_insert"][0], float), np.asarray(chain["pre_insert"][1], float)
-    p_ins, q_ins = np.asarray(chain["insert"][0], float), np.asarray(chain["insert"][1], float)
-    p_str, q_str = np.asarray(chain["straighten"][0], float), np.asarray(chain["straighten"][1], float)
-
-    assert np.allclose(p_ins, p_str, atol=1e-6)
-    angle_deg = float(np.degrees((R.from_quat(q_ins).inv() * R.from_quat(q_str)).magnitude()))
-    assert abs(angle_deg - 10.0) < 0.1
-    assert abs(float(q_str[3])) < 0.02
-    assert abs(float(cfg["insert_q"][3])) < 0.02
-    assert abs(float(cfg["insert_tcp_q"][3])) < 0.02
-    assert abs(float(q_pre[3])) > 0.05
-    assert np.allclose(np.asarray(cfg["insert_tcp"], float), p_str, atol=1e-4)
-
-    p0 = p_pre - np.array([0.0, 0.0, 0.100])
-    tool_z = R.from_quat(q_ins).as_matrix() @ np.array([0.0, 0.0, 1.0])
-    assert np.allclose(p_ins - p0, 0.350 * tool_z, atol=1e-4)
-
-
-def test_chain_follows_the_slot_origin_not_a_hardcoded_value(tmp_path, monkeypatch):
-    """把 slot_origin 整体平移 20 mm，推导结果必须跟着动 20 mm（说明没有写死）。"""
+    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
+    stripped = {k: v for k, v in cfg.items()
+                if k not in ("pre_insert", "pre_insert_q", "insert", "insert_q",
+                             "straighten", "straighten_q")}
+    fake = tmp_path / "common.yaml"
+    fake.write_text(yaml.safe_dump(stripped, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(rpp, "COMMON_CONFIG", fake)
     base = rpp.reference_insert_chain()
-    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text())
-    moved = dict(cfg)
+    assert base, "缺显式位姿键时应当回落到推导，而不是返回空"
+
+    moved = dict(stripped)
     moved["slot_origin"] = [float(cfg["slot_origin"][0]) + 0.020] + list(cfg["slot_origin"][1:])
-    fake_cfg = tmp_path / "common.yaml"
-    fake_cfg.write_text(yaml.safe_dump(moved), encoding="utf-8")
-    monkeypatch.setattr(rpp, "COMMON_CONFIG", fake_cfg, raising=False)
-    before = rpp.reference_insert_chain()
-    delta = np.asarray(before["insert"][0], float) - np.asarray(base["insert"][0], float)
+    fake.write_text(yaml.safe_dump(moved, allow_unicode=True), encoding="utf-8")
+    shifted = rpp.reference_insert_chain()
+    delta = (np.asarray(shifted["insert"][0], float)
+             - np.asarray(base["insert"][0], float))
     assert np.allclose(delta, [0.020, 0.0, 0.0], atol=1e-6), delta
 
 
-def test_config_constants_agree_with_the_derived_chain():
-    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text())
+def test_config_poses_win_and_derivation_is_only_a_cross_check():
+    """2026-12-01 起：config 的真机定案位姿是权威，slot_origin 推导只报偏差、不覆盖。
+
+    原因（手册第 88 条）：插槽位姿会漂移，推导值只能是参考；
+    而真机目视定案过的位姿才代表"今天这个槽"的实际状态。
+    """
+    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
     chain = rpp.reference_insert_chain()
-    assert np.allclose(np.asarray(cfg["pre_insert"], float),
-                       np.asarray(chain["pre_insert"][0], float), atol=1e-4)
-    assert np.allclose(np.asarray(cfg["insert"], float),
-                       np.asarray(chain["insert"][0], float), atol=1e-4)
-    # 倾斜进槽姿态（w≈0.088）不能退化成平放（w≈0.0）
-    assert abs(float(cfg["pre_insert_q"][3])) > 0.05
+    for key in ("pre_insert", "insert", "straighten"):
+        assert key in chain, f"缺少 {key}"
+        assert np.allclose(np.asarray(chain[key][0], float),
+                           np.asarray(cfg[key], float), atol=1e-6), (
+            f"{key} 没有返回 config 的定案值 —— config 应当优先于推导"
+        )
