@@ -123,6 +123,14 @@
       "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_slot_fine.py",
       "problemMatcher": [],
       "detail": "到 config observe.slot_fine（= 示教 S0，离插槽 0.252 m）。默认只规划；执行请手动加 --execute。执行时带 --phase observe:slot_fine，该段在安全换位白名单里 → 安全区间内不分段（所有者 2026-11-26 批准），但工作空间/关节区间/碰撞/翻转闸/看门狗/到位复核全部保留。"
+    },
+    {
+      "label": "⑯ 回易拆装位 · 拆换夹爪/加装 KWR75",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_tool_change_pose.py --execute --max-joint-speed 0.02",
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "回到 owner 于 2026-12-02 16:04 亲手摆放并记录的易拆装位（TCP [0.7906,-0.2442,0.0761]，工具 z 近竖直向下）。该段已登记为安全区间 `goto_tool_change_pose`（纯自由空间换位，不按 25° 分段）；速度 0.02 rad/s。若需重新记录当前位置，跑 `python3 scripts/goto_tool_change_pose.py --record`。"
     }
   ]
 }

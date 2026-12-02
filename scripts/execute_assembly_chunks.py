@@ -87,6 +87,11 @@ SAFE_TRANSIT_PHASES = (
                             # 因此仍然是 0.10
     "goto_park_pose",       # 一键回停车位（goto_park_pose.py）
     "goto_workpiece_coarse",  # 一键回工件粗观测位（goto_workpiece_coarse.py）
+    # 2026-12-02 所有者：易拆装位（tool_change_pose）登记为安全区间。
+    # 该段是纯自由空间换位：从粗观测位附近到拆装位，全程远离夹具与桌面，
+    # 不含任何槽内下降/转平动作，因此不需要 25 度分段。
+    # 注意：与 goto_slot_insert 不同——后者含槽内动作，已被审计移出白名单。
+    "goto_tool_change_pose",
 )
 # 注：不得将 goto_slot_insert 放进 SAFE_TRANSIT_PHASES——其包含槽内下降与转平，
 # 必须保留 0.10 rad/s 硬上限与 0.25 s 时间戳地板（2026-12-01 审计修正）。

@@ -1009,7 +1009,16 @@ workspace_bounds:
       x: [0.10, 0.35]
       y: [-0.10, 0.20]
       z: [0.00, 0.40]
-  note: TCP 必须落在作业空间分区（workpiece / slot / park）内；框外一律拒绝（仍拦截 y=-0.17 越界）。
+    # 2026-12-02 所有者：拆换夹爪 / 加装 KWR75 用的易拆装位单独成一区。
+    # 该位姿由所有者亲手摆放并记录于 runtime/tool_change_pose.json
+    # （TCP [0.7906, -0.2442, 0.0761]，工具 z 近竖直向下），明显在 workpiece/slot/park 之外，
+    # 因此必须显式开区，否则"一键回位"会被工作空间闸拒绝。
+    # 边界留出安全余量：x 0.60–1.00、y −0.45–0.05、z −0.05–0.35。
+    tool_change:
+      x: [0.60, 1.00]
+      y: [-0.45, 0.05]
+      z: [-0.05, 0.35]
+  note: TCP 必须落在作业空间分区（workpiece / slot / park / tool_change）内；框外一律拒绝（仍拦截 y=-0.17 越界）。
     2026-11-29 扩增 zones 覆盖插槽侧（含 S0 / pre_insert / insert）与停车位，取消正常换位对 --allow-outside-tcp-box 的依赖。
 efficient_start_pose:
   xyz:
