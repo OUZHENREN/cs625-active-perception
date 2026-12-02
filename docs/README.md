@@ -36,6 +36,7 @@
 | 0b | [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：收敛实验口径与十二月力控主线（原 [V2](plans/2026-11-26_THESIS_OUTLINE_V2.md) 保留作基线） |
 | 0c | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月力控计划（现行）**：力控找可靠插入路径 + A/B 配对对照实验 |
 | 0d | [`plans/2026-12_PLAN_CH3_VISION_DATA.md`](plans/2026-12_PLAN_CH3_VISION_DATA.md) | **第 3 章数据采集协议**：D1/D2/D3/D4 升级采集协议（含 [离线基线总表](reference/ch3_offline_baselines.md)） |
+| 0b | [`reference/flange_interface.md`](reference/flange_interface.md) | **★ 末端法兰接口规范**：法兰坐标系（销孔在 −Y）、图纸尺寸、KWR75 接口、转接盘约束、M6 旋入深度红线 |
 | 0a | [`reference/safety_zones_and_gates.md`](reference/safety_zones_and_gates.md) | **★★ 安全区间与闸门总表**：9 道闸、4 个工作空间分区、速度四档、逃生开关、"我想做什么会被哪道闸拦"速查表 |
 | 0e | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **加装 KWR75 后的输入清单**：6 项阻塞输入（3D TCP+示教器同步 / 传感器位姿 / 新手眼 / URDF / 质量 / 相机安装侧） |
 | 0f | [`plans/2026-11-26_PLAN_INSERTION_PROCESS.md`](plans/2026-11-26_PLAN_INSERTION_PROCESS.md) | **插入流程设计**（5 段：测量→接近→入口视觉→深插力觉→转正） |
