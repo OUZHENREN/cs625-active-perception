@@ -137,4 +137,25 @@
 - 硬件下周周中到货前（12/8–12/10）：按更新后的 12 月计划开发力控 SIL（模拟 `/ft_sensor/wrench` 发布器 + 6 姿重力补偿 + 接触状态机 + `K_z=0` 分段位置型导纳）与 KWR75 台架 60 s 零漂自检；
 - 硬件到货后（12/11 起）：装机 → 新夹爪开合标定 → 示教器 TCP `(-30.5, 0, 99.5) mm` 同步 → 实测 `T_flange_ft` → RVS 手眼重标定覆盖 CAD 预平移值 → 实机复核 `straighten` J2 余量 → D1–D4 与 P1/P2 实验。
 
+## 21:29 全仓文档命名规范化、每日巡检脚本与 TODO 已完成项自动归拢
+
+### 做了什么
+- **全仓文档规范归位与归档（经所有者确认）**：
+  - 2 份 8 月创库日志规范命名为日期前置并归位至 `docs/worklogs/2026-08/`（`2026-08-02_WORKLOG_COMMON_PROFILE_UNDERLAY_AUDIT.md`、`2026-08-02_WORKLOG_REUSE_FIRST_BASELINE.md`）；
+  - 3 份 `docs/reference/` 活跃参考规范为全小写下划线（`elite_cs625_manual_spec.md`、`paper_data_pure_vision_index.md`、`paper_data_pure_vision_method.md`），同步更新 `docs/README.md`、`flange_interface.md`、`CITATION_MATRIX.md`、`2026-11-29_THESIS_OUTLINE_V2_REVISED.md` 与 `scripts/citation_matrix.py` 全部引用；
+  - 5 份过期/错位文件只读归档：`observation_poses_recorded.yaml` 归档至 `docs/archive/2026-12-05-pre-kwr75-upgrade/`，`2026-12-01_frozen_pure_vision_todos.md`、`2026-09-18_zotero_top10_theses.{md,csv}` 与误放根目录的 `cs625-active-perception.code-workspace` 归档至 `docs/archive/2026-12-05-docs-cleanup/`，补齐 `MANIFEST.md` 与 `docs/archive/README.md`。
+- **文档命名检查器与每日巡检脚本**：
+  - 在 `scripts/check_docs.py` 新增 `find_doc_naming_violations()` / `check_doc_naming()`（支持 `--naming-only`），全量覆盖 `docs/` 根目录白名单、`worklogs/YYYY-MM/`、`decisions/`、`plans/`、`reference/`、`manuals/`、`todos/`、`literature/` 及倒置日期/临时文件拦截，自动接入 pre-commit 钩子；
+  - 新增 `scripts/daily_doc_audit.sh`（支持 `--quiet`、`--naming-only`、`--install-hint`），将每日巡检报告落盘至 `runtime/doc_audit/YYYY-MM-DD.log` 并自动清理 30 天前旧日志。
+- **TODO 已完成项自动归拢机制**：
+  - 在 `scripts/todo_week.py` 新增 `--tidy` 子命令（`tidy_done_items()`），自动把「九、本周已完成」之前分组中已勾选的 `- [x]`（含缩进续行）移入底部「九、本周已完成」；
+  - 在 `scripts/check_docs.py` 的 `check_todo_structure()` 新增拦截规则：上方未完成分组存在残留 `- [x]` 时直接 FAIL 并提示运行 `todo_week.py --tidy`；实跑 `python3 scripts/todo_week.py --tidy` 自动归拢 4 条已完成项；
+  - 在 `test/test_check_docs_naming.py` 新增 4 项回归单元测试（全仓 0 违规、常见误命名拦截、`todo_week.py --tidy` 归拢、`check_docs.py` 拦截残留 `[x]`）。
+
+### 结果
+- `bash scripts/pre_commit_check.sh`（三连检查）：`467 passed` + `ALL DOC CHECKS PASSED` + `Phase 0–6 static contract checks: PASS`；
+- `bash scripts/daily_doc_audit.sh`：PASS，日志落盘至 `runtime/doc_audit/2026-12-05.log`；
+- 本日志已镜像同步至 Obsidian，并提交推送至 `origin/main`；全过程纯离线整理，无真机运动。
+
+
 

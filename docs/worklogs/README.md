@@ -39,8 +39,7 @@ layer and the critical-chain status (`PASS`, `BLOCKED`, `NOT ACCEPTED` or
 
 ## Notes
 
-- The two `WORKLOG_2026-08-02_*` entries are historical bootstrap logs kept
-  under their original names; new entries follow the convention above.
+- All work logs live under `docs/worklogs/YYYY-MM/` and follow the date-first convention above (the two 2026-08-02 bootstrap logs were normalized into `docs/worklogs/2026-08/` on 2026-12-05).
 - Day-to-day notes may additionally be mirrored into a personal Obsidian vault,
   but this directory is what ships with the repository.
 

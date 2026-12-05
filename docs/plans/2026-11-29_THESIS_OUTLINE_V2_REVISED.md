@@ -37,7 +37,7 @@
 ### 第 2 章 实验平台与效率主线系统方案
 
 - **2.1 装配对象与核心技术指标**：屏蔽/弹仓光学模块几何尺寸（1–2 mm 单边间隙，ΔZ = 444.6 mm 倾斜插入—原地转正工艺）、末端负载偏心（夹具 4.58 kg + 工件质心水平偏心 42 mm）与定位/柔顺指标对标（支撑：`SP4IE6N4` 表 2.1、`5A9MHS5X` 表 2.1、`H6NUD24B` 表 1–2、`BPLZ7AEK` 表 4.2）。
-- **2.2 机械硬件与传感器拓扑**：Elite CS625 6R 协作臂（改进型 DH 参数 Modified / Craig DH，见 [CS625 手册规格](../reference/2026-11-23_ELITE_CS625_MANUAL_SPEC.md)；J4 抱闸已修复）+ HITBOT 平行夹爪（353 mm 虚拟 TCP 基准点 vs 207 mm 实体包络）+ 坤维 KWR75 六维力（RS485 / 460800 bps / **1 kHz** 流模式原始发布，实验归档按 20 Hz 记录，同系列 `KWR75B` 对标 `XSM2KUHX` §2.3）。
+- **2.2 机械硬件与传感器拓扑**：Elite CS625 6R 协作臂（改进型 DH 参数 Modified / Craig DH，见 [CS625 手册规格](../reference/elite_cs625_manual_spec.md)；J4 抱闸已修复）+ HITBOT 平行夹爪（353 mm 虚拟 TCP 基准点 vs 207 mm 实体包络）+ 坤维 KWR75 六维力（RS485 / 460800 bps / **1 kHz** 流模式原始发布，实验归档按 20 Hz 记录，同系列 `KWR75B` 对标 `XSM2KUHX` §2.3）。
 - **2.3 视觉感知与 ROS 2 软件架构**：图漾 PS800-E1 RGB-D（写明**停用偏振模式的实测工程原因**，并引用 `38GH7XHZ` §1/§3 阐明金属高反光引起主动双目散斑空洞与飞点机理）；ROS 2 Jazzy + `eli_cs_robot_driver` + `ros2_control` + MoveIt 2 + `/tcp_pose_broadcaster` + 20 Hz 自动化归档链（支撑：Macenski et al. 2022 *Science Robotics* [`.ris`]、`4USD9WCL` p.121、`EPYYZ7Y8` 异构帧率管线）。
 - **2.4 安全约束体系与虚实一致场景建模**：实测真实单元 1:1 规划场景（`apply_real_cell_scene.py` 桌台与夹具碰撞体、真机 `camera_link` 碰撞盒与 SRDF 自碰撞豁免）、分段作业空间框 `workspace_bounds.zones`、速度滑块 50% / 限速 `0.10(0.20)` rad/s / 25° 行程闸、手腕绝对 `±150°`（单次相对 `45°`）及记忆对齐重挂（`rehang_after_manual.py`）（支撑：`IDNHNTKH` 表 5.2、`KZ3CTUGL` p.9、`ISO/TS 15066:2016` [`.ris`]）。
 

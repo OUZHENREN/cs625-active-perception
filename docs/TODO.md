@@ -4,6 +4,7 @@
 > · 本文件是**唯一待办入口**，独立于工作日志：日志记"发生了什么"，这里记"要做什么"。
 > · 每周 `python3 scripts/todo_week.py --rollover` 归档到 `docs/todos/`，本文件只留未完成项。
 > · 标记：`- [ ]` 未完成 ｜ `- [x]` 本周完成 ｜ `- [!]` 阻塞（必须写清原因）
+> · 已完成归拢：勾掉 `- [x]` 后统一移至底部「九、本周已完成」（可运行 `python3 scripts/todo_week.py --tidy` 自动归拢），上方只留未完成与阻塞项。
 > · 日期归属：跨零点连续工作一律归到**开始那一天**。
 > · 需求即时登记：所有者提出任何需求，当场写进这里再动手。
 
@@ -25,9 +26,6 @@
 ## 一、12 月硬件主线（拆 → 设计 → 装机 → 标定）
 
 - [ ] 拆除夹爪与相机（所有者 2026-12-02 起）
-- [x] **法兰设计与新夹爪/双法兰采购完成（2026-12-05）**：六维力传感器 + 转接法兰净长定案 **68.0 mm**（已剔除 J6 重合 `6.5 mm`）、转接顶板到转轴固定 **307.5 mm**、工件旋转枢轴 `(-46.0, 0.0, 375.5) mm`、新 TCP `(-30.5, 0.0, 99.5) mm`；**新夹爪与上下两块转接法兰已于 2026-12-05 完成购买，预计下周周中到货**
-- [x] **URDF 接入与活体 MoveIt/仿真复检完成（2026-12-05）**：`夹持机构_20261205`（6 份 STL 均米制有效）+ 新 TCP + `240.0 mm` 闭合基准接入 `cs625_ap_description` 与 SRDF；MoveIt 活体自碰撞 `valid=True`、14/14 关键位姿 IK 全过（`insert` J2=−122.1°/+7.9°、`straighten` J2=−125.6°/+4.4°）；仿真 MoveIt 控制器名对齐 `joint_trajectory_controller`
-- [x] **历史文件/模型留档 + 新模型与 TCP 全量同步至示教模式与效率模式（所有者 2026-12-05 要求）**：4 份旧 STL 原位保留不删除，升级前配置/URDF/SRDF/示教数学快照留档于 `docs/archive/2026-12-05-pre-kwr75-upgrade/`；5 份过期 11 月专题计划归档至 `docs/plans/archive/2026-11_superseded_plans/`；新 URDF、新 TCP、旋转枢轴共轭旋转、工具包络/附着/手眼 CAD 预平移与仿真夹爪行程已同步至示教模式、效率模式及全部 launch 默认值
 - [ ] **新夹爪开合标定（所有者 2026-12-05 新增，到货装机时执行）**：标定新夹爪驱动指令 `position_mm` 与实际指尖外跨距 `mm` 的对应曲线（闭合基准 / 244 mm 接触 / 满开预压 / 重复性），更新 `common.yaml`、`run_pick_and_place.py` 与 `world_sim.yaml`（验收：标定表误差 ≤0.3 mm 且单测通过）
 - [ ] **装机后闭环（下周周中到货后）**：硬件装机（实测 `T_flange_ft` 与 6 姿重力补偿）→ 同步示教器 TCP `(-30.5, 0.0, 99.5)` → **手眼重标定**（用实测 RVS 刷新 CAD 预平移后的 `tcp_to_camera.json` / `camera_extrinsics_sim.yaml`）→ 实机 IK 复核新 TCP 位姿与 `straighten` J2 余量 → 采 D1
 - [ ] 重算并实测确认 KWR75 量程与夹持防滑（2026-12-05 新口径：下游工具 `5.90 kg` + 工件 **`9.85 kg`** → 轴向力约 `154.5 N` vs `700 N` 额定；静态弯矩约 `4.06 N·m`、10° 斜插约 `7.3 N·m` vs `18 N·m` 额定；到货后实测 PTFE 手指夹持 `9.85 kg` 防滑摩擦余量）
@@ -41,7 +39,6 @@
 - [ ] **D3 双会话 Gage R&R**：5 位置 × 2 独立会话 × 3 重复 = 30 次 → `runtime/ch3_rr.csv`，跑 `rr_analysis.py`
 - [ ] **D4 简化外部遮挡（O2-mini）**：`0@20261120` × `{0%, 30%, 50%}` × 3 次 = 9 次 → `runtime/ch3_occlusion.csv`
 - [ ] **D1 手眼标定与留出验证**（重标定后）：≥15 标定 + 15–20 留出位姿 → `runtime/ch3_handeye_holdout.csv`
-- [x] 第 3 章分析脚本 + 采集桥 + 离线基线全部就绪（2026-12-01）：`rr_analysis.py`、`station_compare.py`、`collect_ch3.py`（含 `--log-d2/--log-d3`）、`handeye_compare.py`、`local_view_optimizer.py --workpiece-pose-json`、`verify_handeye_board.py --export-csv` 与 [ch3_offline_baselines.md](reference/ch3_offline_baselines.md)（E4 站位表 / 真 CAD 全站优化 / 49 次 O1 自遮挡汇总）
 
 ## 三、六维力与力控（装机后的 P1/P2 实验）
 
@@ -101,3 +98,8 @@
 - [x] **手眼解法对比（含审计纠偏）**：`handeye_compare.py`（经典 Tsai–Lenz + 四元数两步法 + Daniilidis 正交二次方程），更正"180° 倒装"误判为真实 90.74°
 - [x] **12 月计划两份**：力控插入 P1/P2、第 3 章数据采集协议（已对齐时间线与口径）
 - [x] **交接清单**：`post_upgrade_inputs.md`（已校正 URDF link/3D TCP/弯矩 2.9 N·m/影响文件清单）
+- [x] **文档全仓命名规范化、冗余归档与每日巡检脚本（所有者 2026-12-05 要求）**：2 份 8 月创库日志规范归位至 `docs/worklogs/2026-08/`，3 份 `docs/reference/` 活跃参考规范为全小写下划线并更新反向链接，5 份过期/错位文件归档至 `docs/archive/2026-12-05-*`；`scripts/check_docs.py` 新增全仓文档命名/目录规范检查（接入 pre-commit），并补充每日巡检脚本 `scripts/daily_doc_audit.sh` 与回归单测（验收：`pre_commit_check.sh` 全绿 + `daily_doc_audit.sh` 退出码 0）
+- [x] **法兰设计与新夹爪/双法兰采购完成（2026-12-05）**：六维力传感器 + 转接法兰净长定案 **68.0 mm**（已剔除 J6 重合 `6.5 mm`）、转接顶板到转轴固定 **307.5 mm**、工件旋转枢轴 `(-46.0, 0.0, 375.5) mm`、新 TCP `(-30.5, 0.0, 99.5) mm`；**新夹爪与上下两块转接法兰已于 2026-12-05 完成购买，预计下周周中到货**
+- [x] **URDF 接入与活体 MoveIt/仿真复检完成（2026-12-05）**：`夹持机构_20261205`（6 份 STL 均米制有效）+ 新 TCP + `240.0 mm` 闭合基准接入 `cs625_ap_description` 与 SRDF；MoveIt 活体自碰撞 `valid=True`、14/14 关键位姿 IK 全过（`insert` J2=−122.1°/+7.9°、`straighten` J2=−125.6°/+4.4°）；仿真 MoveIt 控制器名对齐 `joint_trajectory_controller`
+- [x] **历史文件/模型留档 + 新模型与 TCP 全量同步至示教模式与效率模式（所有者 2026-12-05 要求）**：4 份旧 STL 原位保留不删除，升级前配置/URDF/SRDF/示教数学快照留档于 `docs/archive/2026-12-05-pre-kwr75-upgrade/`；5 份过期 11 月专题计划归档至 `docs/plans/archive/2026-11_superseded_plans/`；新 URDF、新 TCP、旋转枢轴共轭旋转、工具包络/附着/手眼 CAD 预平移与仿真夹爪行程已同步至示教模式、效率模式及全部 launch 默认值
+- [x] 第 3 章分析脚本 + 采集桥 + 离线基线全部就绪（2026-12-01）：`rr_analysis.py`、`station_compare.py`、`collect_ch3.py`（含 `--log-d2/--log-d3`）、`handeye_compare.py`、`local_view_optimizer.py --workpiece-pose-json`、`verify_handeye_board.py --export-csv` 与 [ch3_offline_baselines.md](reference/ch3_offline_baselines.md)（E4 站位表 / 真 CAD 全站优化 / 49 次 O1 自遮挡汇总）

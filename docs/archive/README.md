@@ -34,6 +34,18 @@
 `p7_grasp_center_link`；`docs/evidence/p7_*` 历史证据与
 `2026-10-24-pre-six-modes/` 里的 P7 文档**未动**。
 
+## 2026-12-05-pre-kwr75-upgrade/
+
+2026-12-05 加装 KWR75D 与新夹爪前的旧末端配置、URDF/SRDF、示教数学口径快照，以及
+已退役脚本 `flange_thickness_impact.py` 和旧观测位姿记录 `observation_poses_recorded.yaml`
+（详见目录内 `MANIFEST.md`）。4 份旧 STL 模型原位保留于 `src/cs625_ap_description/meshes/tool/`。
+
+## 2026-12-05-docs-cleanup/
+
+2026-12-05 文档全仓命名与目录规范清理时按所有者确认移入的只读归档件：已冻结纯视觉待办、
+9 月早期 Zotero 初筛表（`.md` / `.csv`）及误放 `docs/` 根目录的 `.code-workspace`
+（详见目录内 `MANIFEST.md`）。
+
 ## 规则
 
 - 归档**必须经所有者书面批准**，且要给出：源路径、目标路径、原因、被谁取代、

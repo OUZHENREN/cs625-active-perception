@@ -45,7 +45,7 @@
 | 0h | [`reference/slot_measurement_verdict.md`](reference/slot_measurement_verdict.md) | **插槽识别可用性判定**（同会话重复性 0.07 mm / 跨会话漂移 3.4 mm） |
 | 0i | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控实验设计**（手册第 23 条六条经验的力信号映射，第 5 章实验用） |
 | 0j | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | **文献空白与我们的增量点**（手眼残差 / 接触误判率 / 停走节拍）——写论文直接用 |
-| 0k | [`reference/PAPER_DATA_README.md`](reference/PAPER_DATA_README.md) | **纯视觉基线数据总索引**（47 段 / 15 有效完整任务；含 [方法](reference/PAPER_DATA_METHOD_纯视觉数据.md)） |
+| 0k | [`reference/paper_data_pure_vision_index.md`](reference/paper_data_pure_vision_index.md) | **纯视觉基线数据总索引**（47 段 / 15 有效完整任务；含 [方法](reference/paper_data_pure_vision_method.md)） |
 | 0l | [`reference/senior_dataset_assessment.md`](reference/senior_dataset_assessment.md) | **师兄历史数据集评估**：纯视觉对照臂的时间/力矩数据可用性与限制 |
 | 0m | [`reference/milestones.md`](reference/milestones.md) | **里程碑**：M1 = 2026-10-22 第一次完整跑通装入（24 个过程目录，无力矩） |
 | 0n | [`reference/data_map.md`](reference/data_map.md) | **我有哪些数据、放在哪里、怎么读**——一条命令：`python3 scripts/data_report.py` |
@@ -81,7 +81,7 @@ docs/
 ├── plans/                  ← 月度计划（YYYY-MM.md，一个月一份；旧月份不重写）
 ├── decisions/              ← ADR（含 ADR-005 历史记录、ADR-006 效率单一主线）
 ├── worklogs/               ← 工作日志，按月份分目录
-│   ├── 2026-09/  2026-10/  2026-11/  2026-12/
+│   ├── 2026-08/  2026-09/  2026-10/  2026-11/  2026-12/
 ├── evidence/               ← 实验证据（P7 的 129 项已于 11-13 随 P7 归档；
 │                              现留 P4 矩阵 + 视频出处图，不整理）
 └── archive/                ← 历史归档（只读）

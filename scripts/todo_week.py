@@ -7,6 +7,7 @@
 用法
 ----
     python3 scripts/todo_week.py --show      # 只打印当前周与统计（不写文件）
+    python3 scripts/todo_week.py --tidy      # 把上方分组里已打勾的 - [x] 自动移入「九、本周已完成」
     python3 scripts/todo_week.py --rollover  # 归档上周 + 重开本周（已完成项不带到新周）
 
 安全
@@ -151,9 +152,41 @@ def render(header: str, week_line: str, sections, drop_done: bool,
     return "\n".join(out).rstrip() + "\n"
 
 
+def tidy_done_items(sections):
+    """把「九、本周已完成」之前各分组中已勾选的 - [x] 自动归拢到「九、本周已完成」。
+
+    返回 (整理后的 sections, 移动条数)。
+    """
+    moved: list[tuple[str, str, list[str]]] = []
+    cleaned: list[tuple[str, list[tuple[str, str, list[str]]]]] = []
+    done_idx: int | None = None
+    for title, entries in sections:
+        if title.startswith("九、"):
+            done_idx = len(cleaned)
+            cleaned.append((title, list(entries)))
+            continue
+        kept: list[tuple[str, str, list[str]]] = []
+        for kind, mark, lines in entries:
+            if kind == "item" and mark == "x":
+                moved.append((kind, mark, lines))
+            else:
+                kept.append((kind, mark, lines))
+        cleaned.append((title, kept))
+
+    if moved:
+        if done_idx is None:
+            cleaned.append(("九、本周已完成", moved))
+        else:
+            title, entries = cleaned[done_idx]
+            cleaned[done_idx] = (title, entries + moved)
+    return cleaned, len(moved)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--tidy", action="store_true",
+                        help="move any - [x] items above '九、本周已完成' down into it")
     parser.add_argument("--rollover", action="store_true")
     args = parser.parse_args()
     if not TODO.exists():
@@ -167,6 +200,17 @@ def main() -> int:
         pending = [lines[0] for kind, m, lines in entries if kind == "item" and m != "x"]
         if pending:
             print(f"  [{title}] 待办 {len(pending)} 条")
+    if args.tidy:
+        cleaned, moved = tidy_done_items(sections)
+        if moved:
+            TODO.write_text(
+                render(header, week_line, cleaned, drop_done=False, start=start, end=end),
+                encoding="utf-8",
+            )
+            print(f"已自动归拢 {moved} 条已完成项至「九、本周已完成」：{_label(TODO)}")
+        else:
+            print("无需归拢：上方未完成分组中无残留 - [x] 项")
+        return 0
     if args.show or not args.rollover:
         return 0
 

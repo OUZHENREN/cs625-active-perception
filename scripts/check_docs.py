@@ -11,10 +11,11 @@ code edits, so this script checks the properties that a silent failure would bre
   3. every repository path mentioned in the docs actually exists;
   4. every commit hash mentioned in the docs exists in git;
   5. agent_memory.md stays ≤300 lines, has no duplicated rule keys, and matches key code safety constants;
-  6. docs/TODO.md structure and recent work-log chronological timestamps (with single midnight wrap) hold.
+  6. docs/TODO.md structure and recent work-log chronological timestamps (with single midnight wrap) hold;
+  7. active docs/ directories follow repository naming & placement rules (no misplaced or inverted-date files).
 
 Usage:
-    python3 scripts/check_docs.py [--verbose]
+    python3 scripts/check_docs.py [--verbose] [--naming-only]
 
 Exit codes: 0 all checks pass; 1 at least one problem found; 2 could not read a document.
 """
@@ -276,6 +277,28 @@ def check_todo_structure() -> None:
     if seen != sorted(seen):
         problem(f"TODO groups are out of order: {[h for h in headings]}")
 
+    # 已完成项必须归拢到「九、本周已完成」，禁止堆叠在上方未完成分组里（所有者 2026-12-05 定）
+    stray_done: list[str] = []
+    cur_section = ""
+    in_fence = False
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if ln.startswith("## "):
+            cur_section = ln[3:].strip()
+            continue
+        if ln.startswith("- [x] ") and not cur_section.startswith("九、"):
+            stray_done.append(f"[{cur_section}] {ln[:50]}")
+    if stray_done:
+        problem(
+            f"TODO has {len(stray_done)} completed '- [x]' item(s) above '九、本周已完成' "
+            f"(run 'python3 scripts/todo_week.py --tidy'): {stray_done[:3]}"
+        )
+
 
 WORKLOG_SECTION = re.compile(r"^#{2,3}\s+\d{1,2}:\d{2}\b")
 
@@ -326,24 +349,195 @@ def check_worklog_format() -> None:
             problem(f"{path.name}: {err}")
 
 
+DOCS_ROOT_WHITELIST = {
+    "README.md",
+    "TODO.md",
+    "agent_memory.md",
+    "agent_memory_history.md",
+}
+FORBIDDEN_DOC_SUFFIXES = (".code-workspace", ".bak", ".tmp", ".swp", "~")
+FORBIDDEN_DOC_NAMES = {".DS_Store", "Thumbs.db"}
+INVERTED_DATE_PREFIX = re.compile(
+    r"^(?:WORKLOG|HANDOFF|PLAN|SPEC|REVIEW|MANUAL)_\d{4}-\d{2}-\d{2}"
+)
+WORKLOG_MONTH_DIR = re.compile(r"^\d{4}-\d{2}$")
+WORKLOG_FILENAME = re.compile(
+    r"^\d{4}-\d{2}-\d{2}_(?:WORKLOG|HANDOFF|PLAN|SPEC|REVIEW)_[A-Z0-9_]+\.md$"
+)
+DECISION_FILENAME = re.compile(r"^ADR-\d{3}-[a-z0-9-]+\.md$")
+PLAN_FILENAME = re.compile(r"^(?:\d{4}-\d{2}\.md|\d{4}-\d{2}(?:-\d{2})?_[A-Z0-9_]+\.md)$")
+REFERENCE_FILENAME = re.compile(r"^[a-z0-9_]+\.md$")
+MANUAL_FILENAME = re.compile(r"^\d{4}-\d{2}-\d{2}_MANUAL_[A-Z0-9_]+\.md$")
+TODO_ARCHIVE_FILENAME = re.compile(
+    r"^\d{4}-W\d{2}_\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.md$"
+)
+LIT_ROOT_FILENAME = re.compile(
+    r"^(?:README\.md|[A-Z0-9_]+\.md|\d{4}-\d{2}-\d{2}_[A-Za-z0-9_]+\.(?:md|ris|bib|csv))$"
+)
+LIT_NOTE_FILENAME = re.compile(r"^(?:[A-Z0-9]{8}|arXiv-\d{4}-\d{4,5})_.+\.md$")
+LIT_TEMPLATE_FILENAME = re.compile(r"^(?:\d{4}-\d{2}-\d{2}_)?[A-Z0-9_]+\.md$")
+
+
+def find_doc_naming_violations(repo_root: pathlib.Path = REPO) -> list[str]:
+    """扫描 docs/ 活跃目录，返回所有不符合命名或归位规范的文件违规描述。"""
+    docs_dir = repo_root / "docs"
+    if not docs_dir.is_dir():
+        return ["docs/ directory missing"]
+
+    violations: list[str] = []
+    for path in sorted(docs_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(docs_dir)
+        parts = rel.parts
+        rel_str = f"docs/{rel.as_posix()}"
+        name = path.name
+
+        # 历史归档与冻结实验矩阵只读不校验
+        if parts[0] == "archive":
+            continue
+        if len(parts) >= 2 and parts[0] == "plans" and parts[1] == "archive":
+            continue
+        if parts[0] == "evidence" and len(parts) >= 2 and parts[1].startswith("minimum_showcase_matrix_"):
+            continue
+
+        # 全局红线：临时/IDE/倒置日期前缀文件
+        if name in FORBIDDEN_DOC_NAMES or name.endswith(FORBIDDEN_DOC_SUFFIXES):
+            violations.append(f"forbidden stray/temp file in docs/: {rel_str}")
+            continue
+        if INVERTED_DATE_PREFIX.match(name):
+            violations.append(
+                f"date must come first (YYYY-MM-DD_<TYPE>_<TOPIC>.md): {rel_str}"
+            )
+            continue
+
+        # 1. docs/ 根目录白名单
+        if len(parts) == 1:
+            if name not in DOCS_ROOT_WHITELIST:
+                violations.append(
+                    f"unexpected file in docs/ root (move to subdir or archive): {rel_str}"
+                )
+            continue
+
+        top = parts[0]
+        # 2. docs/worklogs/YYYY-MM/YYYY-MM-DD_<TYPE>_<TOPIC>.md
+        if top == "worklogs":
+            if len(parts) == 2 and name == "README.md":
+                continue
+            if len(parts) != 3 or not WORKLOG_MONTH_DIR.match(parts[1]):
+                violations.append(
+                    f"worklog must live inside docs/worklogs/YYYY-MM/: {rel_str}"
+                )
+                continue
+            if not WORKLOG_FILENAME.match(name):
+                violations.append(
+                    f"worklog filename must match YYYY-MM-DD_<TYPE>_<TOPIC>.md: {rel_str}"
+                )
+            elif not name.startswith(parts[1]):
+                violations.append(
+                    f"worklog date prefix mismatches folder {parts[1]}: {rel_str}"
+                )
+        # 3. docs/decisions/ADR-NNN-<slug>.md
+        elif top == "decisions":
+            if name != "README.md" and (len(parts) != 2 or not DECISION_FILENAME.match(name)):
+                violations.append(
+                    f"decision filename must match ADR-NNN-slug.md: {rel_str}"
+                )
+        # 4. docs/plans/
+        elif top == "plans":
+            if name != "README.md" and (len(parts) != 2 or not PLAN_FILENAME.match(name)):
+                violations.append(
+                    f"plan filename must match YYYY-MM.md or YYYY-MM[-DD]_UPPER_TOPIC.md: {rel_str}"
+                )
+        # 5. docs/reference/
+        elif top == "reference":
+            if name != "README.md" and (len(parts) != 2 or not REFERENCE_FILENAME.match(name)):
+                violations.append(
+                    f"reference filename must be lowercase snake_case .md: {rel_str}"
+                )
+        # 6. docs/manuals/
+        elif top == "manuals":
+            if len(parts) == 2:
+                if name != "README.md" and not MANUAL_FILENAME.match(name):
+                    violations.append(
+                        f"manual filename must match YYYY-MM-DD_MANUAL_TOPIC.md: {rel_str}"
+                    )
+            elif len(parts) == 3 and parts[1] == "debug":
+                if name != "README.md" and not REFERENCE_FILENAME.match(name):
+                    violations.append(
+                        f"debug manual filename must be lowercase snake_case .md: {rel_str}"
+                    )
+            else:
+                violations.append(f"unexpected nesting under docs/manuals/: {rel_str}")
+        # 7. docs/todos/
+        elif top == "todos":
+            if name != "README.md" and (len(parts) != 2 or not TODO_ARCHIVE_FILENAME.match(name)):
+                violations.append(
+                    f"todos/ only holds weekly rollovers (YYYY-WNN_YYYY-MM-DD_YYYY-MM-DD.md): {rel_str}"
+                )
+        # 8. docs/literature/
+        elif top == "literature":
+            if len(parts) == 2:
+                if not LIT_ROOT_FILENAME.match(name):
+                    violations.append(
+                        f"literature root file must be UPPER.md or YYYY-MM-DD_name.(md|ris|bib|csv): {rel_str}"
+                    )
+            elif len(parts) == 3 and parts[1] == "notes":
+                if not LIT_NOTE_FILENAME.match(name):
+                    violations.append(
+                        f"literature note must start with 8-char Zotero key or arXiv-YYMM-NNNNN_: {rel_str}"
+                    )
+            elif len(parts) == 3 and parts[1] == "templates":
+                if not LIT_TEMPLATE_FILENAME.match(name):
+                    violations.append(
+                        f"literature template filename invalid: {rel_str}"
+                    )
+            else:
+                violations.append(f"unexpected nesting under docs/literature/: {rel_str}")
+
+    return violations
+
+
+def check_doc_naming() -> None:
+    """检查 docs/ 全部活跃目录的命名规范与目录归位（防日志日期倒置、中文混拼、错位文件）。"""
+    violations = find_doc_naming_violations(REPO)
+    if not violations:
+        print("doc naming & placement: OK (0 violations)")
+    else:
+        print(f"doc naming & placement: {len(violations)} violation(s)")
+        for v in violations:
+            problem(v)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument(
+        "--naming-only",
+        action="store_true",
+        help="only check docs/ naming & placement conventions",
+    )
     args = parser.parse_args()
 
-    print("== manual structure ==")
-    check_manual()
-    print("\n== referenced paths ==")
-    check_paths(args.verbose)
-    print("\n== commit hashes ==")
-    check_commits()
-    print("\n== agent memory ==")
-    check_agent_memory()
-    print("\n== TODO structure ==")
-    check_todo_structure()
-    print("\n== work-log format ==")
-    check_worklog_format()
+    if args.naming_only:
+        print("== doc naming & placement ==")
+        check_doc_naming()
+    else:
+        print("== manual structure ==")
+        check_manual()
+        print("\n== referenced paths ==")
+        check_paths(args.verbose)
+        print("\n== commit hashes ==")
+        check_commits()
+        print("\n== agent memory ==")
+        check_agent_memory()
+        print("\n== TODO structure ==")
+        check_todo_structure()
+        print("\n== work-log format ==")
+        check_worklog_format()
+        print("\n== doc naming & placement ==")
+        check_doc_naming()
 
     print()
     if PROBLEMS:

@@ -32,3 +32,4 @@
 | `scripts/teaching/teaching_sequence.py` | `teaching_sequence.py` | 93558 B | `d2738fd0c2734ab1` |
 | `scripts/check_tool_envelope.py` | `check_tool_envelope.py` | 10821 B | `592b01f7fc4861ef` |
 | `scripts/flange_thickness_impact.py` | `flange_thickness_impact.py`（已从 `scripts/` 归档移入） | 4306 B | `6295df102d31529c` |
+| `docs/reference/observation_poses_recorded.yaml` | `observation_poses_recorded.yaml`（已从 `docs/reference/` 归档移入） | 1311 B | `4a4b8ebac9590589` |

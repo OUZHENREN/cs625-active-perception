@@ -40,7 +40,7 @@
 ## 2.2 机械与电气拓扑
 **需要的支撑类型**：平台硬件对标（候选为人工复核，见 `scripts/citation_matrix.py` 的 MANUAL_OVERRIDE）
 
-> **库外/补充支撑提示**：须在正文补引 Elite CS625 用户手册（见 `2026-11-23_ELITE_CS625_MANUAL_SPEC.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。
+> **库外/补充支撑提示**：须在正文补引 Elite CS625 用户手册（见 `docs/reference/elite_cs625_manual_spec.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。
 
 | # | Zotero | 年份 | 标题 | 该文献的章节结构 | 可核查的论断（带页码） | 笔记 |
 |---|---|---|---|---|---|---|

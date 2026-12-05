@@ -122,7 +122,7 @@ MANUAL_OVERRIDE: dict[str, list[str]] = {
 
 EXTERNAL_GAP_NOTES: dict[str, str] = {
     "1.2 国内外研究现状（四条线）": "已生成库外导入 `2026-11-29_missing_refs_to_zotero.ris` 补入主动视觉综述 Zeng et al. 2020 (`10.1007/s41095-020-0179-3`) 等奠基综述。",
-    "2.2 机械与电气拓扑": "须在正文补引 Elite CS625 用户手册（见 `2026-11-23_ELITE_CS625_MANUAL_SPEC.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。",
+    "2.2 机械与电气拓扑": "须在正文补引 Elite CS625 用户手册（见 `docs/reference/elite_cs625_manual_spec.md`）、坤维 KWR75 与图漾 PS800-E1 官方规格书。",
     "2.3 视觉与软件架构": "已完成 ROS 2 权威架构文 `YGB62J3X`（Macenski et al. 2022, `10.1126/scirobotics.abm6074`, arXiv OA 全文 T1）。",
     "2.4 安全约束与执行边界": "库外 `.ris` 已备协作机器人安全标准 ISO/TS 15066:2016。",
     "3.1 手眼标定与残差评价": "库外 `.ris` 已备对偶四元数手眼奠基文 Daniilidis 1999 (`10.1177/02783649922066213`)。",
