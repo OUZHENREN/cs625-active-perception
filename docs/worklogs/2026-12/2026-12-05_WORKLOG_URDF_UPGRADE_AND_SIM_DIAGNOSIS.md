@@ -146,7 +146,7 @@
   - 5 份过期/错位文件只读归档：`observation_poses_recorded.yaml` 归档至 `docs/archive/2026-12-05-pre-kwr75-upgrade/`，`2026-12-01_frozen_pure_vision_todos.md`、`2026-09-18_zotero_top10_theses.{md,csv}` 与误放根目录的 `cs625-active-perception.code-workspace` 归档至 `docs/archive/2026-12-05-docs-cleanup/`，补齐 `MANIFEST.md` 与 `docs/archive/README.md`。
 - **文档命名检查器与每日巡检脚本**：
   - 在 `scripts/check_docs.py` 新增 `find_doc_naming_violations()` / `check_doc_naming()`（支持 `--naming-only`），全量覆盖 `docs/` 根目录白名单、`worklogs/YYYY-MM/`、`decisions/`、`plans/`、`reference/`、`manuals/`、`todos/`、`literature/` 及倒置日期/临时文件拦截，自动接入 pre-commit 钩子；
-  - 新增 `scripts/daily_doc_audit.sh`（支持 `--quiet`、`--naming-only`、`--install-hint`），将每日巡检报告落盘至 `runtime/doc_audit/YYYY-MM-DD.log` 并自动清理 30 天前旧日志。
+  - 新增 `scripts/daily_doc_audit.sh`（支持 `--quiet`、`--naming-only`、`--install-hint`），将每日巡检报告落盘至 `runtime/doc_audit/YYYY-MM-DD.log`，超过 30 天的旧回执按月归档至 `runtime/doc_audit/archive/YYYY-MM/`（不删除）。
 - **TODO 已完成项自动归拢机制**：
   - 在 `scripts/todo_week.py` 新增 `--tidy` 子命令（`tidy_done_items()`），自动把「九、本周已完成」之前分组中已勾选的 `- [x]`（含缩进续行）移入底部「九、本周已完成」；
   - 在 `scripts/check_docs.py` 的 `check_todo_structure()` 新增拦截规则：上方未完成分组存在残留 `- [x]` 时直接 FAIL 并提示运行 `todo_week.py --tidy`；实跑 `python3 scripts/todo_week.py --tidy` 自动归拢 4 条已完成项；

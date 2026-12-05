@@ -4,7 +4,7 @@
 # 用途：
 #   调用 scripts/check_docs.py 对全仓 docs/ 做定期体检（含命名规范、目录归位、
 #   反向链接、手册编号、agent_memory 常量、TODO 结构与工作日志时间戳），
-#   并将报告写入 runtime/doc_audit/YYYY-MM-DD.log 与 latest.log（自动清理 30 天前旧日志）。
+#   并将报告写入 runtime/doc_audit/YYYY-MM-DD.log 与 latest.log（超过 30 天的旧回执自动归档至 archive/YYYY-MM/，不删除）。
 #
 # 用法：
 #   bash scripts/daily_doc_audit.sh                # 完整巡检并打印摘要
@@ -77,8 +77,13 @@ set -e
 } > "${log_file}"
 cp -f "${log_file}" "${latest_link}"
 
-# 仅保留最近 30 天巡检日志，防止 runtime/ 膨胀
-find "${audit_dir}" -maxdepth 1 -type f -name '20*.log' -mtime +30 -delete 2>/dev/null || true
+# 超过 30 天的旧巡检回执按月移入 runtime/doc_audit/archive/YYYY-MM/ 留存（不删除）
+while IFS= read -r -d '' old_log; do
+  base="$(basename "${old_log}")"
+  ym="${base:0:7}"
+  mkdir -p "${audit_dir}/archive/${ym}"
+  mv -f "${old_log}" "${audit_dir}/archive/${ym}/${base}"
+done < <(find "${audit_dir}" -maxdepth 1 -type f -name '20*.log' -mtime +30 -print0 2>/dev/null)
 
 if [[ "${rc}" -eq 0 ]]; then
   if [[ "${QUIET}" == "0" ]]; then
