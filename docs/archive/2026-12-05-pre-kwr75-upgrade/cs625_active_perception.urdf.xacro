@@ -1,0 +1,340 @@
+<?xml version="1.0"?>
+<!-- Keep the robot name identical to the reused senior SRDF/MoveIt model. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="cs625">
+  <!--
+    Application wrapper around the reusable CS robot macro from the senior /
+    official description package. The robot links and dynamics remain in the
+    underlay; this file only composes them with the task-specific tool and
+    camera chain.
+  -->
+  <xacro:include filename="$(find eli_cs_robot_description)/urdf/cs_macro.xacro"/>
+  <xacro:include filename="$(find cs625_ap_description)/urdf/cs625_camera_extension.xacro"/>
+  <xacro:include filename="$(find cs625_ap_description)/urdf/cs625_parallel_gripper.xacro"/>
+
+  <xacro:arg name="name" default="cs625"/>
+  <xacro:arg name="cs_type" default="cs625"/>
+  <!-- The senior simulation launch passes `prefix`; the official real driver
+       passes `tf_prefix`. Supporting both keeps one application description. -->
+  <xacro:arg name="tf_prefix" default=""/>
+  <xacro:arg name="prefix" default="$(arg tf_prefix)"/>
+  <xacro:arg name="joint_limit_params" default="$(find eli_cs_robot_description)/config/$(arg cs_type)/joint_limits.yaml"/>
+  <xacro:arg name="kinematics_params" default="$(find eli_cs_robot_description)/config/$(arg cs_type)/default_kinematics.yaml"/>
+  <xacro:arg name="physical_params" default="$(find eli_cs_robot_description)/config/$(arg cs_type)/physical_parameters.yaml"/>
+  <xacro:arg name="visual_params" default="$(find eli_cs_robot_description)/config/$(arg cs_type)/visual_parameters.yaml"/>
+  <xacro:arg name="initial_positions_file" default="$(find eli_cs_robot_description)/config/initial_positions.yaml"/>
+
+  <xacro:arg name="safety_limits" default="false"/>
+  <xacro:arg name="safety_pos_margin" default="0.15"/>
+  <xacro:arg name="safety_k_position" default="20"/>
+  <xacro:arg name="use_fake_hardware" default="false"/>
+  <xacro:arg name="fake_sensor_commands" default="false"/>
+  <xacro:arg name="sim_gazebo" default="false"/>
+  <xacro:arg name="sim_ignition" default="false"/>
+  <!-- Keep the senior sensor's Gazebo topic contract as the compatibility
+       default. The ROS-facing name is assigned by the bridge profile. -->
+  <xacro:arg name="camera_sensor_topic" default="/camera"/>
+  <!-- Real Percipio PS800-E1 intrinsics, read from /camera/color/camera_info on
+       the real cell (config/real/camera_intrinsics.json is the same data and is
+       the authority for the real profile).  Gazebo Harmonic puts <lens>
+       <intrinsics> straight into camera_info, so the simulated K is the measured
+       K instead of a number re-derived from a rounded horizontal FOV.
+       sim_base.launch.py declares the same values as launch arguments; these
+       defaults only serve a bare xacro invocation. -->
+  <xacro:arg name="camera_image_width" default="1280"/>
+  <xacro:arg name="camera_image_height" default="960"/>
+  <xacro:arg name="camera_update_rate" default="1.0"/>
+  <xacro:arg name="camera_horizontal_fov_deg" default="68.98"/>
+  <xacro:arg name="camera_fx" default="931.47"/>
+  <xacro:arg name="camera_fy" default="931.60"/>
+  <xacro:arg name="camera_cx" default="648.70"/>
+  <xacro:arg name="camera_cy" default="449.32"/>
+  <xacro:arg name="camera_clip_near" default="0.2"/>
+  <xacro:arg name="camera_clip_far" default="3.0"/>
+  <xacro:arg name="camera_noise_mean" default="0.0"/>
+  <xacro:arg name="camera_noise_stddev" default="0.003"/>
+  <xacro:arg name="camera_enabled" default="true"/>
+  <xacro:arg name="simulation_controllers" default=""/>
+  <xacro:arg name="headless_mode" default="false"/>
+
+  <xacro:arg name="robot_ip" default="0.0.0.0"/>
+  <xacro:arg name="script_filename" default=""/>
+  <xacro:arg name="output_recipe_filename" default=""/>
+  <xacro:arg name="input_recipe_filename" default=""/>
+  <xacro:arg name="local_ip" default="0.0.0.0"/>
+  <xacro:arg name="script_command_port" default="50004"/>
+  <xacro:arg name="reverse_port" default="50001"/>
+  <xacro:arg name="script_sender_port" default="50002"/>
+  <xacro:arg name="trajectory_port" default="50003"/>
+  <xacro:arg name="use_tool_communication" default="false"/>
+  <xacro:arg name="tool_voltage" default="0"/>
+  <xacro:arg name="tool_parity" default="0"/>
+  <xacro:arg name="tool_baud_rate" default="115200"/>
+  <xacro:arg name="tool_stop_bits" default="1"/>
+  <xacro:arg name="tool_tcp_port" default="54321"/>
+
+  <!-- Real eye-in-hand calibration, not a tuned guess.  These are what
+       RobotVisionSuite's hand-eye calibration produced, expressed in the FLANGE
+       frame.  src/cs625_bringup/config/camera_extrinsics_sim.yaml carries the same
+       numbers with their provenance and is the authority; test/contract_checks.py
+       fails when the two drift apart.  Regenerate with scripts/camera_extrinsics.py
+       rather than editing by hand.
+
+       What changed and why.  The previous default was (0.03, 0, 0.15) tilted 45
+       degrees, tuned against the placeholder gripper so that the marker stayed
+       out of the palm's shadow.  The real camera looks straight down the tool
+       axis from about 97 mm out; the sensor gate was re-run against this pose
+       (its earlier evidence belonged to the placeholder and is not current;
+       the archived 2026-11-13 P7 records keep that history).
+
+       camera_link anchors on the DEPTH eye so that the Gazebo rgbd_camera, which
+       looks along camera_link +X, coincides exactly with
+       camera_depth_optical_frame.  The colour eye sits 24.411 mm away.
+
+       The two lines below are the DEPTH eye, i.e. camera_mount_xyz / _rpy in
+       camera_extrinsics_sim.yaml (the generator's output).  Do not swap them for
+       the colour eye (0.096950 0.042212 0.097540): camera_color_xyz already
+       carries the 24.411 mm stereo baseline, so moving camera_link to the colour
+       eye would put camera_color_optical_frame 24.4 mm past the colour lens and
+       the depth optical frame 24.4 mm off the depth lens.  The colour eye is
+       reached by composing camera_mount @ camera_color_xyz; that composition is
+       what equals T_flange_cam_color_optical in config/handeye/tcp_to_camera.json. -->
+  <xacro:arg name="camera_mount_xyz" default="0.096754 0.017803 0.097328"/>
+  <xacro:arg name="camera_mount_rpy" default="3.049945177808 -1.568363463268 -3.059531774309"/>
+  <!-- camera_link uses the usual body convention; optical is x-right,
+       y-down, z-forward. -->
+  <xacro:arg name="camera_optical_rpy" default="-1.570796326795 0 -1.570796326795"/>
+  <xacro:arg name="camera_color_xyz" default="0.000206656525 0.024409803932 0.000037497526"/>
+  <xacro:arg name="camera_color_rpy" default="-1.573876346752 -0.003322338011 -1.584268392311"/>
+
+  <xacro:property name="initial_positions_file" value="$(arg initial_positions_file)"/>
+
+  <link name="world"/>
+
+  <xacro:cs_robot
+    name="$(arg name)"
+    tf_prefix="$(arg prefix)"
+    parent="world"
+    joint_limits_parameters_file="$(arg joint_limit_params)"
+    kinematics_parameters_file="$(arg kinematics_params)"
+    physical_parameters_file="$(arg physical_params)"
+    visual_parameters_file="$(arg visual_params)"
+    safety_limits="$(arg safety_limits)"
+    safety_pos_margin="$(arg safety_pos_margin)"
+    safety_k_position="$(arg safety_k_position)"
+    use_fake_hardware="$(arg use_fake_hardware)"
+    fake_sensor_commands="$(arg fake_sensor_commands)"
+    sim_gazebo="$(arg sim_gazebo)"
+    sim_ignition="$(arg sim_ignition)"
+    headless_mode="$(arg headless_mode)"
+    initial_positions="${xacro.load_yaml(initial_positions_file)}"
+    robot_ip="$(arg robot_ip)"
+    script_filename="$(arg script_filename)"
+    output_recipe_filename="$(arg output_recipe_filename)"
+    input_recipe_filename="$(arg input_recipe_filename)"
+    local_ip="$(arg local_ip)"
+    script_command_port="$(arg script_command_port)"
+    reverse_port="$(arg reverse_port)"
+    script_sender_port="$(arg script_sender_port)"
+    trajectory_port="$(arg trajectory_port)"
+    use_tool_communication="$(arg use_tool_communication)"
+    tool_voltage="$(arg tool_voltage)"
+    tool_parity="$(arg tool_parity)"
+    tool_baud_rate="$(arg tool_baud_rate)"
+    tool_stop_bits="$(arg tool_stop_bits)"
+    tool_tcp_port="$(arg tool_tcp_port)">
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </xacro:cs_robot>
+
+
+  <!-- Reused from the senior CS625 description. The control plugin belongs
+       at the top-level robot description, while the reusable cs_robot macro
+       owns the ros2_control tag itself. -->
+  <xacro:if value="$(arg sim_gazebo)">
+    <gazebo>
+      <plugin filename="libgazebo_ros2_control.so" name="gazebo_ros2_control">
+        <parameters>$(arg simulation_controllers)</parameters>
+      </plugin>
+    </gazebo>
+  </xacro:if>
+  <xacro:if value="$(arg sim_ignition)">
+    <!-- Keep the senior top-level Gazebo model pattern, but spell out the
+         Humble gz_ros2_control parameter source so the embedded plugin does
+         not depend on discovery timing. -->
+    <gazebo reference="world"/>
+    <gazebo>
+      <!-- Humble/Fortress expects the plugin's exported logical filename.
+           The installed ELF remains libgz_ros2_control-system.so. -->
+      <plugin filename="gz_ros2_control-system"
+              name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+        <robot_param>robot_description</robot_param>
+        <robot_param_node>robot_state_publisher</robot_param_node>
+        <parameters>$(arg simulation_controllers)</parameters>
+        <!-- gz_ros2_control maps the position interface to a velocity
+             setpoint.  Its default 0.1 gain leaves the heavy CS625 fixture
+             materially behind a retimed trajectory; 0.5 is within the
+             Jazzy documented non-oscillatory range (<= 1) and is simulation
+             only. -->
+        <position_proportional_gain>0.5</position_proportional_gain>
+        <controller_manager_name>$(arg prefix)controller_manager</controller_manager_name>
+      </plugin>
+      <!-- The carry/attach DetachableJoint is NOT declared here.  It is injected
+           by scripts/sim_robot_description.py (parent wrist_3_link, child
+           shielding_module, topics /cs625/carry/*) when the current task world
+           is built.  The archived P7-era attach block (child target_object,
+           /p7/attachment/*) was removed on 2026-11-13 with the P7 archive. -->
+    </gazebo>
+    <!-- The simulation validates task geometry and controller/TF consistency, not
+         force-accurate robot dynamics.  Make the robot's own articulated
+         links gravity-free so a position command is not torque-saturated by
+         the synthetic arm mass.  The workpiece remains dynamic in the world
+         and the carry/attach mechanism is still explicitly labelled kinematic.
+         This never applies to a real-robot profile. -->
+    <gazebo reference="$(arg prefix)base_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)shoulder_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)upperarm_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)forearm_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)wrist_1_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)wrist_2_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)wrist_3_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)tool0"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)gripper_base_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)gripper_left_finger_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)gripper_right_finger_link"><gravity>false</gravity></gazebo>
+  </xacro:if>
+
+  <!-- The real tool, exported from SolidWorks in the FLANGE frame: the origin is
+       the mounting face, X is the gripper's symmetry axis, and +Z runs out along
+       the tool.  Two independent checks say so: X is symmetric to 0.000 mm
+       (-147.285 .. +147.285), and Z runs -7.0 mm (a locating boss behind the face)
+       to +207.0 mm.  The mesh is already in metres, so no scale attribute.
+
+       This replaces the senior's tool0_vision.STL, which was a DIFFERENT object
+       (177 x 240 x 214 mm against 294.6 x 85 x 214 mm), was an ASCII mesh of
+       50 MB with 183373 triangles, and sat 146..360 mm off its own origin.
+
+       Inertia is the SolidWorks positive-tensor output, converted at 1e-6 and
+       rotated from the part frame into this one; the mass is the measured
+       4.580 kg.  The centre of mass X is -0.10 mm, which the symmetry check above
+       predicts.
+
+       The mesh hangs on tool0, which coincides with the flange, because the mesh
+       is authored in flange coordinates.  The TCP frame (my_end_effector_link) is
+       a separate, geometry-free frame 353 mm further out (see the next block). -->
+  <link name="$(arg prefix)tool0">
+    <!-- 安装朝向：绕工具轴 +90°（`1.5707963` rad）。见 cs625_parallel_gripper.xacro
+         里同名说明——师兄的 tool0_vision.STL 宽轴沿 Y（240 mm），本仓库的
+         gripper_0920.stl 宽轴沿 X（294.6 mm），两者都是 identity 挂载，
+         所以本仓库这份少了一次 90° 安装旋转。tool0 这个坐标系本身不动：
+         相机外参 T_flange_cam 与 TCP T_flange_tcp 都相对法兰标定，不能被带偏。 -->
+    <visual>
+      <origin rpy="0 0 1.5707963"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/gripper_0920.stl"/>
+      </geometry>
+      <material name="eef_color"><color rgba="0.75 0.75 0.75 1.0"/></material>
+    </visual>
+    <!-- 支架（只显示、不加碰撞）。真机控制器 TCP 在法兰前 353 mm，而 gripper_0920.stl
+         只有 207 mm，中间 146 mm 是没建模的支架。不补这一段，夹爪会看起来"悬空"在
+         手腕外面。盒子截面 50x50 mm、沿工具轴 0.20..0.353 m，纯粹为了视觉连续，
+         不参与任何碰撞检查（dartsim 支持 box 碰撞，加了会多出实体、与工件产生假接触）。 -->
+    <visual>
+      <origin xyz="0 0 0.2765"/>
+      <geometry><box size="0.050 0.050 0.146"/></geometry>
+      <material name="tool_bracket_color"><color rgba="0.62 0.63 0.66 1.0"/></material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 1.5707963"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/gripper_0920.stl"/>
+      </geometry>
+    </collision>
+    <!-- 惯量随本体转 90°（R I Rᵀ，R = 绕 z 转 +90°）：质心 (x,y)→(-y,x)，ixx/iyy 互换。 -->
+    <inertial>
+      <origin xyz="-0.0140800 -0.0001013 0.1095589" rpy="0 0 0"/>
+      <mass value="4.580"/>
+      <inertia ixx="3.412100900e-02" ixy="-4.500000000e-07" ixz="6.521470000e-04"
+               iyy="1.656126300e-02" iyz="4.718400000e-05" izz="2.090739800e-02"/>
+    </inertial>
+  </link>
+
+  <!-- Stable application frame used by the active-perception contract: the flange
+       itself.  The parallel gripper and the eye-in-hand camera hang off this link,
+       and config/handeye/tcp_to_camera.json stores both tools relative to the
+       FLANGE (T_flange_tcp / T_flange_cam), so this anchor must not move. -->
+  <joint name="$(arg prefix)flange_to_tool0" type="fixed">
+    <parent link="$(arg prefix)flange"/>
+    <child link="$(arg prefix)tool0"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- TCP frame = the real controller's TCP: 353 mm out along the tool axis and
+       46 mm along -X.  That is exactly what the vendor eli_cs_robot_description
+       uses for the same joint, and the real cell runs MoveIt on that vendor
+       description instead of this file:
+         <origin xyz="-0.046 0 0.353"/>
+       The SRDF group tip is this link, so MoveIt solves IK for THIS point, and
+       every pose in config/tasks/*.yaml is a point in this frame.  Cross-checked
+       against the 2026-10-22 recorded joint trajectory: FK of the recorded
+       pre_grasp end joints plus this offset reproduces the controller's
+       tcp_pose_broadcaster value to 0.5 mm.
+
+       Geometry-free on purpose: the tool mesh, the gripper and the camera are
+       353 mm behind this frame and must not be pushed forward by it.
+
+       2026-10-25 correction: the 2026-09-20 revision made this joint identity,
+       reading the old 353 mm offset as an artefact of the senior mesh's origin.
+       That conflated "where the mesh's coordinates start" (the flange, correctly
+       anchored above) with "where the TCP is" (here).  With an identity joint the
+       simulation put the FLANGE on every pose target, i.e. ~356 mm below where
+       the real arm went, and load/efficient drove the tool into the workpiece
+       table and never finished. -->
+  <link name="$(arg prefix)my_end_effector_link"/>
+  <joint name="$(arg prefix)flange_to_eef_joint" type="fixed">
+    <parent link="$(arg prefix)flange"/>
+    <child link="$(arg prefix)my_end_effector_link"/>
+    <origin xyz="-0.046 0 0.353" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 夹爪（gripper_0920 对称网格）挂在 tool0 上；占位手指/底板由
+       cs625_parallel_gripper.xacro 提供（与上一段对话结束时的状态一致）。
+       2026-11-02：手指碰撞已移除（真机无 77 mm 占位实体）；Gazebo 的
+       ros2_control 块改由 sim 标志门控，真机加载不再尝试 Gazebo 插件。 -->
+  <!-- 2026-11-03: the gripper macro is SIMULATION-ONLY.
+       It defines gripper_right/left_finger_joint, which the real robot never
+       publishes (the HITBOT gripper is driven through the Windows bridge, not
+       ros2_control).  Keeping those joints in the real description made MoveIt
+       report "The complete state of the robot is not yet known. Missing
+       gripper_right_finger_joint" on every cycle, i.e. collision checking and
+       planning ran on an incomplete robot state.
+       The simulation profiles still instantiate it (the Gazebo controllers need
+       the joints).  The P7-era grasp-centre frame that used to hang off the
+       gripper base was removed on 2026-11-13 with the P7 archive. -->
+  <xacro:if value="${('$(arg sim_gazebo)' == 'true') or ('$(arg sim_ignition)' == 'true')}">
+    <xacro:cs625_parallel_gripper parent="$(arg prefix)tool0" prefix="$(arg prefix)"
+        sim_gazebo="$(arg sim_gazebo)" sim_ignition="$(arg sim_ignition)"/>
+  </xacro:if>
+
+  <xacro:cs625_eye_in_hand_camera
+    parent="$(arg prefix)tool0"
+    prefix="$(arg prefix)"
+    xyz="$(arg camera_mount_xyz)"
+    rpy="$(arg camera_mount_rpy)"
+    optical_rpy="$(arg camera_optical_rpy)"
+    color_xyz="$(arg camera_color_xyz)"
+    color_rpy="$(arg camera_color_rpy)"
+    sim_ignition="$(arg sim_ignition)"
+    camera_sensor_topic="$(arg camera_sensor_topic)"
+    camera_image_width="$(arg camera_image_width)"
+    camera_image_height="$(arg camera_image_height)"
+    camera_update_rate="$(arg camera_update_rate)"
+    camera_horizontal_fov_deg="$(arg camera_horizontal_fov_deg)"
+    camera_fx="$(arg camera_fx)"
+    camera_fy="$(arg camera_fy)"
+    camera_cx="$(arg camera_cx)"
+    camera_cy="$(arg camera_cy)"
+    camera_clip_near="$(arg camera_clip_near)"
+    camera_clip_far="$(arg camera_clip_far)"
+    camera_noise_mean="$(arg camera_noise_mean)"
+    camera_noise_stddev="$(arg camera_noise_stddev)"
+    camera_enabled="$(arg camera_enabled)"/>
+</robot>

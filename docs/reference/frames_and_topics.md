@@ -8,14 +8,18 @@
 world → base_link                                  世界与机械臂基座
 base_link → shoulder_link → upperarm_link → forearm_link
           → wrist_1_link → wrist_2_link → wrist_3_link
-          → flange ├→ tool0（identity，夹爪/相机挂在这里）
-                   │        └→ camera_mount_link → camera_link ├→ camera_depth_optical_frame
-                   │                                             └→ camera_color_optical_frame
-                   └→ my_end_effector_link（TCP，xyz=(−0.046, 0, 0.353)）
+          → flange ├→ upper_adapter_link → ft_sensor → tool0 ├→ gripper_left_finger_link
+                   │                                                └→ gripper_right_finger_link
+                   ├→ camera_mount_link → camera_link ├→ camera_depth_optical_frame
+                   │                                  └→ camera_color_optical_frame
+                   └→ my_end_effector_link（TCP，xyz=(−0.0305, 0, 0.0995)）
 ```
 
 ```text
-工具常量：T_flange_tcp = (-0.046, 0, 0.353) m（控制器 TCP 与 MoveIt FK 实测差 0.0 mm）
+工具常量（2026-12-05 新末端）：
+  T_flange_tcp   = (-0.0305, 0, 0.0995) m（夹爪扶手中心；装机时须与示教器 TCP 同步）
+  T_flange_ft    = (0, 0, 0.045) m（KWR75 工具侧端面；+X/+Y/+Z 对齐传感器输出）
+  T_flange_pivot = (-0.046, 0, 0.3755) m（工件旋转枢轴，独立保留于 common.yaml）
 角度约定：base_link 系，X 前 Z 上（REP-103），绕 +Z 俯视逆时针为正
 ```
 

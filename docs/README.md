@@ -1,6 +1,6 @@
 # CS625 视触融合精密装配 — 文档导航
 
-> 更新：**2026-12-01**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
+> 更新：**2026-12-05**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
 > 旧文档一律保留在 `archive/`，只读，不再维护。
 
 ---
@@ -8,11 +8,11 @@
 ## 一句话状态
 
 ```text
-硬件：Elite CS625 真机（J4 抱闸已于 2026-11-29 修复，12-01 2° 探针验证通过）+ 图漾 PS800-E1 相机（12-02 起拆夹爪/相机进入 KWR75 法兰设计与装机）
+硬件：Elite CS625 真机（J4 抱闸已修复）+ 图漾 PS800-E1 + KWR75D；新夹爪与双法兰已于 2026-12-05 下单（预计下周周中到货）
 主线：效率模式（run_task.py + run_pick_and_place.py + load_efficient.yaml，面板只在 EfficiencyTab 改动）
-冻结：示教模式（scripts/teaching/*、SafeTab、RVS 链路）、六模式（cs625_ui.py、cs625_rviz_panel）与纯视觉取出试凑实验均已冻结
-已完成：效率模式抓取链（0.01 mm 到位）、插入/转正位目视定案、纯视觉 47 段/15 有效任务基线重洗、第 3 章离线基线与采集桥、459 项离线单测
-未完成：第 3 章 D1/D2/D3 真机采集、KWR75 实装/手眼重标定与十二月力控 P1/P2 配对实验（详见 docs/TODO.md）
+冻结：示教模式（scripts/teaching/*、SafeTab、RVS 链路）、六模式（cs625_ui.py、cs625_rviz_panel）与纯视觉取出试凑实验均已冻结（新 TCP/URDF 已同步至双模式）
+已完成：效率模式抓取链（0.01 mm 到位）、插入/转正位目视定案、纯视觉 47 段/15 有效任务基线重洗、第 3 章离线基线与采集桥、2026-12-05 新末端 URDF/6-STL 接入 + 示教/效率双模式全量同步 + 1:1 仿真 21 阶段 --plan-only 全通过 + 冗余归档、463 项离线单测
+未完成：下周周中到货前力控 SIL 代码与台架零漂；到货后装机/新夹爪开合标定/手眼重标定/D1–D4/P1–P2（详见 docs/TODO.md）
 ```
 
 ---
@@ -21,7 +21,8 @@
 
 | 文档 | 用途 |
 |---|---|
-| [`worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md`](worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md) | **最新日志**：J4 探针、插入/转正定案、纯视觉 47 段重洗、第 3 章工具与晚间审计纠偏 |
+| [`worklogs/2026-12/2026-12-05_WORKLOG_URDF_UPGRADE_AND_SIM_DIAGNOSIS.md`](worklogs/2026-12/2026-12-05_WORKLOG_URDF_UPGRADE_AND_SIM_DIAGNOSIS.md) | **最新日志**：2026-12-05 新末端 URDF/6-STL 接入审计修复与 `sim_base` Gazebo 报错根因定位 |
+| [`worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md`](worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md) | J4 探针、插入/转正定案、纯视觉 47 段重洗、第 3 章工具与晚间审计纠偏 |
 | [`decisions/ADR-006-efficiency-mainline-and-single-authority.md`](decisions/ADR-006-efficiency-mainline-and-single-authority.md) | **最新架构决策**：效率唯一主线与冻结边界 |
 | [`worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md`](worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md) | **视觉里程碑交接**：可用能力表与未完成项基线 |
 | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **本月做什么（12 月）**：KWR75 装机、P1 力控找路径与 P2 配对对照 |

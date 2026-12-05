@@ -1,0 +1,1033 @@
+pre_grasp:
+- 0.854356
+- 0.606288
+- 0.089668
+grasp:
+- 0.854356
+- 0.616288
+- -0.060332
+grasp_q:
+- -0.629305
+- 0.777157
+- 0.000727
+- 0.000899
+approach_motion:
+  # 2026-11-24 固化：接近工件的运动方式（三次碰撞后定的规矩）。
+  # 每个键都有真实消费者（2026-11-24 audit 清掉了 far_joint_space/descent_time_scale/
+  # approach_slowdown 这些没人读的死键，并让 move_tcp_linear 真正读取间隙闸三键）。
+  #   cartesian_radius_m  → run_pick_and_place.pre_grasp（关节空间只到预抓取位上方这么高）
+  #   cartesian_step_mm   → run_pick_and_place.cartesian_move + move_tcp_linear 默认步长
+  #   cartesian_dwell_s   → move_tcp_linear 默认停顿
+  #   cartesian_velocity  → move_tcp_linear 默认速度缩放上限
+  #   clearance_* / gate_until_mm → move_tcp_linear 点云间隙闸（运行时读取）
+  # 下降/靠近的"慢"不靠这里的键，而是两处真实机制：
+  #   ① run_pick_and_place.proximity_velocity 按距离降速（<0.15 m 时降到 base×0.3 起）
+  #   ② move_tcp_linear 的速度缩放因子直接写进 compute_cartesian_path 请求（计划时间戳更慢）
+  cartesian_radius_m: 0.20       # 这个距离以内必须用笛卡尔
+  cartesian_step_mm: 300         # 每次笛卡尔规划的直线长度（不是安全限制）
+  cartesian_dwell_s: 0.05        # 每段之间的停顿
+  cartesian_velocity: 0.03       # 速度缩放上限
+  clearance_min_mm: 8            # 点云第 20 近邻距离低于此值拒绝（抗噪声）
+  clearance_k: 20                # 用第 k 近邻而不是最近点
+  gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
+
+grasp_in_workpiece_frame:
+  # 2026-11-24 所有者亲手验证：夹爪夹住扶手（未抬起），记录当时 TCP 与工件位姿。
+  # 抓取点相对工件的固定位姿 —— 用它推导任意工件位姿下的抓取点，与坐标系约定无关：
+  #     grasp = T_工件实测 @ grasp_in_workpiece_frame
+  # 往返验证误差 0.000 mm（见 docs/manuals 第 43 条）。
+  translation: [-0.208788, 0.026625, 0.179313]
+  quaternion: [0.004255, -0.000836, -0.705708, 0.708489]
+  joints_deg_at_verification: [43.69, -124.52, -99.07, -46.3, 90.07, 55.7]
+  recorded_at: "2026-11-24T14:42"
+
+workpiece_reference:
+  xyz: [0.64553, 0.63131, 0.12028]
+  quat: [0.102586, 0.994711, 0.00393, -0.003203]
+  # 2026-11-24 所有者亲手验证抓取时的工件位姿（gripper 夹住扶手、未抬起）。
+  # 旧值 (0.5029, 0.6351, 0.1254) 与抓取常数隐含的位置差 144.6 mm，已过时。
+transit:
+- 0.95
+- 0.45
+- 0.55
+transit_q:
+- -0.4835
+- 0.8753
+- 0.0075
+- 0.0018
+staging:
+- 1.0748
+- -0.0122
+- 0.5252
+# 2026-11-29：按 11-27 目视结论取消 +10 mm 工具 x 偏置（INSERT_TOOL_X_BACKOFF_M=0.0），
+# 由当前 slot_origin 重算 pre_insert / insert / insert_q（平放）/ insert_tcp / insert_tcp_q；
+# A1（1.1706）vs 手摆 B（1.1625）待复工四步链目视最后定案。
+# 2026-12-01 真机目视定案（所有者）：旧值见 runtime/pose_archive/2026-12-01_作废位姿存档.json
+# 插入位 = 斜 10°、插到底；转正位 = 平放。两者位置不同（转平需退让），不可互相替代。
+pre_insert:     [1.109798, -0.044061, 0.473177]
+pre_insert_q:   [-0.005100, -0.996200, 0.000900, -0.087200]
+insert:         [1.170600, -0.045000, 0.028500]
+insert_q:       [-0.005100, -0.996200, 0.000900, -0.087200]
+straighten:     [1.164920, -0.044130, 0.028500]
+straighten_q:   [-0.006663, -0.999974, 0.002292, -0.001670]
+baseline:
+- 1.044
+- -0.011
+- 0.726
+baseline_q:
+- -0.059
+- 0.938
+- 0.06
+- 0.336
+grip_width_mm: 50.0
+grip_current: 0.1
+lift_total_mm: 155.0
+safe_clear_mm: 150.0
+extract_steps_mm: 20
+velocity_scale: 0.02
+assembly_velocity_scale: 0.01
+time_scale: 2.0
+dwell_sec: 1.0
+goal_tolerance: 0.002
+goal_joint_tolerance: 0.002
+max_chunks: 7
+# 2026-11-26：slot_origin 的 y 由 0.181709 修正为 0.145900。
+# 依据：RVS 的 slot 模型原点 = 夹具 CAD 原点 = **槽体顶面基准角点**（模板
+# slot_pointcloud20260127.ply 与 slot_fixture_collision.stl 的 z 最大值都是 0，
+# 且模板是夹具的子区域 → 同一坐标系）。师兄的固定变换
+# T_s_tcp = diag(-1,1,-1) + (-0.082, -0.193, -0.4125) 在该定义下成立。
+# 用所有者手摆的 S02.straighten（[1.1649,-0.0471,0.0285]）反算：
+#   slot = straighten - (-0.082,-0.193,-0.4125) = [1.2469, 0.1459, 0.4410]
+# 与原值差 (+5.3, -35.8, -2.2) mm —— x/z 正常，**y 差 36 mm**。
+# y 正是槽通道长轴方向（模板 y 跨度 474 mm），面内约束最弱的方向，
+# 与"插槽位姿每次差 40 mm"的观测一致。手册第 77 条。
+# 插槽**测量区域**包围盒（夹具坐标系，m）。来源：RVS 模板
+# slot_pointcloud20260127.ply（153×474×435 mm），与夹具 CAD 同坐标系。
+# 用途：取景检查只判断要测的这一块是否入画，而不是整个 745 mm 夹具的外缘——
+#       夹具外缘露不露与能不能测无关（2026-11-26 所有者指出）。
+slot_measure_bbox:
+  min: [-0.1431, -0.4300, -0.4350]
+  max: [0.0100, 0.0440, 0.0000]
+# 2026-11-26 23:30：slot_origin 改为**当次测量模板位姿的中位**（3 组极差 0.07 mm）。
+# 依据：所有者目视判定"插入位需往插槽方向(+x)移 10 mm 才能不紧绷"，
+#       而 手摆1.1625+10mm=1.1725 与 测量推导 1.1728 只差 0.32 mm →
+#       **测量链正确，手摆真值在 x 上偏了 10.3 mm**（勉强抓取、夹爪撑紧所致）。
+slot_origin:
+- 1.254780
+- 0.146230
+- 0.442680
+slot_origin_q:
+- -0.0016287871280747132
+- 0.004253108458370272
+- 0.003384045809911108
+- 0.9999839030478886
+box_in_slot:
+- 1.1635
+- 0.2032
+- 0.4423
+box_in_slot_q:
+- -0.0016
+- 0.0043
+- 0.0034
+- 1.0
+insert_tcp:
+- 1.17059
+- -0.048674
+- 0.031519
+insert_tcp_q:
+- -0.003384
+- 0.999984
+- -0.001629
+- -0.004253
+entrance_q:
+- -0.004
+- 0.997
+- -0.001
+- 0.083
+place_pre_grasp:
+- 0.7677
+- 0.4903
+- -0.0595
+place_grasp:
+- 0.8316
+- 0.5918
+- -0.0583
+place_grasp_q:
+- -0.4835
+- 0.8753
+- 0.0075
+- 0.0018
+environment:
+  thresholds:
+    slot_mm: 1.0
+    slot_deg: 0.5
+    workpiece_mm: 3.0
+    workpiece_deg: 1.0
+    min_points: 20000
+    max_age_h: 2.0
+  required: true
+verification:
+  pos_mm: 3.0
+  rot_rad: 0.01
+process_images: true
+observe:
+  workpiece_coarse:
+    xyz:
+    - 0.5886
+    - 0.3482
+    - 0.7075
+    quat:
+    - 0.2954
+    - -0.7023
+    - -0.2539
+    - -0.5958
+    check: ''
+  workpiece_fine:
+    xyz:
+    - 0.63539
+    - 0.33191
+    - 0.46905
+    quat:
+    - -0.4674
+    - 0.72884
+    - 0.27878
+    - 0.41546
+    check: python3 scripts/check_pose_stability.py --repeat 3 --weights ~/cs625_yolo_seg/runs/segment/runs/segment/box_slot_1280/weights/best.pt
+      --template "$HOME/cs625_rvs_archive/models_20261023/弹仓_装配导出.STL" && python3
+      scripts/grasp_from_measurement.py --measure --check --tol-mm 5 --tol-deg 1
+  tables:
+    xyz:
+    - 0.5886
+    - 0.3482
+    - 0.7075
+    quat:
+    - 0.2954
+    - -0.7023
+    - -0.2539
+    - -0.5958
+    check: python3 scripts/model_environment.py --out runtime/environment --verify-only
+  slot_coarse:
+    xyz:
+    - 0.7802
+    - -0.1458
+    - 0.7986
+    quat:
+    - 0.1834
+    - -0.8502
+    - -0.1133
+    - -0.4803
+    check: ''
+  # 2026-11-26 所有者定：**真正的插槽精观测位 = 示教 S0**（rvs_taught_views.S0，
+  # rvs_view_pose_frame=tcp 所以它就是 TCP 位姿）。旧的 0.7036/-0.0945/0.8146 是
+  # 六模式时代留下的远位姿（离插槽约 0.70 m），S0 只有约 0.32 m，近 0.38 m。
+  # 粗观测位 slot_coarse 不变（所有者明确）。
+  slot_fine:
+    xyz:
+    - 1.084404
+    - 0.04897
+    - 0.614883
+    quat:
+    - -0.0266
+    - -0.9304
+    - 0.0535
+    - -0.3617
+    check: python3 scripts/model_environment.py --out runtime/environment --verify-only
+  workpiece_coarse_efficient:
+    xyz:
+    - 0.6238
+    - 0.37375
+    - 0.50762
+    quat:
+    - -0.383818
+    - 0.748045
+    - 0.213452
+    - 0.497544
+    check: ''
+gripper_max_opening_mm: 50.0
+gripper_span_min_mm: 204.0
+gripper_span_max_mm: 246.57
+tool_flange_to_tcp_mm: 353.0
+tool_body_forward_from_flange_mm: 207.0
+tool_body_half_extent_xy_m: 0.1473
+tool_safety_note: The tool rigid body (incl. the motor protection seat) spans flange-frame
+  Z -7..+207 mm and X +/-147.3 mm after mounting rotation. Any TCP path whose z drops
+  below (table_top + 0.15) must run the envelope check scripts/check_tool_envelope.py
+  against BOTH measured table footprints and be executed slowly, in segments with
+  verification (2026-10-30 accident lesson).
+rvs_view_pose_frame: tcp
+rvs_taught_reference:
+  project: CS625_SlotBox_VisualGuidance_RVS20260627-01_WSL.rvs
+  project_mtime: 2026-11-02T20:17
+  r1_taught:
+  - - 1.256059
+    - 0.195993
+    - 0.442693
+  - - 1.232115
+    - 0.159616
+    - 0.443912
+  - - 1.189329
+    - 0.154476
+    - 0.444371
+  s0_taught:
+  - - 1.084404
+    - 0.04897
+    - 0.614883
+  - - 1.059446
+    - 0.025854
+    - 0.611218
+  r1_span_y_mm: 41.5
+rvs_taught_views:
+  S0:
+    position:
+    - 1.084404
+    - 0.04897
+    - 0.614883
+    quat:
+    - -0.0266
+    - -0.9304
+    - 0.0535
+    - -0.3617
+  S2:
+    position:
+    - 0.784368
+    - 0.292779
+    - 0.572254
+    quat:
+    - -0.5935
+    - 0.6472
+    - 0.2667
+    - 0.3971
+rvs_view_drift_warn_mm: 10.0
+rvs_view_drift_refuse_mm: 20.0
+teaching_observation_poses:
+  slot_coarse:
+    position:
+    - 0.7802
+    - -0.1458
+    - 0.7986
+    quat:
+    - 0.1834
+    - -0.8502
+    - -0.1133
+    - -0.4803
+  workpiece_coarse:
+    position:
+    - 0.5886
+    - 0.3482
+    - 0.7075
+    quat:
+    - 0.2954
+    - -0.7023
+    - -0.2539
+    - -0.5958
+teaching_observation_candidates:
+  a:
+    position:
+    - 0.3582
+    - 0.1511
+    - 0.4878
+    quat:
+    - 0.8719
+    - 0.3976
+    - 0.2609
+    - -0.1164
+    joints_deg:
+    - 120.7
+    - -18.8
+    - -119.2
+    - -120.6
+    - 58.6
+    - -21.5
+  b:
+    position:
+    - 0.3027
+    - 0.4273
+    - 0.4878
+    quat:
+    - 0.9164
+    - 0.2804
+    - 0.2738
+    - -0.0814
+    joints_deg:
+    - 101.0
+    - -51.4
+    - -122.5
+    - -82.0
+    - 59.6
+    - -26.9
+  c:
+    position:
+    - 0.3193
+    - 0.639
+    - 0.41
+    quat:
+    - 0.9064
+    - 0.2771
+    - 0.3055
+    - -0.0917
+    joints_deg:
+    - 97.4
+    - -71.1
+    - -123.9
+    - -56.4
+    - 57.2
+    - -32.1
+teaching_observation_baselines:
+  A:
+    note: 2026-11-04 重设：相机 z=0.758（旧 0.883）、距离 0.77 m（旧 0.93）、 俯角 46.7°；T2 实测 2/2
+      帧 0.9 mm（旧 A 连续 3 次失败）
+    position:
+    - 0.5313
+    - 0.4406
+    - 0.6737
+    quat:
+    - -0.4616
+    - 0.8075
+    - 0.0912
+    - 0.3559
+    joints_deg:
+    - 63.6
+    - -55.1
+    - -119.1
+    - -54.3
+    - 76.8
+    - 89.1
+  B:
+    note: promoted from a successful fine capture
+    position:
+    - 0.7279
+    - 0.4006
+    - 0.5731
+    quat:
+    - -0.5202
+    - 0.7091
+    - 0.2209
+    - 0.4217
+  C:
+    note: previous B (demoted)
+    position:
+    - 0.7253
+    - 0.4001
+    - 0.5721
+    quat:
+    - -0.519
+    - 0.709
+    - 0.2218
+    - 0.4228
+teaching_insert_end:
+  tcp:
+  - 1.1471
+  - -0.0551
+  - 0.0721
+  tcp_repeat:
+  - 1.1419
+  - -0.0561
+  - 0.071
+  quat:
+  - -0.0047
+  - -0.9961
+  - 0.0021
+  - -0.0881
+  flat_quat:
+  - 0.0048
+  - 1.0
+  - -0.0017
+  - 0.0008
+  formula_end_tcp:
+  - 1.1362
+  - -0.0547
+  - 0.0324
+  depth_below_fixture_mm: 371
+  travel_along_tool_mm: 352
+  verdict: protective stop under the single-direction strategy; NOT the physical bottom
+  owner_correction: '2026-11-05: this depth is not the physical bottom -- the part
+    jammed because the rotation space had closed; the real strategy rotates about
+    x while inserting'
+  repeatability_mm: 1.1
+  obstructions: workpiece touches the slot bottom AND two side walls at this depth
+  stamp: '2026-11-04T16:42:00'
+teaching_insert_lateral_shift:
+  total_mm: 45.5
+  increments_mm:
+  - 8.0
+  - 5.0
+  - 27.5
+  - 5.0
+  axis: world -x (toward the robot base)
+  stamp: '2026-11-04T16:20:00'
+teaching_rotation_policy:
+  step_deg: 1.5
+  max_step_deg: 1.5
+  note: rotate only after backing the gripper out of the slot; 2 deg was already too
+    much
+  stamp: '2026-11-04T17:00:00'
+teaching_assembly_strategy:
+  early_rotation:
+    axis: world x
+    note: rotate about x during the early insert stage to gain a looser region
+  angle_space_shrinks: as depth grows the free rotation space closes to almost nothing
+  steady_free_rotation_deg:
+  - 0.5
+  - 1.0
+  at_bottom:
+    motion: lateral y sweep
+    side_gap_mm: 2.0
+    note: the two side gaps unbalance easily; use that to widen the clearance
+  verdict: this sequence is what completes the assembly; position accuracy alone cannot
+  stamp: '2026-11-05T16:48:00'
+teaching_grasp_geometry:
+  surface_clearance_mm: 10.0
+  clearance_scope:
+  - grasp
+  - pre_insert
+  - insert
+  - straighten
+  clearance_axis: tool x (retract)
+  snap_grasp_vertical: true
+  snap_note: tool z axis forced to world -z, measured yaw kept; costs the measured
+    0.8 deg
+  why: RVS box attitude is ~0.8 deg off vertical and the gripper's motor-protection
+    seat then clips the workpiece groove; 1.5, 3 and 6 mm all failed on 2026-11-05
+  stamp: '2026-11-05T21:34:00'
+teaching_slot_reference:
+  slot:
+  - 1.219397
+  - 0.138884
+  - 0.444411
+  slot_quat:
+  - -0.001664
+  - -0.000814
+  - -0.004822
+  - 0.999987
+  source: manual verified pose 2026-11-04, chain shifted 45.5 mm toward the robot
+    in x
+  stamp: '2026-11-07T19:40:00'
+workpiece_focus:
+- 0.85
+- 0.65
+- 0.13
+- 0.3
+workpiece_bbox:
+- -0.4358
+- -0.022
+- -0.24
+- 0.0188
+- 0.109
+- 0.225
+workpiece_zero_quat:
+- 0.013381
+- 0.999888
+- 0.004504
+- 0.005061
+# 2026-11-20 所有者指定：一键回位用的"J4 停车位姿"。
+# 用途：J4 抱闸失效期间，把腕部停在一个指定的角度，减少断电后 J4 自由摆动带来的风险。
+# 记录方式：所有者在场确认位置后，由 scripts/record_j4_park_pose.py 写入（含 TCP 复核）。
+# 一键回位见 scripts/goto_park_pose.py（--execute，VS Code 任务 ⑪）；
+#   工件粗观测位的一键回位见 scripts/goto_workpiece_coarse.py（任务 ⑬）。
+j4_park_pose:
+  recorded_at: "2026-11-20T14:29"
+  j4_deg: -80.53
+  joints_deg:
+  - 34.29      # shoulder_pan_joint
+  - -69.94      # shoulder_lift_joint
+  - -148.29      # elbow_joint
+  - -80.53      # wrist_1_joint
+  - 104.75      # wrist_2_joint
+  - 78.41      # wrist_3_joint
+  tcp:
+  - 0.15570
+  - 0.05791
+  - 0.06194
+  quat:
+  - 0.345071
+  - -0.897120
+  - -0.073481
+  - 0.265900
+  note: J4 停车位姿：J4 转轴与重力平行，断电后重力不会带动 J4；
+    一键回位见 scripts/goto_park_pose.py（VS Code 任务 ⑪）。
+
+workpiece_views:
+  "-44@20261120":
+    yaw_deg: -44.4
+    tier: 1
+    tcp:
+    - 0.6219
+    - 0.72699
+    - 0.53932
+    quat:
+    - 0.161296
+    - -0.896521
+    - -0.077689
+    - -0.405213
+    empirical_coverage: 0.967
+    reference_measurement: runtime/measurements/workpiece_at_m45_fine_b.json
+    note: "2026-11-20 精拍登记：覆盖 0.967，可信组 3/3，重复性 0.24 mm / 0.064°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.73996
+      - 0.85226
+      - 0.12241
+      quaternion:
+      - 0.389845
+      - 0.920868
+      - 0.003248
+      - -0.003566
+  "-36@20261120":
+    yaw_deg: -36.1
+    tier: 1
+    tcp:
+    - 0.62366
+    - 0.66348
+    - 0.54439
+    quat:
+    - 0.158164
+    - -0.895094
+    - -0.082062
+    - -0.408726
+    empirical_coverage: 0.972
+    reference_measurement: runtime/measurements/workpiece_at_m35_fine4.json
+    note: "2026-11-20 精拍登记：覆盖 0.972，可信组 3/3，重复性 0.14 mm / 0.039°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.70631
+      - 0.80265
+      - 0.12206
+      quaternion:
+      - 0.32234
+      - 0.946608
+      - 0.003981
+      - -0.003645
+  "-29@20261120":
+    yaw_deg: -28.6
+    tier: 1
+    tcp:
+    - 0.61583
+    - 0.60935
+    - 0.54281
+    quat:
+    - 0.215691
+    - -0.882336
+    - -0.108601
+    - -0.40394
+    empirical_coverage: 0.976
+    reference_measurement: runtime/measurements/workpiece_at_m30_fine2.json
+    note: "2026-11-20 精拍登记：覆盖 0.976，可信组 3/3，重复性 0.41 mm / 0.045°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.68042
+      - 0.75854
+      - 0.12133
+      quaternion:
+      - 0.260145
+      - 0.965551
+      - 0.004545
+      - -0.003942
+  "-19@20261120":
+    yaw_deg: -18.8
+    tier: 1
+    tcp:
+    - 0.61761
+    - 0.5364
+    - 0.54204
+    quat:
+    - 0.28952
+    - -0.86094
+    - -0.142362
+    - -0.39331
+    empirical_coverage: 0.975
+    reference_measurement: runtime/measurements/workpiece_at_m20_fine_d.json
+    note: "2026-11-20 精拍登记：覆盖 0.975，可信组 3/3，重复性 0.3 mm / 0.043°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.65673
+      - 0.69365
+      - 0.1207
+      quaternion:
+      - 0.17658
+      - 0.984264
+      - 0.005122
+      - -0.004206
+  "-9@20261120":
+    yaw_deg: -8.8
+    tier: 1
+    tcp:
+    - 0.69184
+    - 0.47635
+    - 0.58763
+    quat:
+    - -0.33236
+    - 0.830613
+    - 0.08427
+    - 0.438769
+    empirical_coverage: 0.968
+    reference_measurement: runtime/measurements/workpiece_at_m10_fine.json
+    note: "2026-11-20 精拍登记：覆盖 0.968，可信组 3/3，重复性 0.3 mm / 0.13°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.64471
+      - 0.62028
+      - 0.1208
+      quaternion:
+      - 0.090402
+      - 0.995887
+      - 0.004265
+      - -0.004341
+  "0@20261120":
+    yaw_deg: 0.2
+    tier: 1
+    tcp:
+    - 0.70966
+    - 0.42575
+    - 0.58766
+    quat:
+    - -0.395805
+    - 0.80232
+    - 0.11806
+    - 0.430908
+    empirical_coverage: 0.975
+    reference_measurement: runtime/measurements/workpiece_at_zero3_fine_b.json
+    note: "2026-11-20 精拍登记：覆盖 0.975，可信组 3/3，重复性 0.17 mm / 0.098°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.64113
+      - 0.55882
+      - 0.12049
+      quaternion:
+      - 0.01133
+      - 0.999917
+      - 0.004674
+      - -0.003996
+  "+13@20261120":
+    yaw_deg: 13.2
+    tier: 1
+    tcp:
+    - 0.74711
+    - 0.18444
+    - 0.59582
+    quat:
+    - 0.299133
+    - -0.84315
+    - -0.246251
+    - -0.372798
+    empirical_coverage: 0.985
+    reference_measurement: runtime/measurements/workpiece_at_plus13_orbit_fine.json
+    note: "2026-11-20 精拍登记：覆盖 0.985，可信组 3/3，重复性 0.22 mm / 0.076°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.6583
+      - 0.46399
+      - 0.1175
+      quaternion:
+      - -0.101289
+      - 0.994847
+      - 0.00419
+      - 0.00169
+  "+18@20261120":
+    yaw_deg: 18.3
+    tier: 1
+    tcp:
+    - 0.8006
+    - 0.20743
+    - 0.59582
+    quat:
+    - 0.383515
+    - -0.808269
+    - -0.282968
+    - -0.345755
+    empirical_coverage: 0.954
+    reference_measurement: runtime/measurements/workpiece_at_plus20_fine.json
+    note: "2026-11-20 精拍登记：覆盖 0.954，可信组 3/3，重复性 0.24 mm / 0.155°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.66614
+      - 0.44474
+      - 0.11658
+      quaternion:
+      - -0.145445
+      - 0.989342
+      - 0.006865
+      - 0.000972
+  "+23@20261120":
+    yaw_deg: 23.3
+    tier: 1
+    tcp:
+    - 0.8006
+    - 0.20743
+    - 0.59582
+    quat:
+    - 0.383515
+    - -0.808269
+    - -0.282968
+    - -0.345755
+    empirical_coverage: 0.981
+    reference_measurement: runtime/measurements/workpiece_at_plus25_fine.json
+    note: "2026-11-20 精拍登记：覆盖 0.981，可信组 2/3，重复性 0.24 mm / 0.028°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.68552
+      - 0.39653
+      - 0.11619
+      quaternion:
+      - -0.188834
+      - 0.981987
+      - 0.006583
+      - 0.00071
+  "+27@20261120":
+    yaw_deg: 26.7
+    tier: 1
+    tcp:
+    - 0.8006
+    - 0.20743
+    - 0.59582
+    quat:
+    - 0.383515
+    - -0.808269
+    - -0.282968
+    - -0.345755
+    empirical_coverage: 0.983
+    reference_measurement: runtime/measurements/workpiece_at_plus30_v5.json
+    note: "2026-11-20 精拍登记：覆盖 0.983，可信组 2/3，重复性 0.3 mm / 0.08°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.68819
+      - 0.38914
+      - 0.11574
+      quaternion:
+      - -0.217565
+      - 0.976018
+      - 0.006889
+      - 0.002692
+  "0@20261119":
+    yaw_deg: 0.0
+    tier: 2
+    tcp:
+    - 0.63546
+    - 0.32806
+    - 0.46654
+    quat:
+    - 0.470232
+    - -0.731014
+    - -0.275026
+    - -0.410927
+    empirical_coverage: 0.954
+    reference_measurement: runtime/measurements/workpiece_at_0_fine.json
+    note: "2026-11-19 精拍登记：覆盖 0.954，可信组 3/3，重复性 0.3 mm / 0.022°，相机位姿来自 /tcp_pose_broadcaster/pose"
+    validated: true
+    # 2026-11-20 所有者：这是 11-19 的试拍，归入旧示教位（tier 2）；
+    # 今天重拍后的才是新示教位。
+    # 该站位精拍时的工件位姿（摆放检查/复核用）
+    workpiece_pose:
+      translation:
+      - 0.64306
+      - 0.49546
+      - 0.11839
+      quaternion:
+      - 0.013378
+      - 0.999892
+      - 0.005618
+      - -0.002419
+  # 站位表字段（2026-11-19 所有者定）：
+  #   tcp/quat              已验证的相机绝对位姿（执行目标）
+  #   yaw_deg               【可选】该站位的设计偏角；新拍站位若与已有角度撞名
+  #                         （如 '+30@20261120'）必须写这个字段
+  #   tier                  【可选】优先级：1 = 新拍的首选站位；缺省 2 = 既有站位（兜底）
+  #   empirical_coverage    【可选】该站位验证时实测的 ICP 覆盖率（选站主判据）
+  #   reference_measurement 【可选】该站位验证时的工件测量文件（摆放检查用）
+  #   validated             缺省 true；false 表示不参与自动选站
+  # 选站顺序：容差内 → tier 升序 → 有实测覆盖率优先 → 覆盖率高优先 → 偏角误差 → delta
+  '0':
+    # 该站位验证时实测的 ICP 覆盖率：选站的主判据（2026-11-19 所有者定）
+    empirical_coverage: 0.991
+    # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
+    reference_measurement: runtime/measurements/workpiece_zero.json
+    tcp:
+    - 0.63546
+    - 0.32805
+    - 0.46654
+    quat:
+    - 0.470235
+    - -0.731014
+    - -0.275024
+    - -0.410926
+    note: 2026-11-13 复测通过：0.22 mm / 0.074°，覆盖率 0.976，3 组 3 平面、扶手 0.85–0.89（前次 11-12
+      为 0.37 mm / 0.065°）
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+  # 2026-11-14 所有者：覆盖范围由 -42..+23 扩到 -45..+25（tolerance 12 -> 15）。
+  # 站位离工件越远，相对视角推导与存储位姿的差越大（12-15 度约 90-120 mm），
+  # 所以一致性门（默认 200 mm，见 nbv_from_reference --family-gate-mm）
+  # 必须明显大于这个几何位移；超出 near_tolerance_deg 只作告警。
+  # 真被搬走 200 mm 以上仍会被判 station_moved 并拒绝自动换位。
+  tolerance_deg: 15.0
+  near_tolerance_deg: 12.0
+  '-23':
+    tcp:
+    - 0.5328
+    - 0.4508
+    - 0.4578
+    quat:
+    - 0.31376
+    - -0.813939
+    - -0.19014
+    - -0.45045
+    note: 2026-11-13 由 0° 相对视角推导并实测通过（0.30 mm / 0.059°，3 组 3 平面，扶手 0.91–0.93）
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+  '-30':
+    # 该站位验证时实测的 ICP 覆盖率：选站的主判据（2026-11-19 所有者定）
+    empirical_coverage: 0.972
+    # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
+    reference_measurement: runtime/measurements/workpiece_minus30.json
+    tcp:
+    - 0.5107
+    - 0.4957
+    - 0.4573
+    quat:
+    - 0.264978
+    - -0.830905
+    - -0.166741
+    - -0.45998
+    note: 2026-11-13 由 0° 相对视角推导并实测通过（0.28 mm / 0.052°，3 组 3 平面，扶手 0.91–0.92）
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+  '-45':
+    # 2026-11-13 实测：3 平面/扶手 0.90–0.92，但平移重复性 1.3 mm（未过 1.0 mm 门）
+    # → 自动选站不使用；需要大角度时由所有者判断后手动摆位
+    validated: false
+    tcp:
+    - 0.4836
+    - 0.5806
+    - 0.4593
+    quat:
+    - 0.16949
+    - -0.8569
+    - -0.11223
+    - -0.4737
+    note: 2026-11-13 相对视角推导 + 实测：3 平面/扶手 0.90–0.92，但平移重复性 1.3 mm（未过 1.0 mm 门），待优化
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 4 --prior runtime/measurements/workpiece_coarse.json
+     
+  '-16':
+    # 该站位验证时实测的 ICP 覆盖率：选站的主判据（2026-11-19 所有者定）
+    empirical_coverage: 0.967
+    # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
+    reference_measurement: runtime/measurements/workpiece_minus15.json
+    tcp:
+    - 0.5389
+    - 0.3808
+    - 0.4568
+    quat:
+    - 0.37044
+    - -0.7863
+    - -0.23062
+    - -0.4374
+    note: 2026-11-13 相对视角推导（工件 yaw −16.0°）实测通过：0.46 mm / 0.102°，覆盖率 0.967，3 组 3 平面，扶手
+      0.90
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+  '+11':
+    # 该站位验证时实测的 ICP 覆盖率：选站的主判据（2026-11-19 所有者定）
+    empirical_coverage: 0.967
+    # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
+    reference_measurement: runtime/measurements/workpiece_left8.json
+    family: taught
+    tcp:
+    - 0.728
+    - 0.338
+    - 0.625
+    quat:
+    - 0.274994
+    - -0.821645
+    - -0.278388
+    - -0.414462
+    note: 2026-11-13 所有者手动摆位；配合粗观测先验剔除错误分支后实测通过：0.17 mm / 0.063°，覆盖率 0.982，3 组 3 平面（扶手约
+      0.80）。注意：该视角单靠多起点会频繁落到错误分支，必须先有粗位姿先验。
+      family=taught 表示这是所有者手摆的独立站位（不是 0° 相对视角族），选站时不与
+      0° 推导做一致性门。
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+  +11_left8:
+    # 该站位验证时实测的 ICP 覆盖率：选站的主判据（2026-11-19 所有者定）
+    empirical_coverage: 0.967
+    # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
+    reference_measurement: runtime/measurements/workpiece_left8.json
+    family: taught
+    tcp:
+    - 0.7904
+    - 0.28709
+    - 0.6251
+    quat:
+    - 0.274994
+    - -0.821645
+    - -0.278388
+    - -0.414462
+    note: 2026-11-13 在 +11° 基础上向画面左侧平移 8 cm：0.33 mm / 0.168°，覆盖率 0.967，扶手 0.831–0.836（比原位
+      0.80 更好）
+      family=taught 同上：独立示教站位，不与 0° 推导做一致性门。
+    validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
+      --groups 3 --prior runtime/measurements/workpiece_coarse.json
+workspace_bounds:
+  x:
+  - 0.3
+  - 1.1
+  y:
+  - 0.1
+  - 0.9
+  z:
+  - -0.08
+  - 0.95
+  zones:
+    workpiece:
+      x: [0.30, 1.10]
+      y: [0.10, 0.90]
+      z: [-0.08, 0.95]
+    slot:
+      x: [0.72, 1.25]
+      y: [-0.16, 0.16]
+      z: [-0.02, 0.95]
+    park:
+      x: [0.10, 0.35]
+      y: [-0.10, 0.20]
+      z: [0.00, 0.40]
+    # 2026-12-02 所有者：拆换夹爪 / 加装 KWR75 用的易拆装位单独成一区。
+    # 该位姿由所有者亲手摆放并记录于 runtime/tool_change_pose.json
+    # （TCP [0.7906, -0.2442, 0.0761]，工具 z 近竖直向下），明显在 workpiece/slot/park 之外，
+    # 因此必须显式开区，否则"一键回位"会被工作空间闸拒绝。
+    # 边界留出安全余量：x 0.60–1.00、y −0.45–0.05、z −0.05–0.35。
+    tool_change:
+      x: [0.60, 1.00]
+      y: [-0.45, 0.05]
+      z: [-0.05, 0.35]
+  note: TCP 必须落在作业空间分区（workpiece / slot / park / tool_change）内；框外一律拒绝（仍拦截 y=-0.17 越界）。
+    2026-11-29 扩增 zones 覆盖插槽侧（含 S0 / pre_insert / insert）与停车位，取消正常换位对 --allow-outside-tcp-box 的依赖。
+efficient_start_pose:
+  xyz:
+  - 0.6238
+  - 0.37375
+  - 0.50762
+  quat:
+  - -0.383818
+  - 0.748045
+  - 0.213452
+  - 0.497544
+  note: 2026-11-13 所有者确认：效率模式的起点 = 工件粗观测基准点位（仅限效率模式，不影响示教）
