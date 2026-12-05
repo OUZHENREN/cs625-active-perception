@@ -12,12 +12,13 @@ cs625_camera_extrinsics:
       out along the flange +Z'
     note: camera_link is the DEPTH eye in the ROS body convention, so the Gazebo rgbd_camera
       on camera_link coincides exactly with camera_depth_optical_frame; camera_color_*
-      is the second stereo eye relative to camera_link. Regenerate with scripts/camera_extrinsics.py;
-      do not hand-edit.
+      is the second stereo eye relative to camera_link. 2026-12-05 CAD-shifted +22.5 mm along
+      flange +Z for KWR75 + dual adapter stack; regenerate via scripts/camera_extrinsics.py
+      after physical hand-eye recalibration.
     camera_mount_xyz:
     - 0.096754
     - 0.017803
-    - 0.097328
+    - 0.119828
     camera_mount_rpy:
     - 3.049945177808
     - -1.568363463268
@@ -38,14 +39,14 @@ cs625_camera_extrinsics:
     color_optical_in_flange:
     - 0.09695
     - 0.042212
-    - 0.09754
+    - 0.12004
     - -0.00070265359
     - 0.01370265359
     - -1.58367265359
     depth_optical_in_flange:
     - 0.096754
     - 0.017803
-    - 0.097328
+    - 0.119828
     - 0.00242265359
     - 0.00022265359
     - -1.58038265359

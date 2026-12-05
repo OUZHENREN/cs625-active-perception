@@ -40,7 +40,10 @@ def _compose(context):
     moveit_package = LaunchConfiguration("moveit_config_package").perform(context)
     semantic_package = LaunchConfiguration("semantic_package").perform(context)
     semantic_file = LaunchConfiguration("semantic_file").perform(context)
+    controllers_package = LaunchConfiguration("moveit_controllers_package").perform(context)
     controllers_file = LaunchConfiguration("moveit_controllers_file").perform(context)
+    runtime_config_package = LaunchConfiguration("runtime_config_package").perform(context)
+    sim_controllers_file = LaunchConfiguration("controllers_file").perform(context)
     sensors_file = LaunchConfiguration("sensors_config").perform(context)
     rviz_config = LaunchConfiguration("moveit_rviz_config").perform(context)
 
@@ -52,7 +55,10 @@ def _compose(context):
     kinematics_path = str(moveit_share / "config" / "kinematics.yaml")
     joint_limits_path = str(moveit_share / "config" / "joint_limits.yaml")
     trajectory_path = _resolve_share_file(
-        moveit_package, f"config/{controllers_file}"
+        controllers_package, f"config/{controllers_file}"
+    )
+    sim_controllers_path = _resolve_share_file(
+        runtime_config_package, f"config/{sim_controllers_file}"
     )
 
     robot_mappings = {
@@ -74,6 +80,7 @@ def _compose(context):
         "initial_positions_file": LaunchConfiguration("initial_positions_file").perform(context),
         "sim_gazebo": "false",
         "sim_ignition": "true",
+        "simulation_controllers": sim_controllers_path,
     }
     semantic_mappings = {
         "name": "cs625",
@@ -206,8 +213,23 @@ def generate_launch_description():
                 description="Application SRDF preserving the senior arm semantics plus gripper pairs.",
             ),
             DeclareLaunchArgument(
+                "moveit_controllers_package",
+                default_value="cs625_bringup",
+                description="Package containing the simulation MoveIt controller mapping.",
+            ),
+            DeclareLaunchArgument(
                 "moveit_controllers_file",
-                default_value="cs625_moveit_controllers.yaml",
+                default_value="sim_moveit_controllers.yaml",
+            ),
+            DeclareLaunchArgument(
+                "runtime_config_package",
+                default_value="cs625_bringup",
+                description="Simulation ros2_control YAML package forwarded to xacro.",
+            ),
+            DeclareLaunchArgument(
+                "controllers_file",
+                default_value="sim_controllers.yaml",
+                description="Simulation ros2_control YAML file forwarded to xacro.",
             ),
             DeclareLaunchArgument(
                 "sensors_config",

@@ -34,12 +34,13 @@ from scipy.spatial.transform import Rotation as R
 
 sys.stdout.reconfigure(line_buffering=True)
 
-# box origin relative to the TCP link while grasped (metres)
+# box origin relative to the 2026-12-05 upgraded TCP link while grasped (metres)
+# T_tcp_new_box = T_tcp_pivot @ T_pivot_box
 T_LINK_BOX = np.array(
     [
-        [-1.0, 0.0, 0.0, -0.009],
+        [-1.0, 0.0, 0.0, -0.0245],
         [0.0, 1.0, 0.0, 0.215],
-        [0.0, 0.0, -1.0, -0.411],
+        [0.0, 0.0, -1.0, -0.135],
         [0.0, 0.0, 0.0, 1.0],
     ]
 )

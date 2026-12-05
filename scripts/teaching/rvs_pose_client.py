@@ -127,11 +127,10 @@ def flange_pose(node: Node) -> tuple[list[float], list[float]] | None:
     return None
 
 
-# URDF (cs625_active_perception.urdf.xacro): flange -> tool0 is identity, and the
-# controller TCP (my_end_effector_link) sits at this offset in the flange frame.
-# RVS is fed `tool0`, the tcp_pose_broadcaster topic carries the TCP, so the two
-# differ by exactly this vector.
-FLANGE_TO_TCP = (-0.046, 0.0, 0.353)
+# URDF (cs625_active_perception.urdf.xacro, 2026-12-05 upgrade):
+# controller TCP (my_end_effector_link) sits at (-30.5, 0, 99.5) mm in the flange frame.
+# RVS expects flange coordinates while /tcp_pose_broadcaster/pose carries the TCP.
+FLANGE_TO_TCP = (-0.0305, 0.0, 0.0995)
 
 
 def tcp_to_tool0(xyz_mm: list[float], rpy_deg: list[float]) -> list[float]:

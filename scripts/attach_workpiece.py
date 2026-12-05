@@ -113,7 +113,10 @@ def attached_object(mesh: Mesh) -> AttachedCollisionObject:
     obj.mesh_poses.append(pose_msg(*attach_pose()))
     obj.operation = CollisionObject.ADD
     attached.object = obj
-    attached.touch_links = [ATTACHED_LINK]
+    attached.touch_links = [
+        ATTACHED_LINK, "tool0", "ft_sensor", "upper_adapter_link",
+        "gripper_left_finger_link", "gripper_right_finger_link",
+    ]
     return attached
 
 
@@ -125,7 +128,10 @@ def detach_object() -> AttachedCollisionObject:
     obj.header.frame_id = ATTACHED_LINK
     obj.operation = CollisionObject.REMOVE
     attached.object = obj
-    attached.touch_links = [ATTACHED_LINK]
+    attached.touch_links = [
+        ATTACHED_LINK, "tool0", "ft_sensor", "upper_adapter_link",
+        "gripper_left_finger_link", "gripper_right_finger_link",
+    ]
     return attached
 
 

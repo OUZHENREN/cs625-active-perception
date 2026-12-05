@@ -42,8 +42,9 @@ BOX_STL = os.environ.get(
 SCALE = 1.00
 LINK = "my_end_effector_link"
 
-# grasp-time relation between the TCP link and the workpiece origin
-TCP_GRASP = np.array([0.8289, 0.5876, -0.0583])
+# grasp-time relation between the 2026-12-05 upgraded TCP link and the workpiece origin
+# (shifted from pre-upgrade 353 mm TCP by inv(T_tcp_pivot) = (+0.0155, 0, -0.2760) in TCP frame)
+TCP_GRASP = np.array([0.8218, 0.5704, 0.2175])
 TCP_GRASP_Q = (-0.4835, 0.8753, 0.0075, 0.0018)
 BOX_P = np.array([0.653422, 0.703592, 0.355183])
 BOX_Q = (
@@ -168,7 +169,7 @@ def main() -> int:
     # robot links that physically sit inside that gap must be exempt from
     # self-collision with the box (equivalent to the senior touch_links).
     link_names = [
-        "my_end_effector_link", "flange", "tool0",
+        "my_end_effector_link", "flange", "upper_adapter_link", "ft_sensor", "tool0",
         "wrist_1_link", "wrist_2_link", "wrist_3_link",
         "gripper_base_link", "gripper_left_finger_link", "gripper_right_finger_link",
     ]

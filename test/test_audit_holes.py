@@ -173,13 +173,14 @@ def test_view_pose_to_tcp_is_identity_for_tcp(teach):
     assert quat == [-0.0404, -0.9275, 0.0572, -0.3671]
 
 
-def test_flange_conversion_shifts_353mm(teach):
-    """Even when not in force, the conversion must be the documented 353 mm."""
+def test_flange_conversion_shifts_by_configured_tcp(teach):
+    """Even when not in force, the conversion must match the 2026-12-05 TCP (-30.5, 0, 99.5) mm."""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
     rotation = R.from_quat([0.0, 0.0, 0.0, 1.0]).as_matrix()
     shifted = np.array([0.0, 0.0, 0.0]) + rotation @ np.array(teach.FLANGE_TO_TCP)
-    np.testing.assert_allclose(np.linalg.norm(shifted), 0.356, atol=0.005)
+    np.testing.assert_allclose(shifted, [-0.0305, 0.0, 0.0995], atol=1e-9)
+    np.testing.assert_allclose(np.linalg.norm(shifted), 0.10407, atol=0.001)
 
 
 # --- slot attitude ambiguity (2026-11-03) ---------------------------------------
@@ -240,14 +241,19 @@ def test_effort_thresholds_are_margins_over_the_live_baseline():
 def test_view_drift_matches_session_bias(teach):
     """The same fixed slot's coarse output drifted 39 mm between sessions.
 
-    Historical replay: 10-30's T0 sits 0.5 mm from the taught S0 (pass);
-    2026-11-03's T0 sits 39.4 mm (must trip the >20 mm refusal).  The refusal
-    itself lives at the S0 call site in the sequence.
+    Historical replay (converted to 2026-12-05 upgraded TCP via inv(T_tcp_pivot)):
+    10-30's T0 sits 0.5 mm from the taught S0 (pass); 2026-11-03's T0 sits ~39 mm
+    (must trip the >20 mm refusal).
     """
-    ok = teach.view_drift_mm("S0", [1.0841, 0.0490, 0.6145],
-                             [-0.0266, -0.9304, 0.0535, -0.3617])
-    bad = teach.view_drift_mm("S0", [1.0785, 0.0101, 0.6172],
-                              [-0.0404, -0.9275, 0.0572, -0.3671])
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    shift = np.array([0.0155, 0.0, -0.2760])
+    q_ok = [-0.0266, -0.9304, 0.0535, -0.3617]
+    q_bad = [-0.0404, -0.9275, 0.0572, -0.3671]
+    p_ok = (np.array([1.0841, 0.0490, 0.6145]) + R.from_quat(q_ok).as_matrix() @ shift).tolist()
+    p_bad = (np.array([1.0785, 0.0101, 0.6172]) + R.from_quat(q_bad).as_matrix() @ shift).tolist()
+    ok = teach.view_drift_mm("S0", p_ok, q_ok)
+    bad = teach.view_drift_mm("S0", p_bad, q_bad)
     assert ok < 1.0
     assert bad > 20.0
     # unknown command -> no reference -> None (not a crash)

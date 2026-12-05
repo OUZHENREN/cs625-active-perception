@@ -232,16 +232,16 @@ def generate_launch_description() -> LaunchDescription:
             # launch，不再是六模式仿真的默认；要显式切回仍可传参数，不删任何文件。
             DeclareLaunchArgument(
                 "description_package",
-                default_value="eli_cs_robot_description",
+                default_value="cs625_ap_description",
                 description=(
-                    "Robot description package. 默认 = 真机 RViz 那份厂商描述"
-                    "（含相机安装座/相机的 CAD）；传 cs625_ap_description 可切回"
-                    "仓库包装层做对比。"
+                    "Robot description package. 默认 = 2026-12-05 升级后的完整新末端模型"
+                    "（upper_adapter_link + KWR75 ft_sensor + tool0_20261205 + 双手指）；"
+                    "传 eli_cs_robot_description 可切回旧厂商模型做留档对照。"
                 ),
             ),
             DeclareLaunchArgument(
                 "description_file",
-                default_value="cs625.urdf.xacro",
+                default_value="cs625_active_perception.urdf.xacro",
                 description="Robot description xacro inside that package's urdf/ directory.",
             ),
             OpaqueFunction(function=_compose),

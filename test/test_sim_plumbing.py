@@ -156,7 +156,7 @@ def test_world_sim_config_is_minimal_and_matches_controller():
         "world": "sim",
         "sim_workpiece_model": "shielding_module",
         "goal_joint_tolerance": 0.002,
-        "sim_gripper_stroke_m": 0.0115,
+        "sim_gripper_stroke_m": 0.003285,
     }
 
     controllers = yaml.safe_load(SIM_CONTROLLERS_CONFIG.read_text(encoding="utf-8"))

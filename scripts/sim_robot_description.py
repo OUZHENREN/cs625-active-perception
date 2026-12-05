@@ -142,9 +142,8 @@ def inject_plugin_gain(xml: str, gain: float) -> str:
     """
 
     element = f"<position_proportional_gain>{gain:g}</position_proportional_gain>"
-    if "position_proportional_gain" in xml.split("<plugin")[-1][:2000] and \
-            re.search(r"<plugin[^>]*gz_ros2_control[^>]*>(?:(?!</plugin>).)*?"
-                      r"position_proportional_gain", xml, re.S):
+    if re.search(r"<plugin[^>]*gz_ros2_control[^>]*>(?:(?!</plugin>).)*?"
+                 r"position_proportional_gain", xml, re.S):
         return xml  # 插件块里已经有了
     m = re.search(
         r'(<plugin[^>]*name="gz_ros2_control::GazeboSimROS2ControlPlugin"[^>]*>)'
@@ -198,15 +197,21 @@ def inject_tool_collision_proxy(xml: str, size: str, origin: str) -> str:
             "tool0），跳过工具碰撞代理（仿真里会保留张开态碰撞，进槽可能顶工件）\n")
         return xml
     body = m.group(2)
-    # 2026-11-29 修复：DEFAULT_PROXY_ORIGIN="0 0 -0.253" 是按 my_end_effector_link (z=+0.353)
-    # 写的；若退回 tool0（位于法兰 z=0），中心必须改为 "0 0 0.100"（覆盖法兰 z=[-0.007, +0.207]），
-    # 否则盒子会被塞进腕部/前臂内部。
+    # 2026-12-05 更新：新 URDF 里 tool0 位于 KWR75 工具端面（flange Z=+45 mm），
+    # 实测 tool0_20261205_collision.stl 占 tool0 局部 Z [-0.0070, +0.1845] m（长 191.5 mm，
+    # 中心 +0.08875 m，对应 flange Z [38.0, 229.5] mm）。旧退回值 0 0 0.100 / 0.214 会
+    # 比真实末端多前伸 22.5 mm（到 flange Z=252 mm），故同步对齐新 tool0 尺寸。
     effective_origin = (
-        "0 0 0.100"
+        "0 0 0.08875"
         if matched_suffix == "tool0" and origin.strip() == DEFAULT_PROXY_ORIGIN
         else origin
     )
-    box = TOOL_COLLISION_PROXY.format(origin=effective_origin, size=size)
+    effective_size = (
+        "0.060 0.140 0.1915"
+        if matched_suffix == "tool0" and size.strip() == DEFAULT_PROXY_SIZE
+        else size
+    )
+    box = TOOL_COLLISION_PROXY.format(origin=effective_origin, size=effective_size)
     new_body, count = re.subn(r"<collision>.*?</collision>", box, body, count=1,
                               flags=re.S)
     if count == 0:
@@ -239,6 +244,8 @@ def strip_camera_collision(xml: str) -> str:
     在 stderr 说一句（不猜、不静默改别的 link）。
     """
 
+    if re.search(r'<link\s+name="([^"]*camera_link)"\s*/>', xml):
+        return xml
     m = re.search(r'<link\s+name="([^"]*camera_link)"\s*>(.*?)</link>', xml, re.S)
     if not m:
         sys.stderr.write(

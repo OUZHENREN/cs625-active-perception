@@ -42,12 +42,12 @@ sys.stdout.reconfigure(line_buffering=True)
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 STORE = REPO / "runtime" / "slot_reference.json"
-PRE_INSERT_BACKOFF_M = 0.350
-TILT_DEG = -10.0
-T_S_TCP = np.array([[-1.0, 0.0, 0.0, -0.082],
-                    [0.0, 1.0, 0.0, -0.193],
-                    [0.0, 0.0, -1.0, -0.4125],
-                    [0.0, 0.0, 0.0, 1.0]])
+sys.path.insert(0, str(REPO / "scripts" / "teaching"))
+import pose_math as _pm  # noqa: E402
+
+PRE_INSERT_BACKOFF_M = _pm.PRE_INSERT_BACKOFF_M
+TILT_DEG = _pm.TILT_DEG
+T_S_TCP = _pm.T_S_TCP
 
 
 def to_matrix(xyz, quat) -> np.ndarray:
@@ -84,10 +84,8 @@ def slot_from_pre_insert(pre_xyz, pre_quat) -> tuple[list[float], list[float]]:
     undo_backoff = np.eye(4)
     undo_backoff[2, 3] = PRE_INSERT_BACKOFF_M
     rotated = pre @ undo_backoff
-    # insert = rotated @ Ry(+10 deg)
-    undo_tilt = np.eye(4)
-    undo_tilt[:3, :3] = R.from_euler("y", -TILT_DEG, degrees=True).as_matrix()
-    insert = rotated @ undo_tilt
+    # insert = conjugate rotation of rotated by +10 deg around workpiece pivot (T_TCP_PIVOT)
+    insert = _pm.rotate_around_pivot(rotated, -TILT_DEG, axis="y")
     slot = insert @ np.linalg.inv(T_S_TCP)
     return ([float(v) for v in slot[:3, 3]],
             [float(v) for v in R.from_matrix(slot[:3, :3]).as_quat()])

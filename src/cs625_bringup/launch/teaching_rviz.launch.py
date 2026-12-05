@@ -36,8 +36,8 @@ def generate_launch_description():
                 default_value=default_rviz_config,
                 description="RViz display config (default: the MoveIt config in this package).",
             ),
-            DeclareLaunchArgument("description_package", default_value="eli_cs_robot_description"),
-            DeclareLaunchArgument("description_file", default_value="cs625.urdf.xacro"),
+            DeclareLaunchArgument("description_package", default_value="cs625_ap_description"),
+            DeclareLaunchArgument("description_file", default_value="cs625_active_perception.urdf.xacro"),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
                     [FindPackageShare("cs625_bringup"), "/launch/real_moveit.launch.py"]

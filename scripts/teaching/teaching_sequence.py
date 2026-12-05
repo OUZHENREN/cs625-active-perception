@@ -1053,10 +1053,9 @@ def check_slot_history(newest_r1: dict | None = None) -> None:
 
 
 # --- RVS view poses are FLANGE poses (owner ruling 2026-11-03) -----------------
-# S0/S2 describe where the FLANGE must go; our MoveIt target is the TCP, which
-# sits (-0.046, 0, 0.353) in the flange frame.  Using them unchanged moves the arm
-# 353 mm off along the tool axis (the mistake made on 2026-10-30/11-02).
-FLANGE_TO_TCP = (-0.046, 0.0, 0.353)
+# 2026-12-05 upgrade: MoveIt/controller TCP sits at (-30.5, 0, 99.5) mm in flange frame
+# (pre-upgrade (-46, 0, 353) mm snapshot archived at docs/archive/2026-12-05-pre-kwr75-upgrade/).
+FLANGE_TO_TCP = (-0.0305, 0.0, 0.0995)
 VALID_VIEW_FRAMES = ("tcp", "flange")
 
 

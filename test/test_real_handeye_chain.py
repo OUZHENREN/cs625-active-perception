@@ -28,9 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HAND_EYE = ROOT / "config" / "handeye" / "tcp_to_camera.json"
 SIM_EXTRINSICS = ROOT / "src" / "cs625_bringup" / "config" / "camera_extrinsics_sim.yaml"
 
-# The URDF fixed joint flange -> my_end_effector_link
-# (eli_cs_robot_description/urdf/cs625.urdf.xacro).
-FLANGE_TO_TCP = np.array([-0.046, 0.0, 0.353])
+# The URDF fixed joint flange -> my_end_effector_link (2026-12-05 upgrade).
+FLANGE_TO_TCP = np.array([-0.0305, 0.0, 0.0995])
 
 
 @pytest.fixture(scope="module")
@@ -85,13 +84,12 @@ def test_camera_looks_along_the_tool_axis(chain: dict) -> None:
         "along the flange +Z")
 
 
-def test_camera_sits_about_296_mm_behind_the_tcp(chain: dict) -> None:
-    """Distance from TCP to camera; a 'camera almost on the TCP' regression fails."""
+def test_camera_sits_at_upgraded_tcp_offset(chain: dict) -> None:
+    """Distance from upgraded handle-entry TCP to camera (~136 mm)."""
 
     distance = float(np.linalg.norm(as_matrix(chain["T_tcp_cam"])[:3, 3]))
-    assert 0.25 < distance < 0.35, (
-        f"camera is {distance * 1000:.0f} mm from the TCP; the hand-eye "
-        "calibration says roughly 296 mm")
+    assert 0.10 < distance < 0.18, (
+        f"camera is {distance * 1000:.0f} mm from the upgraded TCP; expected ~136 mm")
 
 
 def test_real_chain_agrees_with_the_simulation_extrinsics(chain: dict) -> None:

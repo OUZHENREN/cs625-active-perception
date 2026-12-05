@@ -9,9 +9,9 @@ MoveIt-compatible `my_end_effector_link`, adds a conventional `tool0` alias,
 and appends the configurable Eye-in-Hand chain:
 
 ```text
-flange -> my_end_effector_link -> tool0
-       -> camera_mount_link -> camera_link
-       -> camera_depth_optical_frame
+flange -> upper_adapter_link -> ft_sensor -> tool0 -> gripper_{left,right}_finger_link
+       -> my_end_effector_link (TCP, xyz=(-0.0305, 0, 0.0995))
+       -> camera_mount_link -> camera_link -> camera_{depth,color}_optical_frame
 ```
 
 The vendor description package must be available in the underlay. Camera

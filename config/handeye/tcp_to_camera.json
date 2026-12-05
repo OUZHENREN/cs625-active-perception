@@ -9,13 +9,13 @@
   "reference_frame": "flange; the calibration's own frame is the camera OPTICAL frame and its numbers are metres/radians (cross-checked against the mm/deg encoding)",
   "frame_chain": "T_base_cam = T_base_tcp @ T_tcp_cam, with T_base_tcp from /tcp_pose_broadcaster/pose (frame 'base') and T_tcp_cam = inv(T_flange_tcp) @ T_flange_cam_color_optical",
   "camera_frame": "camera_color_optical_frame",
-  "note": "Do not hand-edit: regenerate with scripts/sync_real_handeye.py. A hand-written value here (camera 50 mm from the TCP, 45 deg tilt) disagreed with the calibration by 135 deg / 0.34 m and put every base-frame target about 1.4 m off.",
+  "note": "2026-12-05 upgraded TCP (-30.5, 0, 99.5) mm + CAD-projected +22.5 mm flange Z shift (KWR75 + dual adapter stack; camera bolted downstream on tool0). Pre-upgrade snapshot archived at docs/archive/2026-12-05-pre-kwr75-upgrade/tcp_to_camera.json. Regenerate via scripts/sync_real_handeye.py after physical RVS hand-eye recalibration.",
   "T_flange_tcp": [
     [
       1.0,
       0.0,
       0.0,
-      -0.046
+      -0.0305
     ],
     [
       0.0,
@@ -27,7 +27,7 @@
       0.0,
       0.0,
       1.0,
-      0.353
+      0.0995
     ],
     [
       0.0,
@@ -53,7 +53,7 @@
       -0.013702224786,
       -0.000702587567,
       0.999905873273,
-      0.09754
+      0.12004
     ],
     [
       0.0,
@@ -67,7 +67,7 @@
       -0.012874762188,
       0.999916978378,
       0.000526165878,
-      0.14295
+      0.12745
     ],
     [
       -0.999823229143,
@@ -79,7 +79,7 @@
       -0.013702224786,
       -0.000702587567,
       0.999905873273,
-      -0.25546
+      0.02054
     ],
     [
       0.0,
@@ -91,7 +91,7 @@
   "calibration_color_optical_in_flange": [
     0.09695,
     0.042212,
-    0.09754,
+    0.12004,
     3.14089,
     3.12789,
     1.55792

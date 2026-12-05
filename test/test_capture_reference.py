@@ -93,10 +93,13 @@ def test_distance_is_raised_until_the_clearance_guard_passes(capture):
     part = capture.part_centre_of(
         np.array(model["workpiece"]["xyz"], dtype=float),
         np.array(model["workpiece"]["quat"], dtype=float))
+    # With 2026-12-05 upgraded TCP (camera ~136 mm from TCP, +20.5 mm ahead along Z),
+    # a 0.30 m nominal camera distance puts TCP inside the 0.38 m clearance guard,
+    # so target_for must raise distance_used until clearance >= 0.38 m.
     xyz, _quat, distance_used, clearance = capture.target_for(
-        part, 0.52, 0.0, 0.0, hand_eye, np.eye(4), part, 0.38)
+        part, 0.30, 0.0, 0.0, hand_eye, np.eye(4), part, 0.38)
     assert clearance >= 0.38 - 1e-9
-    assert distance_used > 0.52
+    assert distance_used > 0.30
     assert distance_used <= capture.MAX_ORBIT_DISTANCE + 1e-9
     assert np.allclose(np.linalg.norm(xyz - part), clearance, atol=1e-9)
 

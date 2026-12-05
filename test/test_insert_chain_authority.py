@@ -85,3 +85,15 @@ def test_config_poses_win_and_derivation_is_only_a_cross_check():
                            np.asarray(cfg[key], float), atol=1e-6), (
             f"{key} 没有返回 config 的定案值 —— config 应当优先于推导"
         )
+
+
+def test_efficiency_load_main_does_not_shadow_detail_or_use_unload_insert_tcp_q():
+    """2026-12-05 实跑 --plan-only 捕获两处真 bug 回归护栏：
+    1) nbv 分支不得给局部变量 `detail` 赋值（会遮蔽内层函数 detail(goal, points)）；
+    2) load 主循环 straighten/withdraw 不得引用 UnloadConfig 才有的 cfg.insert_tcp_q。
+    """
+    src = (ROOT / "scripts" / "run_pick_and_place.py").read_text(encoding="utf-8")
+    main_body = src[src.index("def main("):]
+    assert "\n                        detail =" not in main_body
+    assert "\n                detail =" not in main_body
+    assert "cfg.insert_tcp_q" not in main_body[main_body.index('elif kind == "cartesian":'):]

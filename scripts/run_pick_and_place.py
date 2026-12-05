@@ -181,7 +181,7 @@ class Config:
     scope: str = ""
     world: str = "real"
     gripper_max_opening_mm: float = 50.0
-    gripper_span_min_mm: float = 204.0
+    gripper_span_min_mm: float = 240.0
     gripper_span_max_mm: float = 246.57
     action: str = "/arm_controller/follow_joint_trajectory"
     observe: dict = field(default_factory=dict)
@@ -248,7 +248,7 @@ def load_config(path: str) -> Config:
         scope=str(raw.get("scope", "")),
         world=str(raw.get("world", "real")),
         gripper_max_opening_mm=float(raw.get("gripper_max_opening_mm", 50.0)),
-        gripper_span_min_mm=float(raw.get("gripper_span_min_mm", 204.0)),
+        gripper_span_min_mm=float(raw.get("gripper_span_min_mm", 240.0)),
         gripper_span_max_mm=float(raw.get("gripper_span_max_mm", 246.57)),
         action=str(raw.get("action", "/arm_controller/follow_joint_trajectory")),
         observe=dict(raw.get("observe", {}) or {}),
@@ -610,7 +610,7 @@ class Runner(Node):
         self.grasp_baseline: dict | None = None
         # 仿真夹爪预压行程（来自 config/tasks/world_sim.yaml 的 sim_gripper_stroke_m）
         self.sim_gripper_stroke_m: float = 0.0
-        self.gripper_geometry: dict = {"max": 50.0, "min": 204.0, "max_span": 246.57}
+        self.gripper_geometry: dict = {"max": 50.0, "min": 240.0, "max_span": 246.57}
         # rad; how far a chunk endpoint may sit from the plan before we call it a
         # block.  0.05 rad is ~3 deg at the wrist, a few millimetres at the tool.
         self.chunk_endpoint_error: float = 0.05
@@ -2170,13 +2170,13 @@ def arm_seed_from_state(names, positions) -> list[float]:
 
 
 def finger_position_m(width_mm: float, max_opening_mm: float = 50.0,
-                      span_min_mm: float = 204.0, span_max_mm: float = 246.57) -> float:
+                      span_min_mm: float = 240.0, span_max_mm: float = 246.57) -> float:
     """Map the EFG opening command to the simulated finger joint position.
 
     The real tool is an expanding brace on a HIBFOT EFG80: the driver's
     ``position_mm`` is the jaw opening (0–50 mm, owner-confirmed maximum), and the
     linkage converts it into the outward span between the two support arms
-    (204.00 mm fully closed, 246.57 mm fully open, SolidWorks).  The simulated
+    (240.00 mm fully closed per 2026-12-05 CAD, 246.57 mm fully open).  The simulated
     fingers travel half of that span change, so this is linear:
 
         joint = (width / max_opening) * (span_max - span_min) / 2
@@ -2663,7 +2663,7 @@ def main() -> int:
         node.sim_gripper_stroke_m = getattr(ucfg, "sim_gripper_stroke_m", 0.0)
         node.gripper_geometry = {
             "max": getattr(ucfg, "gripper_max_opening_mm", 50.0),
-            "min": getattr(ucfg, "gripper_span_min_mm", 204.0),
+            "min": getattr(ucfg, "gripper_span_min_mm", 240.0),
             "max_span": getattr(ucfg, "gripper_span_max_mm", 246.57),
         }
         if not args.confirm and not args.plan_only:
@@ -3195,8 +3195,8 @@ def main() -> int:
                             and current_measurement.exists()):
                         code, text = run(station_cmd, timeout=120.0)
                         tail = (text or "").strip().splitlines()
-                        detail = tail[-1] if tail else "no output"
-                        step(name, True, f"NBV {target}: 选站 dry-run｜{detail}")
+                        nbv_detail = tail[-1] if tail else "no output"
+                        step(name, True, f"NBV {target}: 选站 dry-run｜{nbv_detail}")
                     else:
                         step(name, True,
                              f"NBV {target}（plan-only，无测量文件，跳过换位）")
@@ -3205,13 +3205,13 @@ def main() -> int:
                 station_cmd.append("--execute")
                 code, text = run(station_cmd, timeout=900.0)
                 tail = (text or "").strip().splitlines()
-                detail = tail[-1] if tail else "no output"
+                nbv_detail = tail[-1] if tail else "no output"
                 if code == 6:
                     # 无站位覆盖 / 工件已移动 / 需大幅改构型 → 不做自动换位（安全第一），
                     # 继续在原地精测；若原地测不了，精测阶段会失败，届时人工摆位。
-                    step(name, True, f"NBV {target}: 跳过自动换位（原地精测）｜{detail}")
+                    step(name, True, f"NBV {target}: 跳过自动换位（原地精测）｜{nbv_detail}")
                     continue
-                step(name, code == 0, f"NBV {target}: {detail}")
+                step(name, code == 0, f"NBV {target}: {nbv_detail}")
             elif kind == "observe":
                 waypoint = name.split(":", 1)[1]
                 pose = (cfg.observe or {}).get(waypoint)
@@ -3330,11 +3330,14 @@ def main() -> int:
                     xyz, quat = chain.get("insert", (cfg.insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
                 elif name == "straighten":
-                    xyz, quat = chain.get("straighten", (cfg.insert, cfg.insert_tcp_q))
+                    if "straighten" in chain:
+                        xyz, quat = chain["straighten"]
+                    else:
+                        xyz, quat = cfg.insert, cfg.insert_q
                     speed = cfg.assembly_velocity_scale
                 else:  # withdraw
                     xyz = current_tcp() - active_axis * (cfg.safe_clear_mm / 1000.0)
-                    quat = chain.get("straighten", (cfg.insert, cfg.insert_tcp_q))[1]
+                    quat = chain["straighten"][1] if "straighten" in chain else cfg.insert_q
                     speed = cfg.assembly_velocity_scale
                 profile = profile_for(cfg.speeds, name, speed,
                                       cfg.time_scale, cfg.max_chunks)

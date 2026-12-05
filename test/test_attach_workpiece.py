@@ -44,15 +44,34 @@ def test_attach_pose_matches_inverse_T_b_tcp(module, pose_math):
     np.testing.assert_allclose(xyz, expected[:3, 3], atol=1e-9)
     np.testing.assert_allclose(
         R.from_quat(quat).as_matrix(), expected[:3, :3], atol=1e-9)
-    # sanity numbers: diag(-1,1,-1) translation inversion
-    np.testing.assert_allclose(xyz, [-0.004, 0.215, -0.411], atol=1e-9)
+    # sanity numbers: 2026-12-05 upgraded TCP inv(T_B_TCP) = [-0.0195, 0.215, -0.135]
+    np.testing.assert_allclose(xyz, [-0.0195, 0.215, -0.135], atol=1e-9)
 
 
 def test_release_world_pose_identity_tcp(module):
     xyz, quat = module.release_world_pose([1.0, 2.0, 3.0], [0, 0, 0, 1.0])
-    np.testing.assert_allclose(xyz, [0.996, 2.215, 2.589], atol=1e-9)
+    np.testing.assert_allclose(xyz, [0.9805, 2.215, 2.865], atol=1e-9)
     np.testing.assert_allclose(
         R.from_quat(quat).as_matrix(), np.diag([-1, 1, -1]), atol=1e-9)
+
+
+def test_conjugate_rotation_keeps_workpiece_pivot_stationary(pose_math):
+    """Tilting -10 deg and straightening +10 deg must keep the physical pivot fixed."""
+    slot_xyz = [1.25478, 0.14623, 0.44268]
+    slot_quat = [-0.0016288, 0.0042531, 0.0033840, 0.9999839]
+    flat, tilted, _pre = pose_math.insert_from_slot(slot_xyz, slot_quat, tilt_deg=-10.0)
+    T_flat = pose_math.to_matrix(*flat)
+    T_tilted = pose_math.to_matrix(*tilted)
+    # Physical workpiece pivot position must not move when tilting about pivot
+    pivot_flat = (T_flat @ pose_math.T_TCP_PIVOT)[:3, 3]
+    pivot_tilted = (T_tilted @ pose_math.T_TCP_PIVOT)[:3, 3]
+    np.testing.assert_allclose(pivot_tilted, pivot_flat, atol=1e-12)
+    # Straightening recovers flat TCP pose exactly
+    lock = pose_math.lock_from_insert(*tilted, tilt_deg=-10.0)
+    np.testing.assert_allclose(lock[0], flat[0], atol=1e-12)
+    np.testing.assert_allclose(
+        R.from_quat(lock[1]).as_matrix(), R.from_quat(flat[1]).as_matrix(), atol=1e-12
+    )
 
 
 def test_round_trip_grasp_attach(module, pose_math):

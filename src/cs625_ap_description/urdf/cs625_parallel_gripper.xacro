@@ -1,188 +1,112 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
   <!--
-    Two support arms that open OUTWARD along the tool's X axis, which is how the
-    real 夹持机构0228 braces the module's handles.
+    2026-12-05 upgraded parallel expanding gripper fingers (SolidWorks export
+    夹持机构_20261205), mounted under parent="${parent}" (tool0, which sits at
+    KWR75 tool-side face flange + (0, 0, 45.0) mm):
 
-    Geometry is measured, not invented.  In the flange frame the real arms are:
-
-      left   arm  X [-147.31, -27.31]  Y [-9.03, 48.97]  Z [  4.0, 150.0] mm
-      right  arm  X [ 113.29, 147.29]  Y [-9.03, 48.97]  Z [  4.0, 150.0] mm
-
-    each 58 mm deep and 146 mm tall.  What matters for the grasp is the OUTER
-    face of each arm (the surface that presses on a handle's inner face): the
-    module's handle inner span is 244.00 mm, so with zero interference the arms
-    open to +/-122.00 mm.  Each arm therefore starts retracted at +/-102.00 mm
-    and travels outward to the contact plane.
-
-    These are NOT a model of the real linkage.  They are the real contact plane,
-    travel direction and cross-section carried by a simplified slab, so the
-    opening motion and the contact geometry are honest while the link and joint
-    names that four other files depend on survive:
-
-      - cs625_active_perception.srdf names these links in disable_collisions,
-      - sim_controllers.yaml drives gripper_right_finger_joint,
-      - the archived P7 fixture-scene applier used FINGER_LINKS by name
-        (docs/archive/2026-11-13-p7-nbv-legacy-code/).
-
-    TRAVEL (aligned 2026-10-24).  Only two aperture numbers exist for this tool,
-    and both are CAD measurements made by the tool owner, not bench
-    measurements of the assembled gripper:
-
-      j = 0            outer-face span 204.000 mm   retracted.  NOT MEASURED:
-                                                    the retracted span is a
-                                                    derived value (contact span
-                                                    minus the 20 mm travel), so
-                                                    this end of the range is
-                                                    UNVERIFIED.
-      j = 0.020000     outer-face span 244.000 mm   = the module's measured
-                                                    handle inner span.  This is
-                                                    the zero-preload grasp pose
-                                                    chosen by the task owner
-                                                    (see config/cs625_task_scene.yaml,
-                                                    interference_fit: none_zero_preload).
-      j = 0.021285     pad displacement (NOT the gripper opening)
-                                                    between the tool's two
-                                                    parallel arm faces
-                                                    (cs625_task_scene.yaml,
-                                                    measured_arm_span_m: 0.24657).
-
-    Aperture mapping used below, exact for this slab model:
-
-      span_outer_mm(j) = 204.0 + 2000.0 * j        (j in metres)
-      j(span_outer_mm) = (span_outer_mm - 204.0) / 2000.0
-
-    Read the number carefully: the real gripper opens 50 mm in total (owner,
-    verified on the hardware).  This joint does NOT model that opening - it models
-    how far each support pad moves outwards when the brace linkage converts the
-    50 mm stroke, i.e. (246.570 - 204.000) / 2 = 21.285 mm per pad.  The brace
-    ratio is therefore 42.57/50 = 0.8514 (span per mm of opening).
-
-    The upper limit was 0.020, which is the zero-preload contact, i.e. the model
-    stopped 2.57 mm short of the measured full aperture.  It is now 0.021285 so
-    the joint range reaches the measured span; the grasp itself still commands
-    0.020, and the extra 1.285 mm per side is exactly the real preload that a
-    rigid-body contact deliberately does not apply.
-
-    STILL NOT ALIGNED, because no number exists to align with: the HITBOT EFG80
-    drive coordinate that config/tasks/common.yaml calls grip_width_mm: 50.0.
-    The drive's position_mm (0..80 command range) is a serial/encoder coordinate,
-    and docs/agent_memory.md section 76 records that this displayed position does
-    NOT equal the physical opening ("归零后有偏移误差，显示位置与实际开度不完全
-    一致").  No log maps drive millimetres to a jaw span, so 50 mm CANNOT be
-    converted into a span here.  Any statement that "the simulator opens to
-    50 mm" would be an invention.  MISSING DATA: measured outer-face span at a
-    set of drive positions (calibration table), plus the retracted span.
-
-    MASS: ESTIMATED, needs CAD mass/CoG.  These are NOT measured values.
-    my_end_effector_link already carries the MEASURED 4.580 kg of the same rigid
-    body (SolidWorks export 夹持机构0920, see cs625_active_perception.urdf.xacro)
-    and these links sit inside that body, so every kilogram put here is counted
-    twice.  The values below are deliberately small bookkeeping estimates
-    (0.100 + 2 x 0.020 = 0.140 kg, a 3.1% duplicate) whose only job is to give
-    the tree physically sane inertials instead of 1e-9 placeholders.  The
-    physically plausible split still has to come from CAD: a SOLID arm slab of
-    0.055 x 0.058 x 0.146 m at the measured 2.677 g/cm^3 aluminium density would
-    be 1.246 kg (certainly hollow in reality), plus an unknown housing share of
-    the remaining 2.09 kg.  Do not quote the numbers below as the gripper mass;
-    the gripper mass is 4.580 kg and it lives on my_end_effector_link.
-
-    effort = 80 N and velocity = 0.02 m/s are also UNVERIFIED: the real gripper
-    is run current-limited at 0.1 A (config/tasks/common.yaml grip_current), and
-    no force or speed measurement exists in this repository.
-
-    ZERO INTERFERENCE was chosen deliberately.  The real tool closes with 2.57 mm
-    of preload, which a rigid-body contact cannot reproduce honestly: it would
-    either explode or, with the arms placed exactly at contact, leave the normal
-    force to the solver.  The second is what is modelled, and it is recorded as a
-    known limitation in config/cs625_task_scene.yaml rather than hidden.
+      - Expansion axis: tool0 ±Y (left finger +Y, right finger -Y).
+      - Local bbox per finger (in tool0 frame, q = 0 closed baseline):
+          left : X [-49.0, +9.0], Y [   0.0, +120.0], Z [-18.5, +127.5] mm
+          right: X [-49.0, +9.0], Y [-120.0,    0.0], Z [-18.5, +127.5] mm
+        In flange frame: Z [26.5, 172.5] mm; closed outer span = 240.0 mm.
+      - Aperture mapping (config/tasks/common.yaml & scripts/run_pick_and_place.py):
+          closed baseline = 240.0 mm (q = 0)
+          full open span  = 246.57 mm (q = 0.003285 m/side)
+          joint upper limit 0.03 m is a mechanical envelope bound for sim tests.
+      - Mass & inertia (per side): 0.5524 kg (PTFE arm 0.2912 kg + slider linkage
+        0.2612 kg, volume 229.13 cm^3), inertias scaled to measured mass.
+      - Real mode (sim_gazebo/sim_ignition false): fixed joints at 240.0 mm closed
+        baseline for accurate MoveIt/FCL collision without missing-joint warnings.
+      - Sim mode (sim_gazebo/sim_ignition true): prismatic joints bound to
+        gz_ros2_control/GazeboSimSystem (gripper_controller in sim_controllers.yaml).
+        Note: STL mesh <collision> is used by MoveIt/FCL; Gazebo Harmonic dartsim
+        currently skips mesh collision from URDF->SDF (uses DetachableJoint for carry).
   -->
   <xacro:macro name="cs625_parallel_gripper" params="parent prefix sim_gazebo sim_ignition">
-    <!-- Frame at the tool mounting face.  Kept so the joint name survives. -->
-    <link name="${prefix}gripper_base_link">
-      <inertial>
-        <!-- ESTIMATED, needs CAD mass/CoG.  Not measured.  Bookkeeping share of
-             the 4.580 kg body that already sits on my_end_effector_link; a
-             90 x 90 x 50 mm envelope with the CoM left at the mounting face.
-             Inertia is the solid-box value for 0.100 kg at that envelope. -->
-        <mass value="0.100"/>
-        <inertia ixx="8.83e-05" ixy="0" ixz="0" iyy="8.83e-05" iyz="0" izz="1.35e-04"/>
-      </inertial>
-    </link>
-    <!-- 2026-10-25：本夹爪模型（gripper_0920 + 两片手指 link）在仿真里被证明与真机
-         不符（手指应落在法兰前 353 mm 的真机 TCP 处，而这里建模在 77 mm），
-         且真机描述本身**没有**手指 link。按所有者要求改为"直接复用真机（师兄）的描述"，
-         这个 xacro 不再被 cs625_active_perception.urdf.xacro 引用。
-         保留文件是为了不删除源码（项目规则：不为清理而删除）。 -->
-    <joint name="${prefix}tool0_to_gripper_base" type="fixed">
-      <parent link="${parent}"/>
-      <child link="${prefix}gripper_base_link"/>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-    </joint>
+    <!-- 2026-12-05 更新：使用 SolidWorks 导出的真实左右手指刚体（PTFE 支撑臂 + 滑块连接件，
+         closed 基准外侧跨距 240.0 mm，单侧质量 0.5524 kg，惯量按实重缩放）。
+         真机模式采用 fixed 关节固定在闭合基准（无缺关节报警且保留真实碰撞），
+         仿真模式采用 prismatic 关节（行程 0..0.03 m）并挂接 ros2_control。 -->
+    <xacro:property name="is_sim" value="${(sim_gazebo == True) or (str(sim_gazebo).lower() == 'true') or (sim_ignition == True) or (str(sim_ignition).lower() == 'true')}"/>
 
-    <!-- Right arm: outer face at joint x = 0, so the slab extends in -X. -->
-    <link name="${prefix}gripper_right_finger_link">
-      <visual>
-        <origin xyz="-0.0275 0 0"/>
-        <geometry><box size="0.055 0.058 0.146"/></geometry>
-        <material name="gripper_arm"><color rgba="0.55 0.55 0.58 1"/></material>
-      </visual>
-      <!-- 2026-11-02: the collision box is REMOVED on purpose.  These slabs sit
-           at 77 mm where the real fingers do not exist (the real TCP is at
-           353 mm); keeping them collidable makes MoveIt plan around a phantom
-           and was one of the reasons this model was dropped for the real cell.
-           The visual stays so the simulation profile keeps its links. -->
-      <inertial>
-        <!-- ESTIMATED, needs CAD mass/CoG.  Not measured.  CoM at the slab
-             centre; inertia is the solid-box value for 0.020 kg over
-             0.055 x 0.058 x 0.146 m.  See the MASS note above: 0.020 kg is a
-             bookkeeping duplicate, not the arm's real mass (a solid slab of
-             this size would be 1.246 kg). -->
-        <origin xyz="-0.0275 0 0"/>
-        <mass value="0.020"/>
-        <inertia ixx="4.11e-05" ixy="0" ixz="0" iyy="4.06e-05" iyz="0" izz="1.07e-05"/>
-      </inertial>
-    </link>
-    <joint name="${prefix}gripper_right_finger_joint" type="prismatic">
-      <parent link="${prefix}gripper_base_link"/>
-      <child link="${prefix}gripper_right_finger_link"/>
-      <!-- Retracted at 102.0 mm; 21.285 mm of travel reaches the measured
-           123.285 mm = 246.57 mm aperture.  0.020 is the zero-preload grasp. -->
-      <origin xyz="0.102 0 0.077" rpy="0 0 0"/>
-      <axis xyz="1 0 0"/>
-      <limit lower="0.0" upper="0.021285" effort="80" velocity="0.02"/>
-    </joint>
-
-    <!-- Left arm: mirrored; outer face at joint x = 0, slab extends in +X. -->
     <link name="${prefix}gripper_left_finger_link">
-      <visual>
-        <origin xyz="0.0275 0 0"/>
-        <geometry><box size="0.055 0.058 0.146"/></geometry>
-        <material name="gripper_arm_left"><color rgba="0.55 0.55 0.58 1"/></material>
-      </visual>
-      <!-- 2026-11-02: collision removed, same reason as the right arm. -->
       <inertial>
-        <!-- ESTIMATED, needs CAD mass/CoG.  Mirror of the right arm. -->
-        <origin xyz="0.0275 0 0"/>
-        <mass value="0.020"/>
-        <inertia ixx="4.11e-05" ixy="0" ixz="0" iyy="4.06e-05" iyz="0" izz="1.07e-05"/>
+        <origin xyz="-0.021454 0.07153 0.054873" rpy="0 0 0"/>
+        <mass value="0.5524"/>
+        <inertia ixx="6.06308336e-04" ixy="1.21122618e-05" ixz="-2.93618596e-10"
+                 iyy="5.77236340e-04" iyz="1.36877971e-06" izz="2.30351174e-04"/>
       </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_left_20261205.stl"/>
+        </geometry>
+        <material name="gripper_arm_left"><color rgba="0.69804 0.69804 0.69804 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_left_20261205.stl"/>
+        </geometry>
+      </collision>
     </link>
-    <joint name="${prefix}gripper_left_finger_joint" type="prismatic">
-      <parent link="${prefix}gripper_base_link"/>
-      <child link="${prefix}gripper_left_finger_link"/>
-      <origin xyz="-0.102 0 0.077" rpy="0 0 0"/>
-      <axis xyz="-1 0 0"/>
-      <mimic joint="${prefix}gripper_right_finger_joint" multiplier="1.0" offset="0.0"/>
-      <limit lower="0.0" upper="0.021285" effort="80" velocity="0.02"/>
-    </joint>
+    <xacro:if value="${is_sim}">
+      <joint name="${prefix}gripper_left_finger_joint" type="prismatic">
+        <parent link="${parent}"/>
+        <child link="${prefix}gripper_left_finger_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <axis xyz="0 1 0"/>
+        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
+      </joint>
+    </xacro:if>
+    <xacro:unless value="${is_sim}">
+      <joint name="${prefix}gripper_left_finger_joint" type="fixed">
+        <parent link="${parent}"/>
+        <child link="${prefix}gripper_left_finger_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+      </joint>
+    </xacro:unless>
 
-    <!-- 2026-11-02: the Gazebo ros2_control block must ONLY exist in a
-         simulation description.  It used to be unconditional, so feeding this
-         wrapper to the real eli_ros2_control_node made the driver try to load
-         gz_ros2_control/GazeboSimSystem (which does not exist on the real
-         stack) and crash.  Guarded by the wrapper's sim flags. -->
-    <xacro:if value="${('$(arg sim_gazebo)' == 'true') or ('$(arg sim_ignition)' == 'true')}">
+    <link name="${prefix}gripper_right_finger_link">
+      <inertial>
+        <origin xyz="-0.021454 -0.07153 0.054873" rpy="0 0 0"/>
+        <mass value="0.5524"/>
+        <inertia ixx="6.06308336e-04" ixy="-1.21122618e-05" ixz="6.22662670e-11"
+                 iyy="5.77236340e-04" iyz="-1.36877971e-06" izz="2.30351174e-04"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_right_20261205.stl"/>
+        </geometry>
+        <material name="gripper_arm"><color rgba="0.69804 0.69804 0.69804 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_right_20261205.stl"/>
+        </geometry>
+      </collision>
+    </link>
+    <xacro:if value="${is_sim}">
+      <joint name="${prefix}gripper_right_finger_joint" type="prismatic">
+        <parent link="${parent}"/>
+        <child link="${prefix}gripper_right_finger_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <axis xyz="0 -1 0"/>
+        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
+      </joint>
+    </xacro:if>
+    <xacro:unless value="${is_sim}">
+      <joint name="${prefix}gripper_right_finger_joint" type="fixed">
+        <parent link="${parent}"/>
+        <child link="${prefix}gripper_right_finger_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+      </joint>
+    </xacro:unless>
+
+    <xacro:if value="${is_sim}">
     <ros2_control name="${prefix}cs625_parallel_gripper" type="system">
       <hardware><plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>
       <joint name="${prefix}gripper_right_finger_joint">
@@ -192,7 +116,8 @@
       </joint>
       <joint name="${prefix}gripper_left_finger_joint">
         <command_interface name="position"/>
-        <state_interface name="position"/><state_interface name="velocity"/><state_interface name="effort"/>
+        <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+        <state_interface name="velocity"/><state_interface name="effort"/>
       </joint>
     </ros2_control>
     </xacro:if>

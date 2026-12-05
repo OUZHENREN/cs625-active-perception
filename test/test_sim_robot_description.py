@@ -22,6 +22,7 @@ injector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(injector)
 
 PROXY = "0.060 0.140 0.214"
+TOOL0_PROXY = "0.060 0.140 0.1915"
 
 
 def tool_xml(link_name: str, *, self_closing: bool = False) -> str:
@@ -45,7 +46,7 @@ def tool_xml(link_name: str, *, self_closing: bool = False) -> str:
 def test_proxy_replaces_the_collision_on_the_link_that_has_one():
     xml = tool_xml("tool0")
     out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
-    assert PROXY in out
+    assert TOOL0_PROXY in out
     # 只替换碰撞体：collision 只剩一个且不再引用原 mesh，visual 必须原样保留
     assert out.count("<collision>") == 1
     assert 'filename="tool.stl"' in out.split("<collision>")[0], "visual 应保留原网格"
@@ -53,16 +54,16 @@ def test_proxy_replaces_the_collision_on_the_link_that_has_one():
 
 
 def test_proxy_falls_back_to_tool0_when_tcp_frame_has_no_geometry():
-    """真实描述的样子：TCP 框架自闭合，几何在 tool0 上。"""
+    """真实描述的样子：TCP 框架自闭合，几何在 tool0 上（位于 ft_sensor 端面 Z=+45 mm）。"""
     xml = (
         '<robot name="cs">\n'
         '  <link name="my_end_effector_link"/>\n'
         + tool_xml("tool0").split("\n", 1)[1]  # 复用带 collision 的 tool0 定义
     )
     out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
-    assert PROXY in out, "TCP 框架没有几何时必须退回 tool0，而不是静默跳过"
+    assert TOOL0_PROXY in out, "TCP 框架没有几何时必须退回 tool0 并匹配 2026-12-05 tool0 长度"
     assert out.count("<collision>") == 1
-    assert 'xyz="0 0 0.100"' in out, "落回法兰系 tool0 时必须使用法兰坐标原点 0 0 0.100"
+    assert 'xyz="0 0 0.08875"' in out, "落回新 tool0 时中心应为 0 0 0.08875（对应 flange Z 38..229.5 mm）"
 
 
 def test_proxy_keeps_tcp_origin_when_matched_on_my_end_effector_link():
@@ -87,3 +88,27 @@ def test_detachable_joint_injection_is_idempotent():
     assert once.count("gz-sim-detachable-joint-system") == 1
     assert twice.count("gz-sim-detachable-joint-system") == 1
     assert "cs625/carry/attach" in once
+
+
+def test_strip_camera_collision_handles_self_closing_camera_link(capsys):
+    xml = '<robot name="cs">\n  <link name="camera_link"/>\n</robot>\n'
+    out = injector.strip_camera_collision(xml)
+    assert out == xml
+    assert capsys.readouterr().err == ""
+
+
+def test_inject_plugin_gain_is_idempotent_with_trailing_gripper_plugin():
+    xml = (
+        '<robot name="cs">\n'
+        '  <gazebo><plugin filename="gz_ros2_control-system" '
+        'name="gz_ros2_control::GazeboSimROS2ControlPlugin">\n'
+        '    <position_proportional_gain>0.5</position_proportional_gain>\n'
+        '  </plugin></gazebo>\n'
+        '  <ros2_control name="cs625_parallel_gripper" type="system">\n'
+        '    <hardware><plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>\n'
+        '  </ros2_control>\n'
+        '</robot>\n'
+    )
+    out = injector.inject_plugin_gain(xml, 0.5)
+    assert out == xml
+    assert out.count("position_proportional_gain") == 2  # 一对开闭标签，不重复注入

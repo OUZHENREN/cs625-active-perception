@@ -56,9 +56,9 @@ import camera_extrinsics as handeye  # noqa: E402  (same directory, single sourc
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TARGET = ROOT / "config/handeye/tcp_to_camera.json"
 
-# URDF fixed joint flange -> my_end_effector_link.  Kept here as data, not as a
-# hidden default: --check fails if the URDF and this constant ever disagree.
-FLANGE_TO_TCP_XYZ = (-0.046, 0.0, 0.353)
+# URDF fixed joint flange -> my_end_effector_link (2026-12-05 upgraded gripper handle-entry TCP).
+# Kept here as data, not as a hidden default: --check fails if the URDF and this constant ever disagree.
+FLANGE_TO_TCP_XYZ = (-0.0305, 0.0, 0.0995)
 
 
 def matrix(pose6) -> np.ndarray:

@@ -1,11 +1,11 @@
 pre_grasp:
-- 0.854356
-- 0.606288
-- 0.089668
+- 0.850999
+- 0.590503
+- 0.365631
 grasp:
-- 0.854356
-- 0.616288
-- -0.060332
+- 0.850999
+- 0.600503
+- 0.215631
 grasp_q:
 - -0.629305
 - 0.777157
@@ -36,7 +36,7 @@ grasp_in_workpiece_frame:
   # 抓取点相对工件的固定位姿 —— 用它推导任意工件位姿下的抓取点，与坐标系约定无关：
   #     grasp = T_工件实测 @ grasp_in_workpiece_frame
   # 往返验证误差 0.000 mm（见 docs/manuals 第 43 条）。
-  translation: [-0.208788, 0.026625, 0.179313]
+  translation: [-0.206742, 0.012464, -0.096751]
   quaternion: [0.004255, -0.000836, -0.705708, 0.708489]
   joints_deg_at_verification: [43.69, -124.52, -99.07, -46.3, 90.07, 55.7]
   recorded_at: "2026-11-24T14:42"
@@ -47,33 +47,33 @@ workpiece_reference:
   # 2026-11-24 所有者亲手验证抓取时的工件位姿（gripper 夹住扶手、未抬起）。
   # 旧值 (0.5029, 0.6351, 0.1254) 与抓取常数隐含的位置差 144.6 mm，已过时。
 transit:
-- 0.95
-- 0.45
-- 0.55
+- 0.942879
+- 0.432777
+- 0.825806
 transit_q:
 - -0.4835
 - 0.8753
 - 0.0075
 - 0.0018
 staging:
-- 1.0748
-- -0.0122
-- 0.5252
+- 1.011590
+- -0.011305
+- 0.794309
 # 2026-11-29：按 11-27 目视结论取消 +10 mm 工具 x 偏置（INSERT_TOOL_X_BACKOFF_M=0.0），
 # 由当前 slot_origin 重算 pre_insert / insert / insert_q（平放）/ insert_tcp / insert_tcp_q；
 # A1（1.1706）vs 手摆 B（1.1625）待复工四步链目视最后定案。
 # 2026-12-01 真机目视定案（所有者）：旧值见 runtime/pose_archive/2026-12-01_作废位姿存档.json
 # 插入位 = 斜 10°、插到底；转正位 = 平放。两者位置不同（转平需退让），不可互相替代。
-pre_insert:     [1.109798, -0.044061, 0.473177]
+pre_insert: [1.046588, -0.043166, 0.742286]
 pre_insert_q:   [-0.005100, -0.996200, 0.000900, -0.087200]
-insert:         [1.170600, -0.045000, 0.028500]
+insert: [1.107390, -0.044105, 0.297609]
 insert_q:       [-0.005100, -0.996200, 0.000900, -0.087200]
-straighten:     [1.164920, -0.044130, 0.028500]
+straighten: [1.148508, -0.042652, 0.304443]
 straighten_q:   [-0.006663, -0.999974, 0.002292, -0.001670]
 baseline:
-- 1.044
-- -0.011
-- 0.726
+- 0.860059
+- -0.054108
+- 0.927801
 baseline_q:
 - -0.059
 - 0.938
@@ -131,9 +131,9 @@ box_in_slot_q:
 - 0.0034
 - 1.0
 insert_tcp:
-- 1.17059
-- -0.048674
-- 0.031519
+- 1.157435
+- -0.047872
+- 0.307640
 insert_tcp_q:
 - -0.003384
 - 0.999984
@@ -145,13 +145,13 @@ entrance_q:
 - -0.001
 - 0.083
 place_pre_grasp:
-- 0.7677
-- 0.4903
-- -0.0595
+- 0.760579
+- 0.473077
+- 0.216306
 place_grasp:
-- 0.8316
-- 0.5918
-- -0.0583
+- 0.824479
+- 0.574577
+- 0.217506
 place_grasp_q:
 - -0.4835
 - 0.8753
@@ -173,9 +173,9 @@ process_images: true
 observe:
   workpiece_coarse:
     xyz:
-    - 0.5886
-    - 0.3482
-    - 0.7075
+    - 0.397225
+    - 0.150863
+    - 0.736654
     quat:
     - 0.2954
     - -0.7023
@@ -184,9 +184,9 @@ observe:
     check: ''
   workpiece_fine:
     xyz:
-    - 0.63539
-    - 0.33191
-    - 0.46905
+    - 0.536792
+    - 0.105590
+    - 0.593444
     quat:
     - -0.4674
     - 0.72884
@@ -197,9 +197,9 @@ observe:
       scripts/grasp_from_measurement.py --measure --check --tol-mm 5 --tol-deg 1
   tables:
     xyz:
-    - 0.5886
-    - 0.3482
-    - 0.7075
+    - 0.397225
+    - 0.150863
+    - 0.736654
     quat:
     - 0.2954
     - -0.7023
@@ -208,9 +208,9 @@ observe:
     check: python3 scripts/model_environment.py --out runtime/environment --verify-only
   slot_coarse:
     xyz:
-    - 0.7802
-    - -0.1458
-    - 0.7986
+    - 0.558954
+    - -0.250744
+    - 0.926871
     quat:
     - 0.1834
     - -0.8502
@@ -223,9 +223,9 @@ observe:
   # 粗观测位 slot_coarse 不变（所有者明确）。
   slot_fine:
     xyz:
-    - 1.084404
-    - 0.04897
-    - 0.614883
+    - 0.888012
+    - 0.081923
+    - 0.806614
     quat:
     - -0.0266
     - -0.9304
@@ -234,9 +234,9 @@ observe:
     check: python3 scripts/model_environment.py --out runtime/environment --verify-only
   workpiece_coarse_efficient:
     xyz:
-    - 0.6238
-    - 0.37375
-    - 0.50762
+    - 0.460318
+    - 0.174589
+    - 0.607745
     quat:
     - -0.383818
     - 0.748045
@@ -244,16 +244,21 @@ observe:
     - 0.497544
     check: ''
 gripper_max_opening_mm: 50.0
-gripper_span_min_mm: 204.0
+gripper_span_min_mm: 240.0
 gripper_span_max_mm: 246.57
-tool_flange_to_tcp_mm: 353.0
-tool_body_forward_from_flange_mm: 207.0
-tool_body_half_extent_xy_m: 0.1473
-tool_safety_note: The tool rigid body (incl. the motor protection seat) spans flange-frame
-  Z -7..+207 mm and X +/-147.3 mm after mounting rotation. Any TCP path whose z drops
-  below (table_top + 0.15) must run the envelope check scripts/check_tool_envelope.py
-  against BOTH measured table footprints and be executed slowly, in segments with
-  verification (2026-10-30 accident lesson).
+tool_flange_to_tcp_mm: 99.5
+tool_tcp_in_flange_mm: [-30.5, 0.0, 99.5]
+tool_body_forward_from_flange_mm: 229.5
+workpiece_pivot_in_flange_mm: [-46.0, 0.0, 375.5]
+workpiece_pivot_in_tcp_mm: [-15.5, 0.0, 276.0]
+tool_body_half_extent_xy_m: 0.1271
+tool_safety_note: The 2026-12-05 upgraded tool spans flange-frame Z 38.0..229.5 mm
+  for tool0 (after upper_adapter 0..11.5 mm + KWR75 11.5..45.0 mm) and Z 26.5..172.5 mm
+  for the finger assemblies (240.0 mm closed outer span). The new TCP sits at the
+  gripper handle-entry center (-30.5, 0.0, 99.5) mm while the workpiece rotation
+  pivot sits at (-46.0, 0.0, 375.5) mm. Any TCP path whose z drops below
+  (table_top + 0.15) must run scripts/check_tool_envelope.py (envelope constants
+  updated on 2026-12-05 to match the new TCP).
 rvs_view_pose_frame: tcp
 rvs_taught_reference:
   project: CS625_SlotBox_VisualGuidance_RVS20260627-01_WSL.rvs
@@ -279,9 +284,9 @@ rvs_taught_reference:
 rvs_taught_views:
   S0:
     position:
-    - 1.084404
-    - 0.04897
-    - 0.614883
+    - 0.888012
+    - 0.081923
+    - 0.806614
     quat:
     - -0.0266
     - -0.9304
@@ -289,9 +294,9 @@ rvs_taught_views:
     - -0.3617
   S2:
     position:
-    - 0.784368
-    - 0.292779
-    - 0.572254
+    - 0.730181
+    - 0.058763
+    - 0.709063
     quat:
     - -0.5935
     - 0.6472
@@ -302,9 +307,9 @@ rvs_view_drift_refuse_mm: 20.0
 teaching_observation_poses:
   slot_coarse:
     position:
-    - 0.7802
-    - -0.1458
-    - 0.7986
+    - 0.558954
+    - -0.250744
+    - 0.926871
     quat:
     - 0.1834
     - -0.8502
@@ -312,9 +317,9 @@ teaching_observation_poses:
     - -0.4803
   workpiece_coarse:
     position:
-    - 0.5886
-    - 0.3482
-    - 0.7075
+    - 0.397225
+    - 0.150863
+    - 0.736654
     quat:
     - 0.2954
     - -0.7023
@@ -323,9 +328,9 @@ teaching_observation_poses:
 teaching_observation_candidates:
   a:
     position:
-    - 0.3582
-    - 0.1511
-    - 0.4878
+    - 0.274813
+    - 0.056849
+    - 0.708403
     quat:
     - 0.8719
     - 0.3976
@@ -340,9 +345,9 @@ teaching_observation_candidates:
     - -21.5
   b:
     position:
-    - 0.3027
-    - 0.4273
-    - 0.4878
+    - 0.197800
+    - 0.357831
+    - 0.708419
     quat:
     - 0.9164
     - 0.2804
@@ -357,9 +362,9 @@ teaching_observation_candidates:
     - -26.9
   c:
     position:
-    - 0.3193
-    - 0.639
-    - 0.41
+    - 0.202030
+    - 0.560864
+    - 0.621294
     quat:
     - 0.9064
     - 0.2771
@@ -377,9 +382,9 @@ teaching_observation_baselines:
     note: 2026-11-04 重设：相机 z=0.758（旧 0.883）、距离 0.77 m（旧 0.93）、 俯角 46.7°；T2 实测 2/2
       帧 0.9 mm（旧 A 连续 3 次失败）
     position:
-    - 0.5313
-    - 0.4406
-    - 0.6737
+    - 0.390945
+    - 0.298731
+    - 0.864985
     quat:
     - -0.4616
     - 0.8075
@@ -395,9 +400,9 @@ teaching_observation_baselines:
   B:
     note: promoted from a successful fine capture
     position:
-    - 0.7279
-    - 0.4006
-    - 0.5731
+    - 0.624675
+    - 0.184509
+    - 0.711177
     quat:
     - -0.5202
     - 0.7091
@@ -406,9 +411,9 @@ teaching_observation_baselines:
   C:
     note: previous B (demoted)
     position:
-    - 0.7253
-    - 0.4001
-    - 0.5721
+    - 0.621764
+    - 0.183667
+    - 0.709407
     quat:
     - -0.519
     - 0.709
@@ -416,13 +421,13 @@ teaching_observation_baselines:
     - 0.4228
 teaching_insert_end:
   tcp:
-  - 1.1471
-  - -0.0551
-  - 0.0721
+  - 1.083405
+  - -0.053577
+  - 0.341092
   tcp_repeat:
-  - 1.1419
-  - -0.0561
-  - 0.071
+  - 1.078205
+  - -0.054577
+  - 0.339992
   quat:
   - -0.0047
   - -0.9961
@@ -434,9 +439,9 @@ teaching_insert_end:
   - -0.0017
   - 0.0008
   formula_end_tcp:
-  - 1.1362
-  - -0.0547
-  - 0.0324
+  - 1.072505
+  - -0.053177
+  - 0.301392
   depth_below_fixture_mm: 371
   travel_along_tool_mm: 352
   verdict: protective stop under the single-direction strategy; NOT the physical bottom
@@ -535,9 +540,9 @@ j4_park_pose:
   - 104.75      # wrist_2_joint
   - 78.41      # wrist_3_joint
   tcp:
-  - 0.15570
-  - 0.05791
-  - 0.06194
+  - 0.279880
+  - 0.060805
+  - 0.283465
   quat:
   - 0.345071
   - -0.897120
@@ -551,9 +556,9 @@ workpiece_views:
     yaw_deg: -44.4
     tier: 1
     tcp:
-    - 0.6219
-    - 0.72699
-    - 0.53932
+    - 0.418682
+    - 0.648958
+    - 0.709701
     quat:
     - 0.161296
     - -0.896521
@@ -578,9 +583,9 @@ workpiece_views:
     yaw_deg: -36.1
     tier: 1
     tcp:
-    - 0.62366
-    - 0.66348
-    - 0.54439
+    - 0.419331
+    - 0.583900
+    - 0.712714
     quat:
     - 0.158164
     - -0.895094
@@ -605,9 +610,9 @@ workpiece_views:
     yaw_deg: -28.6
     tier: 1
     tcp:
-    - 0.61583
-    - 0.60935
-    - 0.54281
+    - 0.423022
+    - 0.503823
+    - 0.710456
     quat:
     - 0.215691
     - -0.882336
@@ -632,9 +637,9 @@ workpiece_views:
     yaw_deg: -18.8
     tier: 1
     tcp:
-    - 0.61761
-    - 0.5364
-    - 0.54204
+    - 0.445339
+    - 0.399896
+    - 0.709687
     quat:
     - 0.28952
     - -0.86094
@@ -659,9 +664,9 @@ workpiece_views:
     yaw_deg: -8.8
     tier: 1
     tcp:
-    - 0.69184
-    - 0.47635
-    - 0.58763
+    - 0.500018
+    - 0.349803
+    - 0.741274
     quat:
     - -0.33236
     - 0.830613
@@ -686,9 +691,9 @@ workpiece_views:
     yaw_deg: 0.2
     tier: 1
     tcp:
-    - 0.70966
-    - 0.42575
-    - 0.58766
+    - 0.539726
+    - 0.271049
+    - 0.741304
     quat:
     - -0.395805
     - 0.80232
@@ -713,9 +718,9 @@ workpiece_views:
     yaw_deg: 13.2
     tier: 1
     tcp:
-    - 0.74711
-    - 0.18444
-    - 0.59582
+    - 0.605846
+    - 0.003301
+    - 0.749603
     quat:
     - 0.299133
     - -0.84315
@@ -740,9 +745,9 @@ workpiece_views:
     yaw_deg: 18.3
     tier: 1
     tcp:
-    - 0.8006
-    - 0.20743
-    - 0.59582
+    - 0.699006
+    - 0.001407
+    - 0.749604
     quat:
     - 0.383515
     - -0.808269
@@ -767,9 +772,9 @@ workpiece_views:
     yaw_deg: 23.3
     tier: 1
     tcp:
-    - 0.8006
-    - 0.20743
-    - 0.59582
+    - 0.699006
+    - 0.001407
+    - 0.749604
     quat:
     - 0.383515
     - -0.808269
@@ -794,9 +799,9 @@ workpiece_views:
     yaw_deg: 26.7
     tier: 1
     tcp:
-    - 0.8006
-    - 0.20743
-    - 0.59582
+    - 0.699006
+    - 0.001407
+    - 0.749604
     quat:
     - 0.383515
     - -0.808269
@@ -821,9 +826,9 @@ workpiece_views:
     yaw_deg: 0.0
     tier: 2
     tcp:
-    - 0.63546
-    - 0.32806
-    - 0.46654
+    - 0.537620
+    - 0.103265
+    - 0.594255
     quat:
     - 0.470232
     - -0.731014
@@ -861,9 +866,9 @@ workpiece_views:
     # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
     reference_measurement: runtime/measurements/workpiece_zero.json
     tcp:
-    - 0.63546
-    - 0.32805
-    - 0.46654
+    - 0.537621
+    - 0.103256
+    - 0.594256
     quat:
     - 0.470235
     - -0.731014
@@ -882,9 +887,9 @@ workpiece_views:
   near_tolerance_deg: 12.0
   '-23':
     tcp:
-    - 0.5328
-    - 0.4508
-    - 0.4578
+    - 0.357189
+    - 0.282094
+    - 0.588625
     quat:
     - 0.31376
     - -0.813939
@@ -899,9 +904,9 @@ workpiece_views:
     # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
     reference_measurement: runtime/measurements/workpiece_minus30.json
     tcp:
-    - 0.5107
-    - 0.4957
-    - 0.4573
+    - 0.317350
+    - 0.347495
+    - 0.587942
     quat:
     - 0.264978
     - -0.830905
@@ -915,9 +920,9 @@ workpiece_views:
     # → 自动选站不使用；需要大角度时由所有者判断后手动摆位
     validated: false
     tcp:
-    - 0.4836
-    - 0.5806
-    - 0.4593
+    - 0.262381
+    - 0.480340
+    - 0.591309
     quat:
     - 0.16949
     - -0.8569
@@ -933,9 +938,9 @@ workpiece_views:
     # 该站位验证时的工件位姿：用于检查工件是否被摆到别处
     reference_measurement: runtime/measurements/workpiece_minus15.json
     tcp:
-    - 0.5389
-    - 0.3808
-    - 0.4568
+    - 0.390894
+    - 0.185358
+    - 0.584523
     quat:
     - 0.37044
     - -0.7863
@@ -952,9 +957,9 @@ workpiece_views:
     reference_measurement: runtime/measurements/workpiece_left8.json
     family: taught
     tcp:
-    - 0.728
-    - 0.338
-    - 0.625
+    - 0.574449
+    - 0.145396
+    - 0.750468
     quat:
     - 0.274994
     - -0.821645
@@ -973,9 +978,9 @@ workpiece_views:
     reference_measurement: runtime/measurements/workpiece_left8.json
     family: taught
     tcp:
-    - 0.7904
-    - 0.28709
-    - 0.6251
+    - 0.636849
+    - 0.094486
+    - 0.750568
     quat:
     - 0.274994
     - -0.821645
@@ -988,43 +993,39 @@ workpiece_views:
       --groups 3 --prior runtime/measurements/workpiece_coarse.json
 workspace_bounds:
   x:
-  - 0.3
-  - 1.1
+  - 0.22
+  - 1.10
   y:
-  - 0.1
-  - 0.9
+  - -0.02
+  - 0.90
   z:
-  - -0.08
-  - 0.95
+  - 0.00
+  - 0.98
   zones:
     workpiece:
-      x: [0.30, 1.10]
-      y: [0.10, 0.90]
-      z: [-0.08, 0.95]
+      x: [0.22, 1.10]
+      y: [-0.02, 0.90]
+      z: [0.00, 0.98]
     slot:
-      x: [0.72, 1.25]
-      y: [-0.16, 0.16]
-      z: [-0.02, 0.95]
+      x: [0.52, 1.25]
+      y: [-0.28, 0.16]
+      z: [0.20, 0.98]
     park:
-      x: [0.10, 0.35]
+      x: [0.10, 0.40]
       y: [-0.10, 0.20]
-      z: [0.00, 0.40]
-    # 2026-12-02 所有者：拆换夹爪 / 加装 KWR75 用的易拆装位单独成一区。
-    # 该位姿由所有者亲手摆放并记录于 runtime/tool_change_pose.json
-    # （TCP [0.7906, -0.2442, 0.0761]，工具 z 近竖直向下），明显在 workpiece/slot/park 之外，
-    # 因此必须显式开区，否则"一键回位"会被工作空间闸拒绝。
-    # 边界留出安全余量：x 0.60–1.00、y −0.45–0.05、z −0.05–0.35。
+      z: [0.00, 0.45]
+    # 2026-12-02 所有者：拆换夹爪 / 加装 KWR75 用的易拆装位单独成一区（2026-12-05 按新 TCP 上移 Z 区间）。
     tool_change:
       x: [0.60, 1.00]
       y: [-0.45, 0.05]
-      z: [-0.05, 0.35]
+      z: [0.15, 0.55]
   note: TCP 必须落在作业空间分区（workpiece / slot / park / tool_change）内；框外一律拒绝（仍拦截 y=-0.17 越界）。
     2026-11-29 扩增 zones 覆盖插槽侧（含 S0 / pre_insert / insert）与停车位，取消正常换位对 --allow-outside-tcp-box 的依赖。
 efficient_start_pose:
   xyz:
-  - 0.6238
-  - 0.37375
-  - 0.50762
+  - 0.460318
+  - 0.174589
+  - 0.607745
   quat:
   - -0.383818
   - 0.748045

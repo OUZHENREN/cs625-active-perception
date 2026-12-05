@@ -71,25 +71,24 @@ def pose_matrix(xyz, quat) -> np.ndarray:
 
 
 def flat_insert_pose() -> tuple[np.ndarray, np.ndarray]:
-    """slot_origin × T_s_tcp → 平放插入位（= 师兄代码里的 insert）。"""
+    """slot_origin × T_S_TCP（2026-12-05 新 TCP 口径）→ 平放插入位。"""
     import yaml
+    sys.path.insert(0, str(REPO / "scripts" / "teaching"))
+    import pose_math as pm
     cfg = yaml.safe_load(COMMON.read_text(encoding="utf-8"))
     slot = pose_matrix(cfg["slot_origin"], cfg["slot_origin_q"])
-    t_s_tcp = np.eye(4)
-    t_s_tcp[:3, :3] = np.diag([-1.0, 1.0, -1.0])
-    t_s_tcp[:3, 3] = [-0.082, -0.193, -0.4125]
-    ins = slot @ t_s_tcp
+    ins = slot @ pm.T_S_TCP
     from scipy.spatial.transform import Rotation as R
     return ins[:3, 3], R.from_matrix(ins[:3, :3]).as_quat()
 
 
 def tilted_from_flat(pos, quat) -> tuple[np.ndarray, np.ndarray]:
-    """平放位右乘 Ry(−10°) → 倾斜插入位（位置不变）。"""
+    """平放位绕工件旋转枢轴（T_TCP_PIVOT）共轭旋转 Ry(−10°) → 倾斜插入位。"""
     from scipy.spatial.transform import Rotation as R
+    sys.path.insert(0, str(REPO / "scripts" / "teaching"))
+    import pose_math as pm
     ins = pose_matrix(pos, quat)
-    tilt = np.eye(4)
-    tilt[:3, :3] = R.from_euler("y", TILT_DEG, degrees=True).as_matrix()
-    rot = ins @ tilt
+    rot = pm.rotate_around_pivot(ins, TILT_DEG, axis="y")
     return rot[:3, 3], R.from_matrix(rot[:3, :3]).as_quat()
 
 
@@ -130,9 +129,9 @@ def chain(target: str) -> list[tuple[str, np.ndarray, np.ndarray]]:
     if target == "hand":
         ins_tilted, q_tilted = hand_pose()
         from scipy.spatial.transform import Rotation as R
-        rot = pose_matrix(ins_tilted, q_tilted)
-        flat = rot.copy()
-        flat[:3, :3] = flat[:3, :3] @ R.from_euler("y", -TILT_DEG, degrees=True).as_matrix()
+        sys.path.insert(0, str(REPO / "scripts" / "teaching"))
+        import pose_math as pm
+        flat = pm.rotate_around_pivot(pose_matrix(ins_tilted, q_tilted), -TILT_DEG, axis="y")
         ins_flat, q_flat = flat[:3, 3], R.from_matrix(flat[:3, :3]).as_quat()
     else:
         ins_flat, q_flat = flat_insert_pose()

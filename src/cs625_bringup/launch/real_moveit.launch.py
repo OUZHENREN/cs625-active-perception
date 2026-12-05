@@ -177,15 +177,16 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "description_package",
-                default_value="eli_cs_robot_description",
+                default_value="cs625_ap_description",
                 description=(
-                    "参考模型 = 真机 RViz 显示的那份厂商描述（含夹爪+相机安装座+相机"
-                    "的 tool0_vision.STL）。真机每次启动本来都手工覆盖成它，默认值不"
-                    "改就是等着踩坑；仓库包装层仍可用参数显式指定。"
+                    "2026-12-05 升级：默认加载仓库新末端模型 cs625_ap_description/"
+                    "cs625_active_perception.urdf.xacro（含 upper_adapter_link + KWR75 "
+                    "ft_sensor + tool0_20261205 + 新 TCP (-30.5, 0, 99.5) mm）；"
+                    "旧厂商模型仍保留在 underlay，可显式传参回切对照。"
                 ),
             ),
             DeclareLaunchArgument(
-                "description_file", default_value="cs625.urdf.xacro"
+                "description_file", default_value="cs625_active_perception.urdf.xacro"
             ),
             DeclareLaunchArgument(
                 "initial_positions_file",

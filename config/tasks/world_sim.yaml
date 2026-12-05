@@ -31,8 +31,8 @@ sim_workpiece_model: shielding_module
 # 会让"工件进 1 mm 间隙插槽"这一段的相对位姿整段偏掉。
 goal_joint_tolerance: 0.002
 
-# 仿真夹爪的预压行程（米/侧）。真机用 EFG 的 50 mm 开度命令，靠结构弹性产生约
-# 2.57 mm 预压；仿真里两条支撑臂是刚体，命令满行程 21.285 mm 会把干涉量全部变成
-# 侧向推力，把 6.8 kg 工件推开（实测被推走 0.4 m）。这里给一个"刚好压住"的行程：
-# 槽口单边间隙 ≈10 mm → 11.5 mm 行程 ≈ 1.5 mm 预压。可用 --gripper-stroke 覆盖。
-sim_gripper_stroke_m: 0.0115
+# 仿真夹爪的预压行程（米/侧）。2026-12-05 新手指闭合外侧跨距为 240.0 mm、满开 246.57 mm，
+# 单侧全行程为 (246.57 - 240.0) / 2 = 3.285 mm（与 common.yaml / test_gripper_mapping.py 一致）。
+# 旧 204 mm 模型的 0.0115 m 留档于 docs/archive/2026-12-05-pre-kwr75-upgrade/world_sim.yaml。
+# 可用 --gripper-stroke 覆盖。
+sim_gripper_stroke_m: 0.003285

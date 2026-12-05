@@ -103,7 +103,7 @@ SAFE_BOX_MIN = np.array([0.35, 0.25, 0.25])
 SAFE_BOX_MAX = np.array([1.10, 1.05, 0.80])
 MAX_AZIMUTH = 35.0
 MAX_ELEVATION = 40.0
-T_FLANGE_TCP = np.array([-0.046, 0.0, 0.353])
+T_FLANGE_TCP = np.array([-0.0305, 0.0, 0.0995])
 
 
 class Capture(Node):

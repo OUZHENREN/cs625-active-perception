@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Pose math shared by the teaching chain (mirrors the senior's tcp_server).
+"""Pose math shared by the teaching and efficiency chains (2026-12-05 upgraded TCP).
 
-The senior's ``tcp_server`` converts the object poses that RVS returns into the
-tool poses the robot needs.  The same numbers are reproduced here so the teaching
-program does not have to guess or copy constants by hand:
+Pre-upgrade (353 mm TCP = workpiece rotation pivot) snapshot is archived at
+``docs/archive/2026-12-05-pre-kwr75-upgrade/pose_math.py``.
 
-    T_b_tcp = diag(-1, 1, -1) + (-0.004, -0.215, -0.411)   box frame  -> grasp TCP
-    T_s_tcp = diag(-1, 1, -1) + (-0.082, -0.193, -0.4125)  slot frame -> insert TCP
+2026-12-05 KWR75 upgrade geometry:
+    T_flange_tcp   = (-30.5, 0.0,  99.5) mm   gripper handle-entry center (new TCP)
+    T_flange_pivot = (-46.0, 0.0, 375.5) mm   workpiece rotation pivot (fixed physical point)
+    T_tcp_pivot    = (-15.5, 0.0, 276.0) mm   inv(T_flange_tcp) @ T_flange_pivot
 
-Derived poses
--------------
-    grasp     = box_pose      * T_b_tcp
-    pre_grasp = grasp         * translate(+120 mm in TCP x)      (senior: T_offset)
-    insert    = slot_pose     * T_s_tcp
-    rotated   = insert        * Ry(-10 deg)                      (the tilted entry)
+Derived rigid transforms (exact right-multiplication by inv(T_tcp_pivot)):
+    T_B_TCP = T_B_PIVOT @ inv(T_TCP_PIVOT) = diag(-1, 1, -1) + (-0.0195, -0.215, -0.135)
+    T_S_TCP = T_S_PIVOT @ inv(T_TCP_PIVOT) = diag(-1, 1, -1) + (-0.0975, -0.193, -0.1365)
+
+Derived poses (rotation is CONJUGATE around T_TCP_PIVOT so the workpiece bottom
+pivot stays stationary when tilting/straightening inside the 2 mm slot):
+    grasp     = box_pose      * T_B_TCP
+    pre_grasp = grasp         * translate(+120 mm in TCP x)
+    insert    = slot_pose     * T_S_TCP
+    rotated   = insert        * T_TCP_PIVOT * Ry(-10 deg) * inv(T_TCP_PIVOT)
     pre_insert= rotated       * translate(-350 mm in TCP z)
+    lock      = rotated       * T_TCP_PIVOT * Ry(+10 deg) * inv(T_TCP_PIVOT)
 
 Everything is expressed in the base frame, metres, quaternion (x, y, z, w).
 """
@@ -24,19 +30,33 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-T_B_TCP = np.array([
+# 2026-12-05 upgraded TCP (gripper handle-entry center) -> workpiece rotation pivot
+TCP_TO_PIVOT_XYZ = np.array([-0.0155, 0.0, 0.2760], dtype=float)
+T_TCP_PIVOT = np.eye(4)
+T_TCP_PIVOT[:3, 3] = TCP_TO_PIVOT_XYZ
+T_PIVOT_TCP = np.eye(4)
+T_PIVOT_TCP[:3, 3] = -TCP_TO_PIVOT_XYZ
+
+# Historical senior transforms expressed at the workpiece rotation pivot (= pre-2026-12-05 TCP)
+T_B_PIVOT = np.array([
     [-1.0, 0.0, 0.0, -0.004],
     [0.0, 1.0, 0.0, -0.215],
     [0.0, 0.0, -1.0, -0.411],
     [0.0, 0.0, 0.0, 1.0],
 ])
 
-T_S_TCP = np.array([
+T_S_PIVOT = np.array([
     [-1.0, 0.0, 0.0, -0.082],
     [0.0, 1.0, 0.0, -0.193],
     [0.0, 0.0, -1.0, -0.4125],
     [0.0, 0.0, 0.0, 1.0],
 ])
+
+# Active transforms in the 2026-12-05 upgraded TCP frame:
+#   T_B_TCP = T_B_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0195, -0.215, -0.135]
+#   T_S_TCP = T_S_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0975, -0.193, -0.1365]
+T_B_TCP = T_B_PIVOT @ T_PIVOT_TCP
+T_S_TCP = T_S_PIVOT @ T_PIVOT_TCP
 
 PRE_GRASP_OFFSET_M = 0.120      # senior: box_pre_grasp = grasp * (x + 120 mm)
 PRE_INSERT_BACKOFF_M = 0.350    # senior: pre_insert = rotated * (z - 350 mm)
@@ -69,6 +89,18 @@ def grasp_from_box(box_xyz, box_quat):
     return to_pose(grasp), to_pose(pre_grasp)
 
 
+def rotate_around_pivot(matrix: np.ndarray, angle_deg: float, axis: str = "y") -> np.ndarray:
+    """Conjugate rotation around the workpiece rotation pivot (T_TCP_PIVOT).
+
+    Keeps the physical workpiece pivot point fixed in world space while rotating
+    the tool/workpiece around ``axis`` by ``angle_deg`` (new TCP moves on the
+    corresponding arc instead of swinging the workpiece bottom into the slot wall).
+    """
+    rot = np.eye(4)
+    rot[:3, :3] = R.from_euler(axis, angle_deg, degrees=True).as_matrix()
+    return matrix @ T_TCP_PIVOT @ rot @ T_PIVOT_TCP
+
+
 def insert_from_slot(slot_xyz, slot_quat, tilt_deg=None, extra_height_m=0.0,
                      vertical_approach=False):
     """Insert chain from the slot pose.
@@ -79,10 +111,8 @@ def insert_from_slot(slot_xyz, slot_quat, tilt_deg=None, extra_height_m=0.0,
     of carrying an extra -10 deg that was tuned for the senior's own setup.
     """
     insert = to_matrix(slot_xyz, slot_quat) @ T_S_TCP
-    tilt = np.eye(4)
     angle = TILT_DEG if tilt_deg is None else tilt_deg
-    tilt[:3, :3] = R.from_euler("y", angle, degrees=True).as_matrix()
-    rotated = insert @ tilt
+    rotated = rotate_around_pivot(insert, angle, axis="y")
     if vertical_approach:
         # Kept as an OPTION only.  Owner clarification 2026-11-04: the insertion runs along
         # the TOOL z axis, so x MUST change in world coordinates -- that is the slot's
@@ -105,16 +135,13 @@ def insert_from_slot(slot_xyz, slot_quat, tilt_deg=None, extra_height_m=0.0,
 
 
 def lock_from_insert(insert_tcp, insert_quat, tilt_deg: float = None):
-    """转正（lock）位姿：位置不变，姿态绕工具 y 轴把进槽倾角转回来。
+    """转正（lock）位姿：绕工件旋转枢轴（T_TCP_PIVOT）把进槽倾角转回来。
 
-    进槽时是 ``rotated = insert * Ry(tilt)``（tilt 默认 -10°），转正就是乘回 +10°。
-    2026-11-10 核对：``teaching_insert_end.tcp/quat`` 乘 Ry(+10°) 得到的姿态与
-    ``teaching_insert_end.flat_quat`` 一致（四元数分量差 <2e-4）。
+    进槽时是 ``rotated = rotate_around_pivot(insert, tilt)``（tilt 默认 -10°），
+    转正即共轭乘回 +10°，保证工件底部枢轴不动、新 TCP 沿对应弧线同步平动转正。
     """
     angle = -(TILT_DEG if tilt_deg is None else tilt_deg)
-    straighten = np.eye(4)
-    straighten[:3, :3] = R.from_euler("y", angle, degrees=True).as_matrix()
-    return to_pose(to_matrix(insert_tcp, insert_quat) @ straighten)
+    return to_pose(rotate_around_pivot(to_matrix(insert_tcp, insert_quat), angle, axis="y"))
 
 
 def derive_task_poses(part_xyz, part_quat, slot_xyz, slot_quat,

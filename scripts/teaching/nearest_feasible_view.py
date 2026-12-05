@@ -62,8 +62,8 @@ ORDER = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
 
 def load_limits() -> tuple[float, float]:
     task = yaml.safe_load(TASK_CONFIG.read_text())
-    return (float(task.get("tool_flange_to_tcp_mm", 353.0)),
-            float(task.get("tool_body_forward_from_flange_mm", 207.0)))
+    return (float(task.get("tool_flange_to_tcp_mm", 99.5)),
+            float(task.get("tool_body_forward_from_flange_mm", 229.5)))
 
 
 def camera_pose(tcp_xyz, quat, t_tcp_cam) -> tuple[np.ndarray, np.ndarray]:

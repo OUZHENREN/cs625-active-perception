@@ -98,7 +98,7 @@
        the depth optical frame 24.4 mm off the depth lens.  The colour eye is
        reached by composing camera_mount @ camera_color_xyz; that composition is
        what equals T_flange_cam_color_optical in config/handeye/tcp_to_camera.json. -->
-  <xacro:arg name="camera_mount_xyz" default="0.096754 0.017803 0.097328"/>
+  <xacro:arg name="camera_mount_xyz" default="0.096754 0.017803 0.119828"/>
   <xacro:arg name="camera_mount_rpy" default="3.049945177808 -1.568363463268 -3.059531774309"/>
   <!-- camera_link uses the usual body convention; optical is x-right,
        y-down, z-forward. -->
@@ -196,126 +196,121 @@
     <gazebo reference="$(arg prefix)wrist_1_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)wrist_2_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)wrist_3_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)upper_adapter_link"><gravity>false</gravity></gazebo>
+    <gazebo reference="$(arg prefix)ft_sensor"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)tool0"><gravity>false</gravity></gazebo>
-    <gazebo reference="$(arg prefix)gripper_base_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)gripper_left_finger_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)gripper_right_finger_link"><gravity>false</gravity></gazebo>
   </xacro:if>
 
-  <!-- The real tool, exported from SolidWorks in the FLANGE frame: the origin is
-       the mounting face, X is the gripper's symmetry axis, and +Z runs out along
-       the tool.  Two independent checks say so: X is symmetric to 0.000 mm
-       (-147.285 .. +147.285), and Z runs -7.0 mm (a locating boss behind the face)
-       to +207.0 mm.  The mesh is already in metres, so no scale attribute.
-
-       This replaces the senior's tool0_vision.STL, which was a DIFFERENT object
-       (177 x 240 x 214 mm against 294.6 x 85 x 214 mm), was an ASCII mesh of
-       50 MB with 183373 triangles, and sat 146..360 mm off its own origin.
-
-       Inertia is the SolidWorks positive-tensor output, converted at 1e-6 and
-       rotated from the part frame into this one; the mass is the measured
-       4.580 kg.  The centre of mass X is -0.10 mm, which the symmetry check above
-       predicts.
-
-       The mesh hangs on tool0, which coincides with the flange, because the mesh
-       is authored in flange coordinates.  The TCP frame (my_end_effector_link) is
-       a separate, geometry-free frame 353 mm further out (see the next block). -->
-  <link name="$(arg prefix)tool0">
-    <!-- 安装朝向：绕工具轴 +90°（`1.5707963` rad）。见 cs625_parallel_gripper.xacro
-         里同名说明——师兄的 tool0_vision.STL 宽轴沿 Y（240 mm），本仓库的
-         gripper_0920.stl 宽轴沿 X（294.6 mm），两者都是 identity 挂载，
-         所以本仓库这份少了一次 90° 安装旋转。tool0 这个坐标系本身不动：
-         相机外参 T_flange_cam 与 TCP T_flange_tcp 都相对法兰标定，不能被带偏。 -->
+  <!-- 2026-12-05 末端升级：flange → upper_adapter_link → ft_sensor → tool0（夹爪固定主体+下法兰+相机）→ 左右 PTFE 支撑臂。
+       上法兰在 SolidWorks 导出时带 0.34661 mm Y 向偏心，已通过平移 STL 与质心 (+0.00034661 m) 归正到法兰圆心。 -->
+  <link name="$(arg prefix)upper_adapter_link">
+    <inertial>
+      <origin xyz="0 0.00004516 0.0036467" rpy="0 0 0"/>
+      <mass value="0.15218"/>
+      <inertia ixx="8.2011e-05" ixy="-1.0972e-20" ixz="-2.5757e-21"
+               iyy="8.2183e-05" iyz="1.2518e-08" izz="1.5726e-04"/>
+    </inertial>
     <visual>
-      <origin rpy="0 0 1.5707963"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/gripper_0920.stl"/>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/upper_adapter_link.stl"/>
       </geometry>
-      <material name="eef_color"><color rgba="0.75 0.75 0.75 1.0"/></material>
-    </visual>
-    <!-- 支架（只显示、不加碰撞）。真机控制器 TCP 在法兰前 353 mm，而 gripper_0920.stl
-         只有 207 mm，中间 146 mm 是没建模的支架。不补这一段，夹爪会看起来"悬空"在
-         手腕外面。盒子截面 50x50 mm、沿工具轴 0.20..0.353 m，纯粹为了视觉连续，
-         不参与任何碰撞检查（dartsim 支持 box 碰撞，加了会多出实体、与工件产生假接触）。 -->
-    <visual>
-      <origin xyz="0 0 0.2765"/>
-      <geometry><box size="0.050 0.050 0.146"/></geometry>
-      <material name="tool_bracket_color"><color rgba="0.62 0.63 0.66 1.0"/></material>
+      <material name="eef_color"><color rgba="0.86667 0.9098 1.0 1.0"/></material>
     </visual>
     <collision>
-      <origin rpy="0 0 1.5707963"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/gripper_0920.stl"/>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/upper_adapter_link.stl"/>
       </geometry>
     </collision>
-    <!-- 惯量随本体转 90°（R I Rᵀ，R = 绕 z 转 +90°）：质心 (x,y)→(-y,x)，ixx/iyy 互换。 -->
-    <inertial>
-      <origin xyz="-0.0140800 -0.0001013 0.1095589" rpy="0 0 0"/>
-      <mass value="4.580"/>
-      <inertia ixx="3.412100900e-02" ixy="-4.500000000e-07" ixz="6.521470000e-04"
-               iyy="1.656126300e-02" iyz="4.718400000e-05" izz="2.090739800e-02"/>
-    </inertial>
   </link>
-
-  <!-- Stable application frame used by the active-perception contract: the flange
-       itself.  The parallel gripper and the eye-in-hand camera hang off this link,
-       and config/handeye/tcp_to_camera.json stores both tools relative to the
-       FLANGE (T_flange_tcp / T_flange_cam), so this anchor must not move. -->
-  <joint name="$(arg prefix)flange_to_tool0" type="fixed">
+  <joint name="$(arg prefix)flange_to_upper_adapter" type="fixed">
     <parent link="$(arg prefix)flange"/>
+    <child link="$(arg prefix)upper_adapter_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- KWR75D 六维力传感器：原点落在传感器工具侧端面（距 flange +45.0 mm），
+       +X/+Y/+Z 经航插位置验证（+29.9°）与手册 Fx/Fy/Fz 正方向完全一致。
+       质量按手册规格 0.360 kg，惯量按同比例从 SolidWorks 导出缩放。 -->
+  <link name="$(arg prefix)ft_sensor">
+    <inertial>
+      <origin xyz="0.00018034 0.00016494 -0.016931" rpy="0 0 0"/>
+      <mass value="0.360"/>
+      <inertia ixx="1.55840023e-04" ixy="5.03259835e-07" ixz="-2.03976897e-07"
+               iyy="1.52688438e-04" iyz="-5.34331069e-08" izz="2.55801518e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/ft_sensor.stl"/>
+      </geometry>
+      <material name="ft_sensor_color"><color rgba="0.80 0.82 0.85 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/ft_sensor.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="$(arg prefix)upper_to_ft_joint" type="fixed">
+    <parent link="$(arg prefix)upper_adapter_link"/>
+    <child link="$(arg prefix)ft_sensor"/>
+    <origin xyz="0 0 0.045" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 下游固定主体（下法兰 执行器连接法兰_06 + 夹爪本体 + 相机支架 + PS800-E1 外壳）。
+       质量按实秤下游（不含下法兰）5.45 kg + 裸下法兰 0.447 kg = 5.897 kg 扣除双侧手指组件
+       1.1048 kg 后定为 4.7921 kg，惯量按同比例缩放。collision 使用保边界简化 6000 面网格。 -->
+  <link name="$(arg prefix)tool0">
+    <inertial>
+      <origin xyz="0.01422 -0.00027943 0.075345" rpy="0 0 0"/>
+      <mass value="4.7921"/>
+      <inertia ixx="1.43087748e-02" ixy="8.72481694e-07" ixz="-9.75379451e-07"
+               iyy="5.18849786e-03" iyz="-2.61331854e-05" izz="1.37066752e-02"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/tool0_20261205_visual.stl"/>
+      </geometry>
+      <material name="eef_color"><color rgba="0.86667 0.9098 1.0 1.0"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="file://$(find cs625_ap_description)/meshes/tool/tool0_20261205_collision.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="$(arg prefix)ft_to_tool0_joint" type="fixed">
+    <parent link="$(arg prefix)ft_sensor"/>
     <child link="$(arg prefix)tool0"/>
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- TCP frame = the real controller's TCP: 353 mm out along the tool axis and
-       46 mm along -X.  That is exactly what the vendor eli_cs_robot_description
-       uses for the same joint, and the real cell runs MoveIt on that vendor
-       description instead of this file:
-         <origin xyz="-0.046 0 0.353"/>
-       The SRDF group tip is this link, so MoveIt solves IK for THIS point, and
-       every pose in config/tasks/*.yaml is a point in this frame.  Cross-checked
-       against the 2026-10-22 recorded joint trajectory: FK of the recorded
-       pre_grasp end joints plus this offset reproduces the controller's
-       tcp_pose_broadcaster value to 0.5 mm.
-
-       Geometry-free on purpose: the tool mesh, the gripper and the camera are
-       353 mm behind this frame and must not be pushed forward by it.
-
-       2026-10-25 correction: the 2026-09-20 revision made this joint identity,
-       reading the old 353 mm offset as an artefact of the senior mesh's origin.
-       That conflated "where the mesh's coordinates start" (the flange, correctly
-       anchored above) with "where the TCP is" (here).  With an identity joint the
-       simulation put the FLANGE on every pose target, i.e. ~356 mm below where
-       the real arm went, and load/efficient drove the tool into the workpiece
-       table and never finished. -->
+  <!-- 新系统 TCP（2026-12-05 定案）：夹爪进入工件扶手段的中心点，位于 flange 系 (-30.5, 0.0, 99.5) mm。
+       原 353 mm 工件旋转枢轴点随末端净增 22.5 mm 移至 flange 系 (-46.0, 0.0, 375.5) mm，
+       作为独立常量保留于 config/tasks/common.yaml，不再充当 TCP。 -->
   <link name="$(arg prefix)my_end_effector_link"/>
   <joint name="$(arg prefix)flange_to_eef_joint" type="fixed">
     <parent link="$(arg prefix)flange"/>
     <child link="$(arg prefix)my_end_effector_link"/>
-    <origin xyz="-0.046 0 0.353" rpy="0 0 0"/>
+    <origin xyz="-0.0305 0 0.0995" rpy="0 0 0"/>
   </joint>
 
-  <!-- 夹爪（gripper_0920 对称网格）挂在 tool0 上；占位手指/底板由
-       cs625_parallel_gripper.xacro 提供（与上一段对话结束时的状态一致）。
-       2026-11-02：手指碰撞已移除（真机无 77 mm 占位实体）；Gazebo 的
-       ros2_control 块改由 sim 标志门控，真机加载不再尝试 Gazebo 插件。 -->
-  <!-- 2026-11-03: the gripper macro is SIMULATION-ONLY.
-       It defines gripper_right/left_finger_joint, which the real robot never
-       publishes (the HITBOT gripper is driven through the Windows bridge, not
-       ros2_control).  Keeping those joints in the real description made MoveIt
-       report "The complete state of the robot is not yet known. Missing
-       gripper_right_finger_joint" on every cycle, i.e. collision checking and
-       planning ran on an incomplete robot state.
-       The simulation profiles still instantiate it (the Gazebo controllers need
-       the joints).  The P7-era grasp-centre frame that used to hang off the
-       gripper base was removed on 2026-11-13 with the P7 archive. -->
-  <xacro:if value="${('$(arg sim_gazebo)' == 'true') or ('$(arg sim_ignition)' == 'true')}">
-    <xacro:cs625_parallel_gripper parent="$(arg prefix)tool0" prefix="$(arg prefix)"
-        sim_gazebo="$(arg sim_gazebo)" sim_ignition="$(arg sim_ignition)"/>
-  </xacro:if>
+  <!-- 左右可动手指（含滑块与 PTFE 支撑臂）：真机用 fixed 固定在 240.0 mm 闭合基准以提供真实防碰撞，
+       仅仿真模式实例化为 prismatic 关节并绑定 ros2_control。 -->
+  <xacro:cs625_parallel_gripper parent="$(arg prefix)tool0" prefix="$(arg prefix)"
+      sim_gazebo="$(arg sim_gazebo)" sim_ignition="$(arg sim_ignition)"/>
 
+  <!-- 相机光学系：外壳实体已并入 tool0，此处仅保留无几何/无质量的标定光学参考系与 Gazebo 传感器，
+       仍以 flange 为父系以保持 camera_extrinsics.py 与手眼标定口径一致。 -->
   <xacro:cs625_eye_in_hand_camera
-    parent="$(arg prefix)tool0"
+    parent="$(arg prefix)flange"
     prefix="$(arg prefix)"
     xyz="$(arg camera_mount_xyz)"
     rpy="$(arg camera_mount_rpy)"

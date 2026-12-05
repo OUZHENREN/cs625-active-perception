@@ -35,15 +35,20 @@ RVS(Windows)                        本链路(WSL)                         机�
 ## 坐标系约定（本机实测，务必记住）
 
 ```text
-URDF:  flange -> tool0             = (0, 0, 0)
-       flange -> my_end_effector_link(TCP) = (-0.046, 0, 0.353)
+URDF（2026-12-05 升级）:
+       flange -> upper_adapter_link -> ft_sensor (0, 0, 0.045) -> tool0 (0, 0, 0)
+       flange -> my_end_effector_link(TCP) = (-0.0305, 0, 0.0995)
+       flange -> workpiece_pivot           = (-0.0460, 0, 0.3755)
+       TCP    -> workpiece_pivot           = (-0.0155, 0, 0.2760)
+（升级前 353 mm 旧模型与配置留档于 docs/archive/2026-12-05-pre-kwr75-upgrade/）
 
-师兄 pose_sender_node 发给 RVS 的是 tool0 位姿；
+师兄 pose_sender_node 发给 RVS 的是法兰/tool0 位姿；
 /tcp_pose_broadcaster/pose 给的是 TCP；
 本机 TF 有多棵树，base_link->tool0 解析不到，因此用 TCP 位姿 + 上面的固定偏移换算。
 
-RVS 侧手眼 DepthToRobotTCP ≈ (0.0968, 0.0178, 0.0973) m / Rz(-90.5°)
-我方 T_flange_cam           ≈ (0.0970, 0.0422, 0.0975) m / Rz(-90.7°)
+RVS 侧手眼（2026-12-05 按下游 +22.5 mm CAD 预平移，装机后须重标定）：
+  DepthToRobotTCP ≈ (0.0968, 0.0178, 0.1198) m / Rz(-90.5°)
+  T_flange_cam    ≈ (0.0970, 0.0422, 0.1200) m / Rz(-90.7°)
 => RVS 以【法兰】为参照，不是 TCP。
 ```
 

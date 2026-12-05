@@ -57,23 +57,20 @@ SCENE_CONFIG = REPO / "config" / "cs625_real_cell_scene.yaml"
 TASK_CONFIG = REPO / "config" / "tasks" / "common.yaml"
 TIP_LINK = "my_end_effector_link"
 
-# Tool collision envelope in the TCP frame (metres), UNION of:
-#   * the repo's authoritative SolidWorks body gripper_0920.stl (cs625_active_perception
-#     .urdf.xacro tool0 collision): flange frame X +/-147.285, Y +/-42.5, Z [-7, +207] mm,
-#     mounted with rpy (0 0 +90deg) -> TCP frame x [+3.5, +88.5], y +/-147.3, z [-360, -146] mm.
-#     The motor protection seat is PART of this rigid body (owner, 2026-10-31).
-#   * the vendor tool0_collision.STL: TCP frame x [-4, +173], y +/-120, z [-359.5, -146] mm.
-TOOL_BOX_MIN = np.array([-0.004, -0.1473, -0.360])
-TOOL_BOX_MAX = np.array([0.173, 0.1473, -0.146])
+# 2026-12-05 upgraded tool collision envelope in the NEW TCP frame (my_end_effector_link,
+# at flange (-30.5, 0.0, 99.5) mm). Union of upper_adapter_link + ft_sensor + tool0_20261205
+# + finger_{left,right}_20261205 at full open span (Y +/-123.3 mm):
+#   flange frame: X [-50.0, +127.1], Y [-123.3, +123.3], Z [-6.5, +229.5] mm
+#   new TCP frame: X [-19.5, +157.6], Y [-123.3, +123.3], Z [-106.0, +130.0] mm
+TOOL_BOX_MIN = np.array([-0.0195, -0.1233, -0.1060])
+TOOL_BOX_MAX = np.array([0.1576, 0.1233, 0.1300])
 
-# Carried-workpiece envelope (2026-11-02 audit, hole 4): once the jaws hold the
-# part, the real swept volume is tool + part.  Same numbers as
-# scripts/check_carried_clearance.py (T_LINK_BOX = grasp TCP -> box frame;
-# CARRIED_BOX_MIN/MAX = the box local bbox).
+# Carried-workpiece envelope in the NEW TCP frame (T_tcp_new_box = T_tcp_pivot @ T_pivot_box):
+#   t_new = [-0.0155, 0, +0.2760] + [-0.009, 0.215, -0.411] = [-0.0245, +0.215, -0.135]
 T_LINK_BOX = np.array([
-    [-1.0, 0.0, 0.0, -0.009],
+    [-1.0, 0.0, 0.0, -0.0245],
     [0.0, 1.0, 0.0, 0.215],
-    [0.0, 0.0, -1.0, -0.411],
+    [0.0, 0.0, -1.0, -0.135],
     [0.0, 0.0, 0.0, 1.0],
 ])
 CARRIED_BOX_MIN = np.array([-0.038, -0.4355, -0.459])
@@ -92,14 +89,21 @@ def load_tables() -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
 
 def cross_check_config() -> str:
-    """Compare the mesh box with the conservative 150 mm figure in the config."""
+    """Compare the 2026-12-05 mesh box against config/tasks/common.yaml."""
     task = yaml.safe_load(TASK_CONFIG.read_text())
-    flange_to_tcp = float(task.get("tool_flange_to_tcp_mm", 353.0)) / 1000.0
-    body_forward = float(task.get("tool_body_forward_from_flange_mm", 207.0)) / 1000.0
-    front_from_tcp = -(flange_to_tcp - body_forward)
-    return (f"tool front face: mesh {-TOOL_BOX_MAX[2] * 1000:.0f} mm behind TCP, "
-            f"measured arms {(-front_from_tcp) * 1000:.0f} mm "
-            f"(conservative = the mesh value); seat is part of gripper_0920.stl")
+    flange_to_tcp = float(task.get("tool_flange_to_tcp_mm", 99.5)) / 1000.0
+    body_forward = float(task.get("tool_body_forward_from_flange_mm", 229.5)) / 1000.0
+    front_offset_mm = (body_forward - flange_to_tcp) * 1000.0
+    direction = "ahead of" if front_offset_mm >= 0.0 else "behind"
+    mesh_front_mm = TOOL_BOX_MAX[2] * 1000.0
+    mismatch = ""
+    if abs(mesh_front_mm - front_offset_mm) > 2.0:
+        mismatch = (
+            f" [WARNING: config front={front_offset_mm:.1f} mm differs from "
+            f"TOOL_BOX_MAX[2]={mesh_front_mm:.1f} mm]"
+        )
+    return (f"tool front face: mesh {mesh_front_mm:+.1f} mm from TCP, "
+            f"config {abs(front_offset_mm):.1f} mm {direction} TCP{mismatch}")
 
 
 def tool_corners(tcp_xyz: np.ndarray, tcp_quat: np.ndarray) -> np.ndarray:
