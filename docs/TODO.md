@@ -25,9 +25,10 @@
 
 ## 一、12 月硬件主线（拆 → 设计 → 装机 → 标定）
 
-- [ ] **示教器 TCP 改为新口径**（所有者操作）：法兰→TCP = X−30.5 / Y0 / Z99.5 mm，RPY=(0,0,0)；
-      现为 ≈[−44, +1, +347] mm（旧 353 口径）。改完运行 `python3 scripts/check_tcp_definition.py`
-      应报「✅ 一致（差 <3 mm）」。验收：重启控制器后再次运行仍一致。
+- [ ] **查清 6.3 mm 系统残差**：示教器偏移与标称仅差 [2.0, 1.0, −5.9] mm，旧口径时残差同样存在，
+      说明是**仓库 URDF 链 vs 控制器运动学模型**的系统差。做法：取 3 个不同姿态各测一次，
+      若残差恒定→可作为固定补偿写入；若随姿态变化→需核对 URDF 链长/关节零位。
+      **2 mm 级间隙插入前必须解决**。
 
 
 - [ ] 拆除夹爪与相机（所有者 2026-12-02 起）
@@ -108,3 +109,5 @@
 - [x] **URDF 接入与活体 MoveIt/仿真复检完成（2026-12-05）**：`夹持机构_20261205`（6 份 STL 均米制有效）+ 新 TCP + `240.0 mm` 闭合基准接入 `cs625_ap_description` 与 SRDF；MoveIt 活体自碰撞 `valid=True`、14/14 关键位姿 IK 全过（`insert` J2=−122.1°/+7.9°、`straighten` J2=−125.6°/+4.4°）；仿真 MoveIt 控制器名对齐 `joint_trajectory_controller`
 - [x] **历史文件/模型留档 + 新模型与 TCP 全量同步至示教模式与效率模式（所有者 2026-12-05 要求）**：4 份旧 STL 原位保留不删除，升级前配置/URDF/SRDF/示教数学快照留档于 `docs/archive/2026-12-05-pre-kwr75-upgrade/`；5 份过期 11 月专题计划归档至 `docs/plans/archive/2026-11_superseded_plans/`；新 URDF、新 TCP、旋转枢轴共轭旋转、工具包络/附着/手眼 CAD 预平移与仿真夹爪行程已同步至示教模式、效率模式及全部 launch 默认值
 - [x] 第 3 章分析脚本 + 采集桥 + 离线基线全部就绪（2026-12-01）：`rr_analysis.py`、`station_compare.py`、`collect_ch3.py`（含 `--log-d2/--log-d3`）、`handeye_compare.py`、`local_view_optimizer.py --workpiece-pose-json`、`verify_handeye_board.py --export-csv` 与 [ch3_offline_baselines.md](reference/ch3_offline_baselines.md)（E4 站位表 / 真 CAD 全站优化 / 49 次 O1 自遮挡汇总）
+- [x] **示教器 TCP 改为新口径**（2026-12-13 18:16 所有者完成）：差异 247.9 → 6.3 mm，定义已对上；
+      重启后仍需再跑一次 `check_tcp_definition.py` 确认持久化。

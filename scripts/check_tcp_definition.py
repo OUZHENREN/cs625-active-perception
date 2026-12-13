@@ -86,11 +86,21 @@ def main() -> int:
     print(f"示教器等效偏移(mm): {np.round(off_ctrl*1000,1).tolist()}   ← 这就是示教器里当前填的值")
     print(f"差异              : {np.round((ctrl-tcp_urdf)*1000,1).tolist()} mm")
     d = np.linalg.norm(ctrl - tcp_urdf) * 1000
+    # 分别看"示教器偏移与标称的差"和"整体残差"，两者应一致；
+    # 若偏移本身接近标称、但整体仍有几毫米，那是仓库 URDF 与控制器运动学模型的系统差。
+    off_err = (off_ctrl - off_urdf) * 1000
+    print(f"示教器偏移 − 标称  : {np.round(off_err,1).tolist()} mm  (|{np.linalg.norm(off_err):.1f}| mm)")
     print()
     if d < 3.0:
         print(f"✅ 一致（差 {d:.1f} mm < 3 mm）")
+    elif d < 50.0:
+        print(f"⚠️ 定义已对上，但存在 {d:.1f} mm 系统残差。")
+        print(f"   示教器偏移与标称只差 {np.linalg.norm(off_err):.1f} mm，说明 TCP 定义已改对；")
+        print(f"   剩下的是**仓库 URDF 链与控制器运动学模型**之间的差异（法兰系分量 "
+              f"{np.round(off_err,1).tolist()} mm）。")
+        print("   对 2 mm 级间隙装配有影响，需单独标定或核对 URDF 链长。")
     else:
-        print(f"❌ 不一致（差 {d:.1f} mm）。示教器应把法兰→TCP 偏移改为 "
+        print(f"❌ 定义不一致（差 {d:.1f} mm）。示教器应填 "
               f"X={off_urdf[0]*1000:.1f}, Y={off_urdf[1]*1000:.1f}, Z={off_urdf[2]*1000:.1f} mm，RPY=(0,0,0)")
     return 0
 
