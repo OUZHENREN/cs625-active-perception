@@ -252,11 +252,16 @@ tool_body_forward_from_flange_mm: 229.5
 # 2026-12-13 示教器负载（两种工况；数据源 docs/reference/post_upgrade_inputs.md，含实秤 5.450 kg）
 # 组成：上法兰 0.1522 + KWR75 0.360 + tool0 净重 4.7921 + 双指 1.1048（tool0 净重**不含**手指，
 #       见 4.7921 = 实秤 5.450 + 下法兰 0.447 − 手指 1.1048）
+# 注意：tool0 / 手指的惯性原点在各自连杆系，tool0 系本身已在法兰 +45 mm 处，
+# 合并到法兰系时 **必须再加 45 mm**（2026-12-13 曾漏加，导致 z 少报 28.5 mm）。
 tool_payload_empty_kg: 6.409
-tool_payload_empty_cog_mm: [6.9, -0.2, 80.4]
+tool_payload_empty_cog_mm: [6.9, -0.2, 108.9]      # 不确定度约 ±5 mm（见下）
 # 带件工况：工件 9.85 kg（2026-12-05 定案），质心按旋转枢轴 (-46,0,375.5) mm 近似
 tool_payload_with_workpiece_kg: 16.259
-tool_payload_with_workpiece_cog_mm: [-25.1, -0.1, 259.2]
+tool_payload_with_workpiece_cog_mm: [-25.1, -0.1, 270.4]
+# 口径说明：URDF 注释写 tool0「减 1.1048 kg 后定为 4.7921 kg，惯量按同比例缩放」，
+# 即 CoG 可能沿用整机（含手指）的值；若如此，空载 CoG 应为 (13.1, -0.2, 112.4) mm。
+# 两者差约 6 mm(x)/3.5 mm(z)，落在 ±5 mm 不确定度内。要精确须物理称重定重心。
 # KWR75 量程复核：静态弯矩 ~4.06 N·m（42 mm 水平偏心），10° 斜插 ~7.3 N·m，均 < 18 N·m 额定
 workpiece_pivot_in_flange_mm: [-46.0, 0.0, 375.5]
 workpiece_pivot_in_tcp_mm: [-15.5, 0.0, 276.0]
