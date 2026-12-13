@@ -385,3 +385,26 @@ x/y 不受影响（只错在 z）：空载 (6.9, −0.2, 108.9) mm，带件 (−
 抬升时 effort 多出约 2 N·m 直接顶到"基线+3"的门限；改对后同一动作 effort 峰值降到 14.01。
 
 遗留：记忆偏差/反控端口断开需重挂（任务 ⑭）——手拖后必做。
+
+## 21:20 负载切换动作 + 收尾路线文档
+
+### 负载切换（已可用）
+
+驱动暴露 `/io_and_status_controller/set_payload`（`eli_common_interface/srv/SetPayload`，
+字段 mass + Vector3 cog）。新增 `scripts/set_payload.py`：
+
+```bash
+python3 scripts/set_payload.py --show                 # 看当前（Dashboard）
+python3 scripts/set_payload.py --profile empty        # 6.409 kg / cog (6.9,-0.2,108.9) mm
+python3 scripts/set_payload.py --profile workpiece    # 16.259 kg / cog (-25.1,-0.1,270.4) mm
+```
+
+实测：切到 empty 后 Dashboard 读回 6.408999，静态 Σ|effort| 13.9（切换前 13.8）→
+重心单位（米）正确、无异常扰动。
+
+### 收尾路线
+
+写入 `docs/plans/2026-12_PLAN_POST_RETROFIT_VALIDATION.md`：阶段 1 误差项、阶段 2 传感器标定、
+阶段 3 手眼重标定、阶段 4 抓取复验、阶段 5 插入力控；并给出关键路径
+（相机装回 → 手眼 → 定位 → 抓取；传感器标定可并行，汇合到插入力控）。
+TODO 已登记。

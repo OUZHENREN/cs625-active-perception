@@ -37,6 +37,13 @@
 - [ ] 力控真机三项：① 示教器看力控菜单 ② 读 `tcp_fts_sensor` 看响应 ③ `ft_latency_probe.py` 测 goal 延迟
 - [ ] 台架熟悉（不装机）：`ft_sensor_node.py --self-test` → `ft_sensor_record.py --duration 60 --plot`
 
+- [ ] **按 `docs/plans/2026-12_PLAN_POST_RETROFIT_VALIDATION.md` 推进收尾**：
+      阶段1 误差项（物理测重心 / 相机装回 / T_flange_ft 复核 / 关键位姿复核 / 包络更新）
+      → 阶段2 传感器标定（通信 / tare / 噪声 / 轴向符号 / 温漂 / 力矩参考点）
+      → 阶段3 手眼重标定 → 阶段4 抓取复验 → 阶段5 插入力控 P1/P2
+- [ ] **抓取/释放时切换负载**：抓后用 `python3 scripts/set_payload.py --profile workpiece`，
+      释放后用 `--profile empty`（脚本已就绪，待接入抓取流程）
+
 ## 二、第 3 章数据采集（D1/D2/D3/D4）
 
 - [ ] **D2 站位对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
