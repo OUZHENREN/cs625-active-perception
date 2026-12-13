@@ -98,7 +98,9 @@ def main() -> int:
         print(f"   示教器偏移与标称只差 {np.linalg.norm(off_err):.1f} mm，说明 TCP 定义已改对；")
         print(f"   剩下的是**仓库 URDF 链与控制器运动学模型**之间的差异（法兰系分量 "
               f"{np.round(off_err,1).tolist()} mm）。")
-        print("   对 2 mm 级间隙装配有影响，需单独标定或核对 URDF 链长。")
+        print("   2026-12-13 塞尺实测已定案：我们的 URDF 与物理差 <1 mm，")
+        print("   因此这几毫米是**控制器 FK 读数**的误差（控制器用圆整 DH），不要改 URDF 去迁就它；")
+        print("   也不要拿 /tcp_pose_broadcaster 当真值，规划与测量一律用 URDF 口径。")
     else:
         print(f"❌ 定义不一致（差 {d:.1f} mm）。示教器应填 "
               f"X={off_urdf[0]*1000:.1f}, Y={off_urdf[1]*1000:.1f}, Z={off_urdf[2]*1000:.1f} mm，RPY=(0,0,0)")
