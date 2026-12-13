@@ -38,24 +38,37 @@ DEFAULT_TCP = (0.80, 0.10, 0.60)
 TOOL_DOWN_QUAT = (0.0, 1.0, 0.0, 0.0)
 
 
-def read_tcp() -> tuple[list[float], list[float]] | None:
+JOINT_ORDER = ("shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+               "wrist_1_joint", "wrist_2_joint", "wrist_3_joint")
+
+
+def read_tcp() -> tuple[list[float], list[float], list[float] | None] | None:
+    """读当前 TCP 位姿与关节角（关节角是拆装位姿的物理真值）。"""
     import rclpy
     from rclpy.node import Node
     from geometry_msgs.msg import PoseStamped
+    from sensor_msgs.msg import JointState
     rclpy.init(args=None)
     node = Node("read_tcp_for_tool_change")
     box: dict = {}
     node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
                              lambda m: box.setdefault("p", m), 10)
+    node.create_subscription(JointState, "/joint_states",
+                             lambda m: box.setdefault("j", m), 10)
     deadline = time.time() + 5.0
-    while "p" not in box and time.time() < deadline:
+    while ("p" not in box or "j" not in box) and time.time() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
     node.destroy_node()
     rclpy.shutdown()
     if "p" not in box:
         return None
     p, q = box["p"].pose.position, box["p"].pose.orientation
-    return [p.x, p.y, p.z], [q.x, q.y, q.z, q.w]
+    joints = None
+    if "j" in box:
+        d = dict(zip(box["j"].name, box["j"].position))
+        if all(k in d for k in JOINT_ORDER):
+            joints = [round(d[k] * 57.29577951308232, 2) for k in JOINT_ORDER]
+    return [p.x, p.y, p.z], [q.x, q.y, q.z, q.w], joints
 
 
 def main() -> int:
@@ -74,14 +87,16 @@ def main() -> int:
         if got is None:
             print("读不到 TCP 位姿")
             return 2
-        tcp, quat = got
+        tcp, quat, joints = got
         RECORD.write_text(json.dumps({
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M"),
             "tcp": [round(v, 5) for v in tcp],
             "quat": [round(v, 6) for v in quat],
-            "note": "易拆装位置（所有者手动摆放，供拆换夹爪/加装六维力用）",
+            "joints_deg": joints,
+            "note": ("易拆装位置（所有者手动摆放）。joints_deg 是物理真值："
+                     "换工具链后 TCP 会变，请按关节角重新折算，不要沿用 TCP 坐标。"),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"已记录当前位置：tcp={[round(v,4) for v in tcp]} → {RECORD}")
+        print(f"已记录当前位置：tcp={[round(v,4) for v in tcp]} 关节={joints} → {RECORD}")
         return 0
 
     if args.tcp:
@@ -130,11 +145,12 @@ def main() -> int:
     if got is None:
         print("已到位但读不到位姿，未记录")
         return 0
-    actual, actual_q = got
+    actual, actual_q, actual_joints = got
     RECORD.write_text(json.dumps({
         "recorded_at": time.strftime("%Y-%m-%dT%H:%M"),
         "tcp": [round(v, 5) for v in actual],
         "quat": [round(v, 6) for v in actual_q],
+        "joints_deg": actual_joints,
         "target": [round(v, 5) for v in tcp],
         "note": "易拆装位置（工具 z 朝下、工作高度、远离本体与夹具），"
                 "供拆换夹爪 / 加装 KWR75 用；由 goto_tool_change_pose.py 记录",
