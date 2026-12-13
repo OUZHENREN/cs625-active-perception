@@ -131,6 +131,14 @@
       "group": "build",
       "problemMatcher": [],
       "detail": "回到 owner 于 2026-12-02 16:04 亲手摆放并记录的易拆装位（TCP [0.7906,-0.2442,0.0761]，工具 z 近竖直向下）。该段已登记为安全区间 `goto_tool_change_pose`（纯自由空间换位，不按 25° 分段）；速度 0.02 rad/s。若需重新记录当前位置，跑 `python3 scripts/goto_tool_change_pose.py --record`。"
+    },
+    {
+      "label": "⑰ 回末端工具安装位 · 加装夹爪/末端工具",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_tool_change_pose.py --pose-file runtime/tool_install_pose.json --execute --max-joint-speed 0.02",
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "回到所有者 2026-12-13 18:06 手摆的末端工具安装位（法兰 Z 竖直向下，关节 [-2.85,-116.55,-126.47,-26.98,90.00,135.79]°）。用关节模式，不经过 TCP 工作空间闸（该姿态 TCP z 低于 tool_change 下界）。重新记录：同命令加 --record 去掉 --execute。"
     }
   ]
 }

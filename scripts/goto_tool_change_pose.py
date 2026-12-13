@@ -117,9 +117,13 @@ def main() -> int:
     parser.add_argument("--tcp", help="覆盖目标 TCP，格式 x,y,z（m）")
     parser.add_argument("--max-joint-speed", type=float, default=0.02,
                         help="关节速度上限（默认 0.02 rad/s，接近类慢速）")
+    parser.add_argument("--pose-file", default=None,
+                        help="位姿记录文件（默认 runtime/tool_change_pose.json；"
+                             "装末端工具用 runtime/tool_install_pose.json）")
     parser.add_argument("--record", action="store_true",
                         help="只记录当前位置为易拆装位（不移动）")
     args = parser.parse_args()
+    record_file = pathlib.Path(args.pose_file) if args.pose_file else RECORD
 
     if args.record:
         got = read_tcp()
@@ -127,7 +131,7 @@ def main() -> int:
             print("读不到 TCP 位姿")
             return 2
         tcp, quat, joints = got
-        RECORD.write_text(json.dumps({
+        record_file.write_text(json.dumps({
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M"),
             "tcp": [round(v, 5) for v in tcp],
             "quat": [round(v, 6) for v in quat],
@@ -135,10 +139,10 @@ def main() -> int:
             "note": ("易拆装位置（所有者手动摆放）。joints_deg 是物理真值："
                      "换工具链后 TCP 会变，请按关节角重新折算，不要沿用 TCP 坐标。"),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"已记录当前位置：tcp={[round(v,4) for v in tcp]} 关节={joints} → {RECORD}")
+        print(f"已记录当前位置：tcp={[round(v,4) for v in tcp]} 关节={joints} → {record_file}")
         return 0
 
-    saved = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.exists() else {}
+    saved = json.loads(record_file.read_text(encoding="utf-8")) if record_file.exists() else {}
     joint_goal = saved.get("joints_deg") if isinstance(saved.get("joints_deg"), list) else None
     if joint_goal and not args.tcp:
         # 关节模式：物理真值，不依赖 TCP 定义（换工具链后依然有效）
@@ -179,9 +183,9 @@ def main() -> int:
             print("--tcp 需要 3 个数：x,y,z")
             return 2
         quat = TOOL_DOWN_QUAT
-    elif RECORD.exists():
+    elif record_file.exists():
         # 2026-12-02 所有者：以他亲手摆放并记录的位姿为准，而不是脚本默认值
-        saved = json.loads(RECORD.read_text(encoding="utf-8"))
+        saved = json.loads(record_file.read_text(encoding="utf-8"))
         tcp = tuple(float(v) for v in saved["tcp"])
         quat = tuple(float(v) for v in saved.get("quat") or TOOL_DOWN_QUAT)
         print("使用已记录的易拆装位（%s）" % saved.get("recorded_at", "?"))
@@ -220,7 +224,7 @@ def main() -> int:
         print("已到位但读不到位姿，未记录")
         return 0
     actual, actual_q, actual_joints = got
-    RECORD.write_text(json.dumps({
+    record_file.write_text(json.dumps({
         "recorded_at": time.strftime("%Y-%m-%dT%H:%M"),
         "tcp": [round(v, 5) for v in actual],
         "quat": [round(v, 6) for v in actual_q],
@@ -231,7 +235,7 @@ def main() -> int:
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     err = [round((actual[i] - tcp[i]) * 1000, 2) for i in range(3)]
     print(f"  实际到位：{ [round(v,4) for v in actual] }  误差 {err} mm")
-    print(f"  已记录 → {RECORD}")
+    print(f"  已记录 → {record_file}")
     return 0
 
 
