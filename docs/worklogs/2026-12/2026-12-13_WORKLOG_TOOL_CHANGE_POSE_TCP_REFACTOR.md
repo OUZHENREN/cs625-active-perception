@@ -169,3 +169,38 @@ TODO 已登记该验收项。
 
 性质：这是**放宽安全限**，已获所有者明确同意（"降到 0.11"），
 不是为了让计划通过而偷偷改的。
+
+## 19:05 检查相机与夹爪连通性，并初始化夹爪
+
+### 相机（Percipio PS800-E1）
+
+| 项 | 结果 |
+|---|---|
+| 驱动状态（改前） | 未运行，`UNHEALTHY`，无图像 |
+| 启动 | `camera_mode.py modeling` → pid 37607 |
+| 实测 | **mode=modeling, 1280×960, 彩色 0.998 fps, 深度 0.998 fps** |
+| 帧连续性 | `camera_probe` 10 s：彩色/深度帧持续增长，最新帧 0.1–0.8 s 内 |
+| ⚠ 深度有效点比例 | **仅 1.0%**（文档正常约 76%），中位深度 0.61–0.71 m |
+
+结论：**相机连得上、能出图**；但深度有效点异常低，需查镜头遮挡/场景或在装夹时被挡住。
+
+### 夹爪（HITBOT，Windows COM9）
+
+| 项 | 结果 |
+|---|---|
+| 串口 | **COM9 = USB-SERIAL CH340**（适配器在） |
+| 首次 status / init | `bad status response` / `init write failed`（首次握手失败） |
+| 重试 status | ✅ `{"ok":true,"init":5,"position_mm":0,"state":0}` |
+| **init** | ✅ `{"message":"initialization triggered","ok":true}` |
+| init 过程 | `init:1, position_mm=-2.4, state:1`（动作中） |
+| init 后稳定 | ✅ `init:5, position_mm=0, state:0`（已初始化、空闲） |
+
+结论：**夹爪电机连得上且已初始化完成**；首次失败是上电/握手时序问题，重试即通。
+
+### 命令备忘
+
+```bash
+bash scripts/gripper_link.sh --status                  # 看桥与夹爪
+powershell.exe -File 'C:\Users\Public\hitbot_cmd.ps1' -Cmd init    # 初始化
+python3 scripts/camera_mode.py status|modeling|stop   # 相机档位
+```
