@@ -249,6 +249,13 @@ gripper_span_max_mm: 246.57
 tool_flange_to_tcp_mm: 99.5
 tool_tcp_in_flange_mm: [-30.5, 0.0, 99.5]
 tool_body_forward_from_flange_mm: 229.5
+# 2026-12-13 示教器负载（所有者确认：4.7921 kg 的 tool0 已含两只手指，不重复计）
+# 由 URDF 惯性参数合成，法兰系；用于核对示教器"负载"页，并做重力补偿一致性检查。
+#   upper_adapter 0.15218 kg @ (0, 0.00004516, 0.0036467)
+#   KWR75          0.360   kg @ (0.00018034, 0.00016494, 0.028069)
+#   tool0(含手指)  4.7921  kg @ (0.01422, -0.00027943, 0.075345)
+tool_payload_mass_kg: 5.304
+tool_payload_cog_mm: [12.9, -0.2, 70.1]
 workpiece_pivot_in_flange_mm: [-46.0, 0.0, 375.5]
 workpiece_pivot_in_tcp_mm: [-15.5, 0.0, 276.0]
 tool_body_half_extent_xy_m: 0.1271
