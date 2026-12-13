@@ -71,6 +71,45 @@ def read_tcp() -> tuple[list[float], list[float], list[float] | None] | None:
     return [p.x, p.y, p.z], [q.x, q.y, q.z, q.w], joints
 
 
+def read_joints() -> list[float] | None:
+    """读当前六轴关节角（度）。"""
+    import rclpy
+    from rclpy.node import Node
+    from sensor_msgs.msg import JointState
+    rclpy.init(args=None)
+    node = Node("read_joints_for_tool_change")
+    box: dict = {}
+    node.create_subscription(JointState, "/joint_states",
+                             lambda m: box.setdefault("j", m), 10)
+    deadline = time.time() + 5.0
+    while "j" not in box and time.time() < deadline:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    node.destroy_node()
+    rclpy.shutdown()
+    if "j" not in box:
+        return None
+    d = dict(zip(box["j"].name, box["j"].position))
+    if not all(k in d for k in JOINT_ORDER):
+        return None
+    return [d[k] * 57.29577951308232 for k in JOINT_ORDER]
+
+
+def build_joint_plan(start_deg: list[float], goal_deg: list[float],
+                     n_points: int = 25) -> dict:
+    """当前关节 → 目标关节的关节空间直线插值计划。
+
+    为什么用关节空间：末端未装工具时，"TCP 坐标"没有物理意义，只有关节角是
+    真值。执行器会自己做碰撞校验、25° 分段与速度治理。
+    """
+    pts = []
+    for i in range(n_points):
+        s = i / (n_points - 1)
+        q = [(a + (b - a) * s) * 3.141592653589793 / 180.0
+             for a, b in zip(start_deg, goal_deg)]
+        pts.append({"q": q, "t": float(i) * 0.25})
+    return {"joint_names": list(JOINT_ORDER), "points": pts}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -97,6 +136,41 @@ def main() -> int:
                      "换工具链后 TCP 会变，请按关节角重新折算，不要沿用 TCP 坐标。"),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"已记录当前位置：tcp={[round(v,4) for v in tcp]} 关节={joints} → {RECORD}")
+        return 0
+
+    saved = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.exists() else {}
+    joint_goal = saved.get("joints_deg") if isinstance(saved.get("joints_deg"), list) else None
+    if joint_goal and not args.tcp:
+        # 关节模式：物理真值，不依赖 TCP 定义（换工具链后依然有效）
+        start = read_joints()
+        if start is None:
+            print("读不到当前关节角")
+            return 2
+        worst = max(abs(b - a) for a, b in zip(start, joint_goal))
+        print("关节模式（物理真值，不依赖 TCP 定义）")
+        print(f"  当前 [deg]: {[round(v, 1) for v in start]}")
+        print(f"  目标 [deg]: {[round(v, 1) for v in joint_goal]}")
+        print(f"  最大单轴行程 {worst:.1f}° → 预计分 {-(-worst // 25)} 段（每段 ≤25°）")
+        plan = REPO / "runtime" / "plan_tool_change_joints.json"
+        plan.write_text(json.dumps(build_joint_plan(start, joint_goal),
+                                   ensure_ascii=False), encoding="utf-8")
+        if not args.execute:
+            print(f"  计划已写入 {plan}（未执行；确认后加 --execute）")
+            return 0
+        run = subprocess.run(
+            [sys.executable, str(EXECUTOR), str(plan),
+             "--max-joint-speed", str(args.max_joint_speed)],
+            capture_output=True, text=True, timeout=3600)
+        for line in (run.stdout or "").strip().splitlines()[-8:]:
+            print("  " + line)
+        if run.returncode != 0:
+            print(f"执行失败 exit={run.returncode}")
+            return 4
+        after = read_joints()
+        if after:
+            err = [round(a - b, 2) for a, b in zip(after, joint_goal)]
+            print(f"  到位关节 [deg]: {[round(v,1) for v in after]}")
+            print(f"  与目标偏差 [deg]: {err}  max={max(abs(v) for v in err):.2f}°")
         return 0
 
     if args.tcp:
