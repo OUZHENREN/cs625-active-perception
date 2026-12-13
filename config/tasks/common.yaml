@@ -1018,7 +1018,7 @@ workspace_bounds:
     tool_change:
       x: [0.60, 1.00]
       y: [-0.45, 0.05]
-      z: [0.15, 0.55]
+      z: [0.11, 0.55]
   note: TCP 必须落在作业空间分区（workpiece / slot / park / tool_change）内；框外一律拒绝（仍拦截 y=-0.17 越界）。
     2026-11-29 扩增 zones 覆盖插槽侧（含 S0 / pre_insert / insert）与停车位，取消正常换位对 --allow-outside-tcp-box 的依赖。
 efficient_start_pose:
