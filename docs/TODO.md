@@ -44,6 +44,9 @@
 - [ ] **抓取/释放时切换负载**：抓后用 `python3 scripts/set_payload.py --profile workpiece`，
       释放后用 `--profile empty`（脚本已就绪，待接入抓取流程）
 
+- [ ] **落点偏差验证与位姿常数修正（关键）**：手眼重标定完成后，用塞尺/慢速接近在 3–5 个位置
+      验证 insert/straighten/pre_insert 的实际落点；若存在恒定偏差，把差值直接写进位姿常量并复验。
+      验收：同一位置重复 3 次，落点散布 <1 mm，且无需人工 nudge。
 ## 二、第 3 章数据采集（D1/D2/D3/D4）
 
 - [ ] **D2 站位对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
