@@ -47,12 +47,18 @@
 - [ ] **落点偏差验证与位姿常数修正（关键）**：手眼重标定完成后，用塞尺/慢速接近在 3–5 个位置
       验证 insert/straighten/pre_insert 的实际落点；若存在恒定偏差，把差值直接写进位姿常量并复验。
       验收：同一位置重复 3 次，落点散布 <1 mm，且无需人工 nudge。
+
 ## 二、第 3 章数据采集（D1/D2/D3/D4）
 
 - [ ] **D2 站位对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
 - [ ] **D3 双会话 Gage R&R**：5 位置 × 2 独立会话 × 3 重复 = 30 次 → `runtime/ch3_rr.csv`，跑 `rr_analysis.py`
 - [ ] **D4 简化外部遮挡（O2-mini）**：`0@20261120` × `{0%, 30%, 50%}` × 3 次 = 9 次 → `runtime/ch3_occlusion.csv`
 - [ ] **D1 手眼标定与留出验证**（重标定后）：≥15 标定 + 15–20 留出位姿 → `runtime/ch3_handeye_holdout.csv`
+
+- [ ] **确认 KWR75 串口在哪一侧**（明天第一件事）：插上 USB-RS485 后，Windows 侧
+      `[System.IO.Ports.SerialPort]::GetPortNames()` 与 WSL 侧 `ls /dev/ttyUSB*` 各看一次；
+      若只有 COMx → 需 `usbipd attach --wsl --busid <X-Y>`（管理员）；
+      注意 SenserLinker 会独占串口，跑脚本前必须关闭。
 
 ## 三、六维力与力控（装机后的 P1/P2 实验）
 
@@ -128,3 +134,5 @@
 - [x] **6.3 mm 残差已定案（2026-12-13）**：塞尺估读 ≈6 mm vs 推算 5.3 mm（差约 0.7 mm，估读级别）
       → **我们的 URDF/模型是对的，偏的是控制器 FK 读数**；不要改 URDF 去迁就控制器。
       详见 `docs/reference/flange_interface.md` §8.5。
+- [x] **传感器离线工具链已就绪（2026-12-14）**：`ft_sensor_node.py --self-test` 通过（28 字节帧、
+      kg→N 换算 ×9.80665、重同步）；`test_ft_sensor_protocol.py` + `test_force_resync_guard.py` 共 10 项通过
