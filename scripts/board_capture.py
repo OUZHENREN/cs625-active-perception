@@ -14,7 +14,7 @@ import argparse, json, pathlib, subprocess, sys, time
 import numpy as np, cv2
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-OUT = REPO / "runtime" / "handeye_capture"
+OUT = REPO / "runtime" / "handeye_capture2"
 SIZES = [(11,8),(8,11),(11,11),(12,11),(11,12),(10,8),(12,8),(8,12),(9,11),(11,9),(12,12),(13,12)]
 
 
@@ -86,6 +86,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--collect", type=int, default=0)
+    ap.add_argument("--base", help="显式基准 TCP: x,y,z")
+    ap.add_argument("--base-quat", help="显式基准姿态: qx,qy,qz,qw（不给则沿用当前）")
     ap.add_argument("--speed", type=float, default=0.10)
     ap.add_argument("--effort-rise", type=float, default=6.0)
     args = ap.parse_args()
@@ -124,25 +126,34 @@ def main():
 
     if args.collect:
         # 在当前位姿附近做小步网格采样
+        if args.base:
+            bx,by,bz=[float(v) for v in args.base.split(",")]
+            bq = [float(v) for v in args.base_quat.split(",")] if args.base_quat else base_q
+            ok,msg = move_to(np.array([bx,by,bz]), bq, args.speed, args.effort_rise)
+            if not ok: print("移到显式基准失败:", msg[-200:]); return 4
+            st = ros_read(); base_tcp=np.array(st["tcp"]); base_q=list(st["quat"])
         # 若当前视野已能检测到整板（角点最多且边距足），直接用它做基准；否则试 +40 mm X
         d0 = detect(st["img"]) if "img" in st else None
-        if not (d0 and d0[3] > 15 and len(d0[2]) >= 90):
+        if not (d0 and d0[3] > 15 and len(d0[2]) >= 80):
             tgt0 = base_tcp + np.array([40,0,0])/1000.0
             ok,msg = move_to(tgt0, base_q, args.speed, args.effort_rise)
             if not ok:
                 print("移到最佳姿态失败:", msg[-200:]); return 4
             st = ros_read(); base_tcp = np.array(st["tcp"]); base_q = list(st["quat"])
         print("采集基准位 TCP=", np.round(base_tcp,4).tolist())
-        # 采样偏移：(dx_mm, dy_mm, drx_deg, dry_deg) —— 要有绕 X/Y 的转角激励
-        grid = [(0,0,0,0), (20,0,0,0), (-20,0,0,0), (0,20,0,0), (0,-20,0,0),
-                (0,0,8,0), (0,0,-8,0), (0,0,0,8), (0,0,0,-8),
-                (0,0,6,6), (0,0,-6,-6), (0,0,6,-6), (0,0,-6,6)]
+        # 采样偏移：(dx_mm, dy_mm, drx_deg, dry_deg, drz_deg)
+        # 2026-12-14 第二轮：加大到 ±18°（第一轮只 ±8°，平移分量病态，留出 4.5 mm）
+        grid = [(0,0,0,0,0),
+                (20,0,0,0,0), (-20,0,0,0,0), (0,20,0,0,0), (0,-20,0,0,0),
+                (0,0,18,0,0), (0,0,-18,0,0), (0,0,0,18,0), (0,0,0,-18,0),
+                (0,0,12,12,0), (0,0,-12,-12,0), (0,0,12,-12,0), (0,0,-12,12,0),
+                (0,0,0,0,10), (0,0,0,0,-10), (15,15,10,10,0)]
         saved=0
-        for i,(dx,dy,drx,dry) in enumerate(grid):
+        for i,(dx,dy,drx,dry,drz) in enumerate(grid):
             if saved>=args.collect: break
             tgt = base_tcp + np.array([dx,dy,0])/1000.0
             from scipy.spatial.transform import Rotation as R
-            q = (R.from_euler("xyz",[drx,dry,0],degrees=True) * R.from_quat(base_q)).as_quat()
+            q = (R.from_euler("xyz",[drx,dry,drz],degrees=True) * R.from_quat(base_q)).as_quat()
             ok,msg = move_to(tgt, list(q), args.speed, args.effort_rise)
             if not ok:
                 print(f"[{i}] 移动失败，跳过: {msg[-120:]}"); continue
@@ -150,9 +161,9 @@ def main():
             if "img" not in st: continue
             d = detect(st["img"])
             if d is None:
-                print(f"[{i}] d=({dx},{dy},{dth}) 未检测到"); continue
+                print(f"[{i}] d=({dx},{dy},{drx},{dry},{drz}) 未检测到"); continue
             score,size,c,margin,area = d
-            tag=f"s{saved:02d}_dx{dx}_dy{dy}_rx{drx}_ry{dry}"
+            tag=f"s{saved:02d}_dx{dx}_dy{dy}_rx{drx}_ry{dry}_rz{drz}"
             cv2.imwrite(str(OUT/f"img_{tag}.png"), st["img"])
             def _f(v):
                 return [float(x) for x in v] if isinstance(v,(list,tuple)) else v
