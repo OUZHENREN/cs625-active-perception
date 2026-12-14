@@ -14,11 +14,15 @@ import argparse, json, pathlib, subprocess, sys, time
 import numpy as np, cv2
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-OUT = REPO / "runtime" / "handeye_capture2"
+OUT = REPO / "runtime" / "handeye_capture3"
 SIZES = [(11,8),(8,11),(11,11),(12,11),(11,12),(10,8),(12,8),(8,12),(9,11),(11,9),(12,12),(13,12)]
 
 
-def ros_read():
+def ros_read(settle_s: float = 3.0):
+    """抓当前状态。settle_s：先静置，等相机把运动后的新帧发出来（相机约 1 fps）。"""
+    import time as _t
+    if settle_s > 0:
+        _t.sleep(settle_s)
     import rclpy
     from rclpy.node import Node
     from sensor_msgs.msg import JointState, Image
@@ -30,6 +34,10 @@ def ros_read():
     n.create_subscription(Image, "/camera/color/image_raw", lambda m: box.setdefault("i", m), 5)
     t0 = time.time()
     while time.time() - t0 < 12 and not all(k in box for k in ("j", "p", "i")):
+        rclpy.spin_once(n, timeout_sec=0.2)
+    # 丢掉随后到达的旧缓冲帧，确保用的是最新一帧（若还能收到新帧则覆盖）
+    t1 = time.time()
+    while time.time() - t1 < 1.5:
         rclpy.spin_once(n, timeout_sec=0.2)
     out = {}
     if "j" in box:
@@ -134,21 +142,21 @@ def main():
             st = ros_read(); base_tcp=np.array(st["tcp"]); base_q=list(st["quat"])
         # 若当前视野已能检测到整板（角点最多且边距足），直接用它做基准；否则试 +40 mm X
         d0 = detect(st["img"]) if "img" in st else None
-        if not (d0 and d0[3] > 15 and len(d0[2]) >= 80):
+        if (not args.base) and not (d0 and d0[3] > 15 and len(d0[2]) >= 80):
             tgt0 = base_tcp + np.array([40,0,0])/1000.0
             ok,msg = move_to(tgt0, base_q, args.speed, args.effort_rise)
             if not ok:
                 print("移到最佳姿态失败:", msg[-200:]); return 4
             st = ros_read(); base_tcp = np.array(st["tcp"]); base_q = list(st["quat"])
         print("采集基准位 TCP=", np.round(base_tcp,4).tolist())
-        # 采样偏移：(dx_mm, dy_mm, drx_deg, dry_deg, drz_deg)
-        # 2026-12-14 第二轮：加大到 ±18°（第一轮只 ±8°，平移分量病态，留出 4.5 mm）
+        # 第三批（2026-12-14）：覆盖画面四角 + ±15° 转角，20 组
         grid = [(0,0,0,0,0),
-                (20,0,0,0,0), (-20,0,0,0,0), (0,20,0,0,0), (0,-20,0,0,0),
-                (0,0,18,0,0), (0,0,-18,0,0), (0,0,0,18,0), (0,0,0,-18,0),
+                (80,0,0,0,0), (-80,0,0,0,0), (0,80,0,0,0), (0,-80,0,0,0),
+                (60,60,0,0,0), (60,-60,0,0,0), (-60,60,0,0,0), (-60,-60,0,0,0),
+                (0,0,15,0,0), (0,0,-15,0,0), (0,0,0,15,0), (0,0,0,-15,0),
                 (0,0,12,12,0), (0,0,-12,-12,0), (0,0,12,-12,0), (0,0,-12,12,0),
-                (0,0,0,0,10), (0,0,0,0,-10), (15,15,10,10,0)]
-        saved=0
+                (40,40,10,10,0), (-40,-40,-10,-10,0), (0,0,0,0,15)]
+        saved = 0
         for i,(dx,dy,drx,dry,drz) in enumerate(grid):
             if saved>=args.collect: break
             tgt = base_tcp + np.array([dx,dy,0])/1000.0
