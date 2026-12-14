@@ -1,0 +1,64 @@
+"""离线校验：两个检测页面的骨架与任务入口是否就位（不打开串口、不起服务）。"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_ft_page_has_both_tare_modes() -> None:
+    mod = _load("ft_page")
+    for key in ("offset", "baseline", "use_baseline"):
+        assert key in mod.STATE
+    page = mod.PAGE
+    assert "偏移归零" in page and "自重基线" in page
+    assert "9.80665" in page                      # 换算系数必须写在页面上
+
+
+def test_ft_page_shows_quality_counters() -> None:
+    page = _load("ft_page").PAGE
+    for token in ("帧率", "坏帧", "重同步", "28 字节"):
+        assert token in page
+
+
+def test_ft_page_reserves_the_stop_command() -> None:
+    mod = _load("ft_page")
+    assert mod.COMMAND_STREAM == bytes([0x48, 0xAA, 0x0D, 0x0A])
+    assert mod.COMMAND_STOP == bytes([0x43, 0xAA, 0x0D, 0x0A])
+
+
+def test_gripper_rejects_unknown_command_without_touching_hardware() -> None:
+    mod = _load("gripper_page")
+    out = mod.run_cmd("delete_everything")
+    assert out["ok"] is False and "不支持" in out["error"]
+
+
+def test_gripper_page_lists_the_expected_actions() -> None:
+    page = _load("gripper_page").PAGE
+    for token in ("初始化", "全开", "全闭", "到位", "夹持", "COM9"):
+        assert token in page
+
+
+def test_tasks_put_the_two_pages_right_after_the_camera() -> None:
+    doc = json.loads((ROOT / ".vscode" / "tasks.json").read_text(encoding="utf-8"))
+    labels = [t["label"] for t in doc["tasks"]]
+    i = next(k for k, s in enumerate(labels) if s.startswith("⑦a 相机"))
+    assert labels[i + 1].startswith("⑦b 力传感器")
+    assert labels[i + 2].startswith("⑦c 夹爪")
+    assert not any(s.startswith("⑦ ") for s in labels), "旧编号 ⑦ 应已改为 ⑦a"
+
+
+def test_pitfall_document_covers_the_dangerous_points() -> None:
+    text = (ROOT / "docs" / "reference" / "ft_sensor_calibration_pitfalls.md").read_text(encoding="utf-8")
+    for token in ("460800", "28 字节", "9.80665", "对角", "SenserLinker", "断电重启"):
+        assert token in text
