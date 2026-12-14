@@ -125,7 +125,7 @@
 | 插入终点 | `pre_insert` → 竖直降 100 mm → `P0` → 沿倾斜轴降 350 mm → `insert`（−10° 斜插到位）→ 带退让转 +10°（ΔX≈−5.7 mm / ΔY≈+0.9 mm，原地转平会挤压工件）→ `straighten`；代码 `INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、手册第 87–89 条 |
 | 持件与插入限速 | 接触/装配段 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（近工件/近槽 `--max-joint-speed 0.02` rad/s，对齐 0.005 m/s 节奏）；示教侧 `CARRY_SPEED_CAP = 0.013` 已冻结 | `scripts/execute_assembly_chunks.py`、`config/tasks/load_efficient.yaml` |
 | 安全高度 | `SAFE_HEIGHT_Z = 0.53` | 原 §4（2026-11-05 险情），代码 `lift_before_lateral()` |
-| 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（2026-11-10 验明，≤3 mm 量级） | `docs/reference/pose_conventions.md` §4.1、原 §131 |
+| 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（2026-11-10 验明链路；**2026-12-14 多姿态最小二乘重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
 | 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`，面板只在 `cs625_panel.py` `EfficiencyTab` 改动）；**示教模式（`scripts/teaching/*`、`SafeTab`）与六模式（`cs625_ui.py`、`cs625_rviz_panel`）均已冻结** | ADR-006、手册第 82 条 |
 | 工件粗观测基准点 | (0.62380, 0.37375, 0.50762)，效率模式起点，2026-11-13 所有者确认 | `config/tasks/common.yaml` 的 `observe.workpiece_coarse_efficient`、原 §139⑤ |
 | 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（5.7°/s，2026-11-20 由 0.05 提高；2.86°/s 落在伺服死区，导致抖动与终点容差中止） | `scripts/execute_assembly_chunks.py:67`、手册第 34 条 |
@@ -227,6 +227,9 @@
 ③ 手眼口径（取代各 reference 的"未验明、差 0.16 m"）：
    2026-11-10 验明：T_base_cam = T_base_tcp @ T_tcp_cam（两姿态 0.19 mm / 0.71 mm，
    误差上界 ≈2.7 mm）。0.16 m 是法兰系安装位 vs TCP 系 T_tcp_cam 的记账差。
+   **2026-12-14 已完成文档要求的多姿态最小二乘重标（28 组标定 + 6 留出）：
+   T_tcp_cam 平移 [125.74, 43.01, 18.44] mm、旋转 90.67°，留出 0.50 mm，
+   与 2026-12-05 旧标定吻合 3 mm / 0.1°。已写入 config/handeye/tcp_to_camera.json。**
    见原 §131 与 docs/reference/pose_conventions.md §4.1。
 
 ④ 当前主线（取代原双模式与教学/六模式描述）：

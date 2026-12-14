@@ -14,7 +14,8 @@ cs625_camera_extrinsics:
       on camera_link coincides exactly with camera_depth_optical_frame; camera_color_*
       is the second stereo eye relative to camera_link. 2026-12-05 CAD-shifted +22.5 mm along
       flange +Z for KWR75 + dual adapter stack; regenerate via scripts/camera_extrinsics.py
-      after physical hand-eye recalibration.
+      after physical hand-eye recalibration. 2026-12-14 color optics updated to the new
+      multi-pose calibration (holdout 0.50 mm), depth optics unchanged (not recalibrated).
     camera_mount_xyz:
     - 0.096754
     - 0.017803
@@ -37,12 +38,12 @@ cs625_camera_extrinsics:
     - -1.584268392311
     stereo_baseline_m: 0.024410707507
     color_optical_in_flange:
-    - 0.09695
-    - 0.042212
-    - 0.12004
-    - -0.00070265359
-    - 0.01370265359
-    - -1.58367265359
+    - 0.095237339
+    - 0.043012006
+    - 0.117942869
+    - -0.00286331
+    - 0.010643484
+    - -1.582553458
     depth_optical_in_flange:
     - 0.096754
     - 0.017803

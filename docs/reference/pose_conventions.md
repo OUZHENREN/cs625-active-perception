@@ -101,6 +101,10 @@ bbox 中心相对于【STL 原点】 = (-208.5, +43.5, -7.5) mm
 ```
 
 所以：**链路可用，差分量级 ≤3 mm / ≲0.05°**；若要亚毫米需多姿态最小二乘重标（未做）。
+
+> **2026-12-14 已补做**：多姿态最小二乘重标（棋盘格 34 组，留出 6），
+> 留出重建 **0.50 mm / 0.043°**，三解法互差 ≤0.54 mm / 0.02°，与旧标定吻合 3 mm / 0.1°。
+> 详见 `docs/reference/handeye_20261214_result.md`；配置已更新 `config/handeye/tcp_to_camera.json`。
 复现：`scripts/verify_handeye_board.py --record A` → 移动/旋转 → `--record C` → `--consistency`。
 
 ## 5. 禁止事项

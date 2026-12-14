@@ -1,6 +1,6 @@
 {
-  "source": "RobotVisionSuite eye-in-hand hand-eye calibration",
-  "derived_by": "scripts/sync_real_handeye.py",
+  "source": "2026-12-14 多姿态最小二乘重标定（棋盘格 Q12-340-25，25 mm；34 组，留出 6）",
+  "derived_by": "scripts/handeye_from_capture.py + scripts/handeye_compare.py",
   "source_files": [
     "/mnt/d/Program Files (x86)/RobotVisionSuite/runtime/HandEyeTool.ini",
     "/mnt/d/Program Files (x86)/RobotVisionSuite/runtime/ColorToRobotTCP.txt",
@@ -9,7 +9,7 @@
   "reference_frame": "flange; the calibration's own frame is the camera OPTICAL frame and its numbers are metres/radians (cross-checked against the mm/deg encoding)",
   "frame_chain": "T_base_cam = T_base_tcp @ T_tcp_cam, with T_base_tcp from /tcp_pose_broadcaster/pose (frame 'base') and T_tcp_cam = inv(T_flange_tcp) @ T_flange_cam_color_optical",
   "camera_frame": "camera_color_optical_frame",
-  "note": "2026-12-05 upgraded TCP (-30.5, 0, 99.5) mm + CAD-projected +22.5 mm flange Z shift (KWR75 + dual adapter stack; camera bolted downstream on tool0). Pre-upgrade snapshot archived at docs/archive/2026-12-05-pre-kwr75-upgrade/tcp_to_camera.json. Regenerate via scripts/sync_real_handeye.py after physical RVS hand-eye recalibration.",
+  "note": "2026-12-14 重标定，取代 2026-12-05 的 RVS/CAD 预平移值（旧文件备份于 runtime/backup_handeye_20261214/）。三解法一致：Tsai–Lenz 与四元数两步法 Δ平移 0.01 mm；留出重建 0.50 mm / 0.043°；与旧值吻合 3 mm / 0.1°。内参取厂商 ty_color_calib（÷2），畸变 D=0（驱动 camera_info 实测；Zhang 复核 k1≈-0.003）。",
   "T_flange_tcp": [
     [
       1.0,
@@ -38,22 +38,22 @@
   ],
   "T_flange_cam_color_optical": [
     [
-      -0.012874762188,
-      0.999916978378,
-      0.000526165878,
-      0.09695
+      -0.011756194742,
+      0.999927145029,
+      0.00273797738,
+      0.095237338616
     ],
     [
-      -0.999823229143,
-      -0.012866340685,
-      -0.013710132853,
-      0.042212
+      -0.999874248297,
+      -0.011726339598,
+      -0.010676167474,
+      0.043012006257
     ],
     [
-      -0.013702224786,
-      -0.000702587567,
-      0.999905873273,
-      0.12004
+      -0.01064328321,
+      -0.002863144179,
+      0.999939259619,
+      0.117942869485
     ],
     [
       0.0,
@@ -64,22 +64,22 @@
   ],
   "T_tcp_cam": [
     [
-      -0.012874762188,
-      0.999916978378,
-      0.000526165878,
-      0.12745
+      -0.011756194742,
+      0.999927145029,
+      0.00273797738,
+      0.125737338616
     ],
     [
-      -0.999823229143,
-      -0.012866340685,
-      -0.013710132853,
-      0.042212
+      -0.999874248297,
+      -0.011726339598,
+      -0.010676167474,
+      0.043012006257
     ],
     [
-      -0.013702224786,
-      -0.000702587567,
-      0.999905873273,
-      0.02054
+      -0.01064328321,
+      -0.002863144179,
+      0.999939259619,
+      0.018442869485
     ],
     [
       0.0,
@@ -89,11 +89,17 @@
     ]
   ],
   "calibration_color_optical_in_flange": [
-    0.09695,
-    0.042212,
-    0.12004,
-    3.14089,
-    3.12789,
-    1.55792
-  ]
+    0.095237,
+    0.043012,
+    0.117943,
+    -0.002863,
+    0.010643,
+    -1.582553
+  ],
+  "result_20261214": {
+    "e_R_deg": 0.11853865409878252,
+    "e_T_mm": 0.7371985897314921,
+    "holdout_R_ae_mm": 0.5002969064812304,
+    "rot_angle_deg": 90.67448071662336
+  }
 }
