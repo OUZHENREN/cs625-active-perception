@@ -54,8 +54,7 @@ def reader(port: str, baud: int) -> None:
     try:
         ser = serial.Serial(port, baud, bytesize=8, parity="N", stopbits=1, timeout=0.2)
     except Exception as exc:  # noqa: BLE001
-        STATE["error"] = (f"串口打不开：{type(exc).__name__}: {exc}｜检查：①SenserLinker 是否占着串口 "
-                          f"②适配器是否已 usbipd attach 到 WSL ③A/B 线序")
+        STATE["error"] = f"串口打不开：{port}"
         return
     with LOCK:
         STATE["ok"] = True
@@ -114,60 +113,57 @@ def reader(port: str, baud: int) -> None:
 PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
 <title>KWR75 六维力检测</title>
 <style>
-body{font:14px/1.5 system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}
-header{padding:10px 16px;background:#1e293b;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.badge{padding:2px 8px;border-radius:6px;font-size:12px}
-.ok{background:#166534}.bad{background:#991b1b}.warn{background:#a16207}
-main{padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
-.card{background:#1e293b;border-radius:10px;padding:14px}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.v{font-size:26px;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+html,body{height:100%%;margin:0}
+body{font:14px/1.45 system-ui,sans-serif;background:#0f172a;color:#e2e8f0;
+     display:flex;flex-direction:column;overflow:hidden}
+header{padding:8px 14px;background:#1e293b;display:flex;gap:14px;align-items:center;flex-wrap:wrap;flex:0 0 auto}
+.badge{padding:2px 8px;border-radius:6px;font-size:12px;white-space:nowrap}
+.ok{background:#166534}.bad{background:#991b1b}
+main{flex:1 1 auto;display:grid;grid-template-columns:minmax(340px,0.9fr) minmax(420px,1.6fr);gap:12px;padding:12px;min-height:0}
+.card{background:#1e293b;border-radius:10px;padding:12px;display:flex;flex-direction:column;min-height:0}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.v{font-size:30px;font-variant-numeric:tabular-nums;line-height:1.15}
 .k{color:#94a3b8;font-size:12px}
-button{background:#334155;color:#e2e8f0;border:0;padding:8px 14px;border-radius:8px;cursor:pointer}
+canvas{flex:1 1 auto;width:100%%;min-height:0;background:#0b1220;border-radius:8px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:10px}
+button{background:#334155;color:#e2e8f0;border:0;padding:8px 13px;border-radius:8px;cursor:pointer;white-space:nowrap}
 button:hover{background:#475569}
-input[type=checkbox]{transform:scale(1.2);margin-right:6px}
-canvas{width:100%;height:150px;background:#0b1220;border-radius:8px}
-small{color:#94a3b8}
+input[type=checkbox]{transform:scale(1.15);margin-right:6px}
 </style>
 <header>
- <b>KWR75 六维力检测</b>
+ <b>KWR75</b>
  <span id=conn class=badge>连接中…</span>
  <span>端口 <b id=port>—</b></span><span>波特率 <b id=baud>—</b></span>
- <span>8N1 · 28 字节长格式 · 启动命令 48 AA 0D 0A</span>
  <span>帧率 <b id=rate>0</b> Hz</span>
- <span>坏帧 <b id=bad>0</b> · 重同步 <b id=resync>0</b></span>
- <span>量程 <b id=rng>0</b>%</span>
+ <span>坏帧 <b id=bad>0</b></span><span>重同步 <b id=resync>0</b></span>
+ <span>量程 <b id=rng>0</b>%%</span>
 </header>
 <main>
  <div class=card>
-  <div class=k>力（N）｜括号内为原始 kg</div>
-  <div class=grid>
-   <div><div class=k>Fx</div><div class=v id=fx>0.00</div><div class=k id=fxr>(0.000)</div></div>
-   <div><div class=k>Fy</div><div class=v id=fy>0.00</div><div class=k id=fyr>(0.000)</div></div>
-   <div><div class=k>Fz</div><div class=v id=fz>0.00</div><div class=k id=fzr>(0.000)</div></div>
+  <div class=grid style="flex:1 1 auto;align-content:space-evenly">
+   <div><div class=k>Fx (N)</div><div class=v id=fx>0.00</div><div class=k id=fxr>(0.000 kg)</div></div>
+   <div><div class=k>Fy (N)</div><div class=v id=fy>0.00</div><div class=k id=fyr>(0.000 kg)</div></div>
+   <div><div class=k>Fz (N)</div><div class=v id=fz>0.00</div><div class=k id=fzr>(0.000 kg)</div></div>
+   <div><div class=k>Mx (N·m)</div><div class=v id=mx>0.00</div><div class=k id=mxr>(0.000 kg·m)</div></div>
+   <div><div class=k>My (N·m)</div><div class=v id=my>0.00</div><div class=k id=myr>(0.000 kg·m)</div></div>
+   <div><div class=k>Mz (N·m)</div><div class=v id=mz>0.00</div><div class=k id=mzr>(0.000 kg·m)</div></div>
   </div>
-  <div class=k style="margin-top:12px">力矩（N·m）｜括号内为原始 kg·m</div>
-  <div class=grid>
-   <div><div class=k>Mx</div><div class=v id=mx>0.00</div><div class=k id=mxr>(0.000)</div></div>
-   <div><div class=k>My</div><div class=v id=my>0.00</div><div class=k id=myr>(0.000)</div></div>
-   <div><div class=k>Mz</div><div class=v id=mz>0.00</div><div class=k id=mzr>(0.000)</div></div>
-  </div>
-  <small>换算系数 ×9.80665（手册给的是 kg / kg·m）</small>
  </div>
  <div class=card>
-  <div class=k>力曲线（N，最近 10 s）</div><canvas id=cv width=600 height=150></canvas>
-  <div style="margin-top:10px">
-   <label><input type=checkbox id=idle>我已确认：空载且静止</label>
-   <button onclick=tare()>偏移归零（清当前）</button>
+  <div class=k>力曲线（N，最近 10 s）</div>
+  <canvas id=cv></canvas>
+  <div class=row>
+   <label><input type=checkbox id=idle>空载且静止</label>
+   <button onclick=tare()>偏移归零</button>
    <button onclick=baseline()>存自重基线</button>
-   <label style="margin-left:8px"><input type=checkbox id=usebl onchange=useBaseline(this.checked)>扣除自重基线</label>
+   <label><input type=checkbox id=usebl onchange=useBaseline(this.checked)>扣除基线</label>
    <button onclick=tareReset()>全部取消</button>
   </div>
-  <div style="margin-top:10px">
+  <div class=row style="padding-top:6px">
    <button onclick=rec(1)>开始记录</button><button onclick=rec(0)>停止记录</button>
-   <small id=recs>未记录</small>
+   <span class=k id=recs>未记录</span>
   </div>
-  <small>归零纪律：①先决定是否带工具自重 ②归零期间不动臂 ③原始值会写入日志</small>
  </div>
 </main>
 <script>
@@ -181,44 +177,43 @@ async function tick(){
  if(s.ok){c.className='badge ok';c.textContent='已连接'}else{c.className='badge bad';c.textContent=s.error||'未连接'}
  fx.textContent=fmt(s.force[0]);fy.textContent=fmt(s.force[1]);fz.textContent=fmt(s.force[2]);
  mx.textContent=fmt(s.torque[0]);my.textContent=fmt(s.torque[1]);mz.textContent=fmt(s.torque[2]);
- fxr.textContent='('+s.raw[0].toFixed(3)+')';fyr.textContent='('+s.raw[1].toFixed(3)+')';fzr.textContent='('+s.raw[2].toFixed(3)+')';
- mxr.textContent='('+s.raw[3].toFixed(3)+')';myr.textContent='('+s.raw[4].toFixed(3)+')';mzr.textContent='('+s.raw[5].toFixed(3)+')';
+ fxr.textContent='('+s.raw[0].toFixed(3)+' kg)';fyr.textContent='('+s.raw[1].toFixed(3)+' kg)';fzr.textContent='('+s.raw[2].toFixed(3)+' kg)';
+ mxr.textContent='('+s.raw[3].toFixed(3)+' kg·m)';myr.textContent='('+s.raw[4].toFixed(3)+' kg·m)';mzr.textContent='('+s.raw[5].toFixed(3)+' kg·m)';
  recs.textContent=s.recording?('记录中 '+s.rec_rows+' 行'):'未记录';
  H=s.history;draw();
 }
 function draw(){
  const cv=document.getElementById('cv'),g=cv.getContext('2d');
- g.clearRect(0,0,cv.width,cv.height);
+ const W=cv.clientWidth||600,Hh=cv.clientHeight||200;
+ if(cv.width!==W){cv.width=W}if(cv.height!==Hh){cv.height=Hh}
+ g.clearRect(0,0,W,Hh);
  if(H.length<2)return;
  const cols=['#f87171','#4ade80','#60a5fa'];
  let mn=1e9,mx=-1e9;for(const p of H){for(let i=1;i<=3;i++){mn=Math.min(mn,p[i]);mx=Math.max(mx,p[i])}}
  if(mx-mn<1){mx=mn+1}
  const n=H.length;
- cols.forEach((c,i)=>{g.strokeStyle=c;g.beginPath();H.forEach((p,k)=>{
-   const x=k/(n-1)*cv.width,y=cv.height-(p[i+1]-mn)/(mx-mn)*cv.height;
+ cols.forEach((c,i)=>{g.strokeStyle=c;g.lineWidth=1.5;g.beginPath();H.forEach((p,k)=>{
+   const x=k/(n-1)*W,y=Hh-(p[i+1]-mn)/(mx-mn)*Hh;
    k?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()});
- g.fillStyle='#94a3b8';g.fillText(mx.toFixed(1)+' N',4,12);g.fillText(mn.toFixed(1)+' N',4,cv.height-4);
+ g.fillStyle='#94a3b8';g.fillText(mx.toFixed(1)+' N',6,14);g.fillText(mn.toFixed(1)+' N',6,Hh-6);
 }
 async function tare(){
  if(!document.getElementById('idle').checked){alert('请先勾选「空载且静止」');return}
  const r=await fetch('/api/tare',{method:'POST'});const s=await r.json();
- if(!s.ok)alert(s.error||'归零失败');else alert('已归零，原始值：'+s.raw.map(v=>v.toFixed(3)).join(', '));
+ if(!s.ok)alert(s.error||'归零失败');
 }
 async function baseline(){
- if(!document.getElementById('idle').checked){alert('请先勾选「空载且静止」——存基线时机械臂不能动');return}
+ if(!document.getElementById('idle').checked){alert('存基线时机械臂不能动');return}
  const r=await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({capture:true,on:true})});
- const s=await r.json();
- document.getElementById('usebl').checked=true;
- alert('已存自重基线：'+s.baseline.map(v=>v.toFixed(3)).join(', '));
+ const s=await r.json();document.getElementById('usebl').checked=true;
 }
 async function useBaseline(on){
- await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({on:on})});
+ await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:on})});
 }
 async function tareReset(){await fetch('/api/tare_reset',{method:'POST'});document.getElementById('usebl').checked=false}
 async function rec(on){await fetch('/api/record',{method:'POST',body:JSON.stringify({on:on===1})})}
-setInterval(tick,200);tick();
+setInterval(tick,200);tick();window.addEventListener('resize',draw);
 </script></html>"""
 
 

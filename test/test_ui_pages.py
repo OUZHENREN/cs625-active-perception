@@ -21,13 +21,13 @@ def test_ft_page_has_both_tare_modes() -> None:
     for key in ("offset", "baseline", "use_baseline"):
         assert key in mod.STATE
     page = mod.PAGE
-    assert "偏移归零" in page and "自重基线" in page
-    assert "9.80665" in page                      # 换算系数必须写在页面上
+    assert "偏移归零" in page and "存自重基线" in page and "扣除基线" in page
+    assert "kg·m" in page                         # 原始单位仍以括号形式可见
 
 
 def test_ft_page_shows_quality_counters() -> None:
     page = _load("ft_page").PAGE
-    for token in ("帧率", "坏帧", "重同步", "28 字节"):
+    for token in ("帧率", "坏帧", "重同步"):
         assert token in page
 
 
