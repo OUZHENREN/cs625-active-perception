@@ -199,7 +199,8 @@ def run_ros(gen: int) -> None:
         with LOCK:
             STATE["rate_hz"] = float(d.get("rate_hz") or STATE["rate_hz"])
             STATE["bad"] = int(d.get("bad_frames") or STATE["bad"])
-            STATE["source"] = str(d.get("source") or STATE["source"])
+            # 保留 "ROS /ft_sensor/wrench" 的表述，诊断里的 windows:COM7 只放进 note
+            STATE["_diag_source"] = str(d.get("source") or "")
 
     node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
     node.create_subscription(String, "/ft_sensor/diagnostics", on_d, 10)

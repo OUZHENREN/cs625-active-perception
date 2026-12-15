@@ -309,7 +309,11 @@ bash scripts/gripper_link.sh --ensure || true
 # 六维力传感器（KWR75）：Windows COM7 → ft_sensor_node 发布 /ft_sensor/wrench（已扣零点）。
 # 设备挂在 Windows 侧时节点内部走 PowerShell 流式读取；失败不中断开工。
 FT_STATE="跳过"
-if [ -f runtime/ft_sensor.pid ] && kill -0 "$(cat runtime/ft_sensor.pid 2>/dev/null)" 2>/dev/null; then
+FT_PUB=$(timeout 8 ros2 topic info /ft_sensor/wrench 2>/dev/null | grep -c "Publisher count: [1-9]" || true)
+if [ "${FT_PUB:-0}" != "0" ] && [ ! -f runtime/ft_sensor.pid ]; then
+  FT_STATE="已在运行(外部启动)"
+  echo "[开工] 力传感器：检测到已有发布者，跳过启动（避免重复发布）"
+elif [ -f runtime/ft_sensor.pid ] && kill -0 "$(cat runtime/ft_sensor.pid 2>/dev/null)" 2>/dev/null; then
   FT_STATE="已在运行(pid $(cat runtime/ft_sensor.pid))"
   echo "[开工] 力传感器：已在运行（pid $(cat runtime/ft_sensor.pid)）"
 else

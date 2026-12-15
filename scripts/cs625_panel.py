@@ -1553,7 +1553,7 @@ class EfficiencyTab(QtWidgets.QWidget):
             button.clicked.connect(lambda _checked=False, c=command: self._gripper(c))
             gripper_row.addWidget(button)
             self._gripper_buttons.append(button)
-        left_layout.addWidget(gripper_box, 0)
+        self.gripper_box = gripper_box          # 放到右列：视觉指标下方
 
         buttons = QtWidgets.QHBoxLayout()
         buttons.setSpacing(4)
@@ -1621,10 +1621,8 @@ class EfficiencyTab(QtWidgets.QWidget):
         # 4:1:1 的竖向权重：相机行 ~1065 px（1280×960 按原生像素显示），
         # 力矩/六维力各约 267 px，底行固定 320 px。
         right_layout.addWidget(camera_row, 4)
-
-        self.effort_chart = EffortChart()
-        right_layout.addWidget(make_group("插入力矩曲线（debug_runs/*/effort.csv）",
-                                          self.effort_chart), 1)
+        # 2026-12-15 所有者：夹爪控制放在视觉指标下方；机械臂自带力矩曲线不再使用
+        right_layout.addWidget(self.gripper_box, 0)
         self.wrench_chart = WrenchChart()
         self.wrench_chart.push(None)
         self._ft_latest: dict | None = None
@@ -1791,6 +1789,7 @@ class EfficiencyTab(QtWidgets.QWidget):
             import rclpy
             from rclpy.node import Node
             from geometry_msgs.msg import WrenchStamped
+            from panel_status import SPIN_LOCK
         except Exception:  # noqa: BLE001
             return
         owns = not rclpy.ok()
@@ -1806,7 +1805,8 @@ class EfficiencyTab(QtWidgets.QWidget):
 
         node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
         while not self._ft_stop and rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.2)
+            with SPIN_LOCK:
+                rclpy.spin_once(node, timeout_sec=0.1)
             with self._ft_lock:
                 if "v" in box:
                     self._ft_latest = box["v"]
@@ -1851,7 +1851,8 @@ class EfficiencyTab(QtWidgets.QWidget):
                     | QtCore.Qt.AlignVCenter)
                 self.results.setItem(row, column, item)
         if runs:
-            self.effort_chart.load(runs[-1].parent / "effort.csv")
+            if getattr(self, "effort_chart", None) is not None:
+                self.effort_chart.load(runs[-1].parent / "effort.csv")
 
 
 class PanelWindow(QtWidgets.QMainWindow):
