@@ -69,6 +69,12 @@ def main() -> int:
     ap.add_argument("--depth-mm", type=float, default=1.0)
     ap.add_argument("--max-force-n", type=float, default=10.0)
     ap.add_argument("--settle-s", type=float, default=1.5)
+    ap.add_argument("--approach", dest="approach", action="store_true", default=True,
+                    help="先沿 −Z 逐级下降直到接触（默认开）")
+    ap.add_argument("--no-approach", dest="approach", action="store_false")
+    ap.add_argument("--approach-step-mm", type=float, default=2.0)
+    ap.add_argument("--contact-n", type=float, default=1.5, help="判定接触的 |Fz| 阈值")
+    ap.add_argument("--max-approach-mm", type=float, default=600.0)
     a = ap.parse_args()
 
     levels = []
@@ -89,13 +95,37 @@ def main() -> int:
 
     xyz0, quat0 = current_pose()
     tool_z = R.from_quat(quat0).as_matrix()[:, 2]      # 工具 +Z（基座系）
+    base = xyz0
+    approach_info = None
+    if a.approach:
+        print(f"[找面] 沿 −Z 每 {a.approach_step_mm} mm 下降，|Fz|≥{a.contact_n} N 视为接触，"
+              f"最多 {a.max_approach_mm} mm")
+        depth = 0.0
+        while depth < a.max_approach_mm:
+            depth += a.approach_step_mm
+            target = base - tool_z * (depth / 1000.0)
+            if not move_to(target, quat0):
+                print("  找面中途规划失败，停止"); return 4
+            time.sleep(0.4)
+            m = read_mean(400)
+            if depth % 20 < 1e-9 or abs(m[2]) >= a.contact_n:
+                print(f"  depth {depth:5.1f} mm  Fz {m[2]:+6.2f} N")
+            if abs(m[2]) >= a.contact_n:
+                base = target
+                approach_info = depth
+                print(f"[找面] 接触于 depth={depth:.1f} mm（Fz {m[2]:+.2f} N），以此为精细扫描起点")
+                break
+            if abs(m[2]) > a.max_force_n:
+                print(f"  ⚠ |Fz|={abs(m[2]):.1f} N 超限，停止"); return 5
+        if approach_info is None:
+            print("未在行程内检测到接触，停止"); return 5
     out = REPO / "runtime" / f"ft_contact_test_{time.strftime('%Y%m%d_%H%M%S')}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     try:
         for direction, depth in seq:
             # 目标 = 起点沿工具 −Z 位移 depth（上下行都用绝对值 depth，深度一致便于对比迟滞）
-            target = xyz0 - tool_z * (depth / 1000.0)
+            target = base - tool_z * (depth / 1000.0)
             print(f"[{direction}] 目标 depth={depth:.1f} mm")
             if not move_to(target, quat0):
                 print("  跳过后续"); break
