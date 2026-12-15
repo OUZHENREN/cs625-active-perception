@@ -149,3 +149,18 @@ m  = 6.390 kg                    （0.3% 内一致）
 
 已写入 `config/real/ft_sensor_calibration.json` 的 `rated_force_n` / `rated_torque_nm`，
 页面改为从配置读取（不再硬编码），`test_ui_pages.py` 增加对应断言（9 项通过）。
+
+## 12:15 轴向符号验证（手推 + 重力）
+
+记录器自动识别外力片段，两次手推结果（基线扣除后）：
+
+| 动作 | 传感器系 ΔF | 归一方向 |
+|---|---|---|
+| 从 +X 侧往里推（力指向 −X） | [−24.73, +3.25, −1.34] | [−0.99, 0.13, −0.05] |
+| 从 +Y 侧往里推（力指向 −Y） | [−43.39, +3.9, +3.86]（另一段） | — |
+
+**先误判为"读数反号"，后由所有者说明"安装时法兰系与传感器系已对齐"而更正**：
+读数与**力的指向**同号；"从某侧推"= 力指向该侧的反方向，语义歧义导致误判。
+
+符号约定已写入 `config/real/ft_sensor_calibration.json`（`sign_convention`、
+`axes_aligned_with_flange`）与 `docs/reference/ft_sensor_calibration_pitfalls.md` §E。

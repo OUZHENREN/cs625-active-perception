@@ -70,5 +70,8 @@
     18.0,
     18.0
   ],
-  "rated_source": "KWR75 用户手册 p5 / p11：Fx,Fy 500 N；Fz 700 N；Mx,My,Mz 18 N·m"
+  "rated_source": "KWR75 用户手册 p5 / p11：Fx,Fy 500 N；Fz 700 N；Mx,My,Mz 18 N·m",
+  "sign_convention": "读数与力/力矩的指向同号；正 Fx 表示力沿 +X 指向。2026-12-15 由重力(多姿态)+手推 X/Y 双方向验证",
+  "axes_aligned_with_flange": true,
+  "axes_alignment_evidence": "安装时刻意对齐；重力多姿态拟合残差 1.08 N；手推 +X 侧→Fx=-25、+Y 侧→Fy=-43（力指向 -X/-Y，同号）"
 }
