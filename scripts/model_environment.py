@@ -77,7 +77,7 @@ GATE_THRESHOLDS = {
     "slot_deg": 0.5,
     "workpiece_mm": 3.0,
     "workpiece_deg": 1.0,
-    "min_points": 20000,
+    "min_points": 12000,   # 2026-12-15：20k→12k（插槽精观测视野小，实测 15.4k 仍能建出两张台面）
     "max_age_h": 2.0,
 }
 

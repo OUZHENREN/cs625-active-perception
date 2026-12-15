@@ -816,7 +816,6 @@ class Runner(Node):
         bridge is a Windows PowerShell script, so a sim run would quietly actuate
         the physical gripper while the arm moved in Gazebo.
         """
-        command += ["--payload-profile", _PAYLOAD["profile"]]
         if self.world == "sim":
             return self._sim_gripper(command, value)
         args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -1439,7 +1438,6 @@ class Runner(Node):
         time out - the simulation only needs the two controllers that move the arm
         and the gripper to be active.
         """
-        command += ["--payload-profile", _PAYLOAD["profile"]]
         if self.world == "sim":
             return self._ensure_sim_control_ready()
         # 2026-11-24 性能：control_health.py --fix 实测 6.8 s，原来每段/每条笛卡尔腿
@@ -3183,7 +3181,8 @@ def main() -> int:
                 lines = [line.strip() for line in (text_m or "").splitlines()
                          if any(k in line for k in ("workpiece_table", "slot_table",
                                                     "collision voxels", "build gate",
-                                                    "frames used"))]
+                                                    "frames used"))
+                         or line.startswith("- ")]
                 ok_m = code_m == 0 and any("build gate: PASS" in line for line in lines)
                 step(name, ok_m, "模型重建｜" + " | ".join(lines[-4:]))
             elif kind == "measure":

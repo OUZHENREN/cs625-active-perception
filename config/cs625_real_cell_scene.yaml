@@ -2,7 +2,7 @@
 # 重新生成（会覆盖本文件）：
 #   python3 scripts/build_sim_world.py --out-world <world.sdf> --out-config <本文件>
 #
-# 数据来源：环境模型 runtime/environment/20261125_130932/model.json（真机实测点云拟合）
+# 数据来源：环境模型 runtime/environment/20261215_075259/model.json（真机实测点云拟合）
 #           + config/tasks/common.yaml 的 slot_origin / slot_origin_q（机械固定槽位标定）
 #           + 两个模型 STL 的顶点极值（bbox）
 # 世界文件：src/cs625_simulation/worlds/cs625_real_cell.sdf
@@ -20,37 +20,37 @@ cs625_real_cell_scene:
     # --- 生成信息 ---------------------------------------------------------
     generated_by: "scripts/build_sim_world.py"
     world_file: "src/cs625_simulation/worlds/cs625_real_cell.sdf"
-    env_model: "runtime/environment/20261125_130932/model.json"
+    env_model: "runtime/environment/20261215_075259/model.json"
     warn_threshold_m: 0.020
 
     # --- 实测桌面（世界系） -----------------------------------------------
     tables:
       workpiece_table:
-        top_z: -0.107980
+        top_z: -0.106600
         xy_min: [0.300000, 0.300000]
         xy_max: [0.990000, 0.900000]
-        box_centre: [0.645000, 0.600000, -0.153990]
-        box_size: [0.690000, 0.600000, 0.092020]
+        box_centre: [0.645000, 0.600000, -0.153300]
+        box_size: [0.690000, 0.600000, 0.093400]
       slot_table:
-        top_z: -0.048070
+        top_z: -0.041530
         xy_min: [1.010000, -0.450000]
         xy_max: [1.700000, 0.400000]
-        box_centre: [1.355000, -0.025000, -0.124035]
-        box_size: [0.690000, 0.850000, 0.151930]
+        box_centre: [1.355000, -0.025000, -0.120765]
+        box_size: [0.690000, 0.850000, 0.158470]
     floor_top_z: -0.200000
 
     # --- 夹具（静态） -----------------------------------------------------
     fixture:
       model_uri: "model://cs625_real_cell/slot_fixture"
-      pose_world: [1.254780, 0.146230, 0.442680, 0.000000, 0.000000, 0.006754]
+      pose_world: [1.257020, 0.150470, 0.444630, 0.000000, 0.000000, 0.006754]
       alignment: model_origin
       bbox_min_m: [-0.177321, -0.565500, -0.507700]
       bbox_max_m: [0.022679, 0.179500, -0.000000]
-      bbox_centre_world_m: [1.178764, -0.047288, 0.188830]
+      bbox_centre_world_m: [1.181004, -0.043048, 0.190780]
       bbox_centre_offset_world_m: [-0.076016, -0.193518, -0.253850]
-      reference_slot_origin_m: [1.254780, 0.146230, 0.442680]
+      reference_slot_origin_m: [1.257020, 0.150470, 0.444630]
       deviation_m: 0.000000
-      bottom_below_slot_table_m: -0.016950
+      bottom_below_slot_table_m: -0.021540
 
     # --- 工件（实测 CAD 位姿原样） ---------------------------------------
     module:

@@ -1471,11 +1471,11 @@ class EfficiencyTab(QtWidgets.QWidget):
         self._build()
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._drain_task_feed)
         self._timer.timeout.connect(self._refresh_views)
         self._timer.timeout.connect(
             lambda: self.vision_data.refresh() if getattr(self, "vision_data", None) else None)
         self._timer.start()
-        self._refresh_views()
 
     def _build(self) -> None:
         root = QtWidgets.QHBoxLayout(self)
@@ -1586,6 +1586,13 @@ class EfficiencyTab(QtWidgets.QWidget):
         buttons.addWidget(self.btn_abort, 1)
         left_layout.addLayout(buttons)
 
+        # 2026-12-15：面板要能看到"终端里跑流程"的日志（此前完全没有订阅 /task_log）。
+        self._task_lines: list[str] = []
+        self._task_state = None
+        self.phase_label = QtWidgets.QLabel("当前阶段：—")
+        self.phase_label.setObjectName("Cap")
+        self.phase_label.setStyleSheet("color:#9fb3c8; padding:2px 4px;")
+        left_layout.addWidget(self.phase_label, 0)
         self.log = LogView()
         left_layout.addWidget(make_group("日志", self.log), 1)
         root.addWidget(left, 0)
@@ -1805,6 +1812,7 @@ class EfficiencyTab(QtWidgets.QWidget):
             import rclpy
             from rclpy.node import Node
             from geometry_msgs.msg import WrenchStamped
+            from std_msgs.msg import String
             from panel_status import SPIN_LOCK
         except Exception:  # noqa: BLE001
             return
@@ -1820,6 +1828,20 @@ class EfficiencyTab(QtWidgets.QWidget):
                         "Mx": w.torque.x, "My": w.torque.y, "Mz": w.torque.z}
 
         node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
+
+        def on_log(m):
+            with self._ft_lock:
+                self._task_lines.append(str(m.data))
+                del self._task_lines[:-300]
+
+        def on_state(m):
+            try:
+                self._task_state = json.loads(str(m.data))
+            except Exception:  # noqa: BLE001
+                pass
+
+        node.create_subscription(String, "/task_log", on_log, 20)
+        node.create_subscription(String, "/task_state", on_state, 10)
         while not self._ft_stop and rclpy.ok():
             with SPIN_LOCK:
                 rclpy.spin_once(node, timeout_sec=0.1)
@@ -1832,6 +1854,26 @@ class EfficiencyTab(QtWidgets.QWidget):
                 rclpy.try_shutdown()          # 避免 Qt 退出时 C++ 端 terminate
         except Exception:  # noqa: BLE001
             pass
+
+    def _drain_task_feed(self) -> None:
+        """把 /task_log、/task_state 的内容显示到左侧日志与"当前阶段"。"""
+        with self._ft_lock:
+            lines = self._task_lines[:]
+            self._task_lines.clear()
+            state = self._task_state
+        for line in lines:
+            level = "err" if "FAIL" in line or "失败" in line else (
+                "ok" if "OK" in line else "info")
+            self.log.append_line(line, level)
+        if state:
+            phase = state.get("phase") or "—"
+            ok = state.get("ok")
+            mark = "" if ok is None else ("  ✅" if ok else "  ❌")
+            self.phase_label.setText(f"当前阶段：{phase}{mark}")
+            self.phase_label.setStyleSheet(
+                "color:#4ec27a; padding:2px 4px;" if ok else
+                ("color:#e05252; padding:2px 4px;" if ok is False else
+                 "color:#9fb3c8; padding:2px 4px;"))
 
     def _refresh_views(self) -> None:
         with self._ft_lock:

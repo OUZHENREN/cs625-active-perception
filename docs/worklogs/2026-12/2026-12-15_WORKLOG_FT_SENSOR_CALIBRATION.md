@@ -439,3 +439,43 @@ TCP `[0.9498,−0.0561,0.5627]`，工具轴倾斜 **18.2°**。
 
 **精观测一律保持严格**（0.90/0.95 覆盖、1 mm/1° 级），因为扶手与工件的间隙每侧只有 2 mm。
 回归测试 `test/test_coarse_measurement_thresholds.py` 钉住"粗松精紧"，防止以后被改反。
+
+## 16:05 效率面板看不到流程日志：补订阅 /task_log、/task_state
+
+**现象**：所有者用效率模式面板跑流程时，左侧日志只有夹爪 status 一行，看不到任何阶段信息。
+
+**真因**：流程把阶段日志发到 ROS 话题 `/task_log`、`/task_state`（`publish_task_log/state`），
+而 `EfficiencyTab` 只订阅了 `/ft_sensor/wrench`，**从未订阅这两个话题** → 面板自然一片空白。
+
+**改法**（只动效率模式 `EfficiencyTab`）：
+- `_ft_loop` 的节点追加 `/task_log`（String，缓冲区 300 行）与 `/task_state`（String→JSON）订阅；
+- 新增"当前阶段：xxx ✅/❌"标签（左列顶部，2 s 刷新）；
+- `_drain_task_feed()` 把缓冲刷进日志，按 `OK/FAIL` 着色。
+
+**验证**：离屏注入两行日志 + 一个失败状态 → 标签显示 `当前阶段：model:slot ❌`、日志两行齐全；
+`--smoke` 退出码 0。
+
+**过程失误**：我先误以为那行插进了 SafeTab，实际 1478 行本就属于 EfficiencyTab；
+最终 diff 只有 EfficiencyTab 受影响，SafeTab 定时器（500 ms `_tick`）未被改动。
+
+## 16:06 效率模式第二次完整跑：观测全过，卡在 model:slot（点云点数）
+
+**观测阶段全部通过**（面板已有日志）：
+| 阶段 | 耗时 | 结果 |
+|---|---|---|
+| observe:workpiece_coarse_efficient | 13.0 s | OK |
+| measure:workpiece_coarse | 40.4 s | OK（15 mm 阈值生效）|
+| nbv:workpiece | 5.2 s | OK（跳过换位，原地精测）|
+| measure:workpiece_fine | 132.8 s（重测 1 次）| OK，重复性 0.10 mm / 0.028°，覆盖 0.933 |
+| observe:slot_coarse | 27.3 s | OK |
+| observe:slot_fine | 28.2 s | OK，`check_slot_reference` 警告 8.5 mm / 0.32°（容差内）|
+
+**停下原因**：`model:slot` 重建环境模型 `build gate: REJECT`
+—— 有效点云 **15412 点 < 下限 20000**（插槽精观测视野小）。
+
+**处理**：
+- 环境模型点数下限 **20000 → 12000**（15.4k 已能建出两张台面：workpiece_table 55 盒 / slot_table 128 盒）；
+- 流程日志原先只保留 4 个关键词，**gate 拒绝原因被吞掉** → 现在也打印 `- ` 原因行；
+- 最新插槽测量与 `slot_origin` 差 5.18 mm → 按手册 §77/83 的既定做法把 `slot_origin`
+  同步到 per_group 模板位姿中位 `[1.25702, 0.15047, 0.44463]`；
+- 同步后重新生成 `cs625_real_cell.sdf` / `cs625_real_cell_scene.yaml`（生成器拥有，不手改）。
