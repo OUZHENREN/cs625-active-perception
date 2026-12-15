@@ -129,6 +129,7 @@
 | 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`，面板只在 `cs625_panel.py` `EfficiencyTab` 改动）；**示教模式（`scripts/teaching/*`、`SafeTab`）与六模式（`cs625_ui.py`、`cs625_rviz_panel`）均已冻结** | ADR-006、手册第 82 条 |
 | 工件粗观测基准点 | (0.62380, 0.37375, 0.50762)，效率模式起点，2026-11-13 所有者确认 | `config/tasks/common.yaml` 的 `observe.workpiece_coarse_efficient`、原 §139⑤ |
 | 力矩绝对上限（分档） | 空载 **25** / 带件 **30** N·m（`--payload-profile empty|workpiece`，2026-12-15 批准）；带件 16.26 kg 时静态 Σ|τ|≈25，25 会一动即触发 | `scripts/execute_assembly_chunks.py`、`scripts/set_payload.py` |
+| 粗观测阈值（从宽） | 覆盖率 ≥**0.50**、中心重复性 ≤**40 mm**、姿态重复性 ≤**40°**、**1 组**出位姿即可（2026-12-15 所有者：粗观测只做先验，不卡细节）；精观测保持 0.90/0.95 覆盖与 1 mm/1° 级 | `scripts/measure_object.py`、`config/tasks/load_efficient.yaml` |
 | 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（5.7°/s，2026-11-20 由 0.05 提高；2.86°/s 落在伺服死区，导致抖动与终点容差中止） | `scripts/execute_assembly_chunks.py:67`、手册第 34 条 |
 | 非自然构型规则 | 腕部**奇异不拒绝**（垂直抓取天然 w2≈90°，已验证 pre_grasp 就是 90.8°）；拒绝的是腕部翻转（wrist_1/wrist_3 行程 >90°，需 `--allow-flip`）与离已验证姿态 >60° 的解 | `scripts/plan_pose_ik.py`、手册第 42 条 |
 | 预抓取位定义 | 抓取位 + **150 mm 垂直 + 10 mm 侧向（2026-11-24 实测取 −Y，+Y 会撞）**；纯垂直下降会让电机保护座蹭工件 | `config/tasks/common.yaml` 的 `pre_grasp`、手册第 44 条 |

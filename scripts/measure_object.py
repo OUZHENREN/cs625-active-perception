@@ -511,8 +511,9 @@ def main() -> int:
     if outliers:
         print(f"离群组（>{args.cluster_tol_mm:.0f} mm，已剔除）：{outliers}")
     credible_rows = [row for row, kept in zip(credible_rows, keep) if kept]
-    if len(credible_rows) < 2:
-        print("紧密簇不足 2 组，无法给出一致位姿", file=sys.stderr)
+    need_cluster = 1 if coarse_stage else 2
+    if len(credible_rows) < need_cluster:
+        print(f"紧密簇不足 {need_cluster} 组，无法给出一致位姿", file=sys.stderr)
         return 2
     centres = np.array([row["pose_base"]["centre_mm"] for row in credible_rows])
     from scipy.spatial.transform import Rotation as R
@@ -529,9 +530,12 @@ def main() -> int:
 
     verdict = "OK"
     reasons = []
-    if len(good) < args.groups:
+    # 2026-12-15 所有者：粗观测只是给精观测提供先验，不要卡在细节上 → 1 组即可；
+    # 精观测仍要求全部组出位姿（扶手间隙每侧只有 2 mm，必须严格）。
+    need_groups = 1 if coarse_stage else args.groups
+    if len(good) < need_groups:
         verdict = "REFUSE"
-        reasons.append(f"只有 {len(good)}/{args.groups} 组出位姿")
+        reasons.append(f"只有 {len(good)}/{need_groups} 组出位姿")
     # 大视角（工件偏转 |yaw| ≥ 40°）时可见面本就有限，覆盖率门放宽到 0.90
     # （所有者 2026-11-13 同意；精度在 −45° 时反而最好：0.28 mm / 0.045°）。
     yaw_deg = None
@@ -548,9 +552,11 @@ def main() -> int:
     except Exception:  # noqa: BLE001 - 读不到就按常规门
         yaw_deg = None
     large_view = yaw_deg is not None and abs(yaw_deg) >= 40.0
-    min_coverage = 0.70 if coarse_stage else (0.90 if large_view else MIN_COVERAGE_FLOOR)
-    max_translation = 20.0 if coarse_stage else MAX_TRANSLATION_MM
-    max_rotation = 20.0 if coarse_stage else MAX_ROTATION_DEG
+    # 粗观测（2026-12-15 所有者：全部从宽）覆盖率 ≥0.50、中心重复性 ≤40 mm、姿态重复性 ≤40°；
+    # 精观测保持不变（0.90/0.95 覆盖 + 1 mm / 1° 级）。
+    min_coverage = 0.50 if coarse_stage else (0.90 if large_view else MIN_COVERAGE_FLOOR)
+    max_translation = 40.0 if coarse_stage else MAX_TRANSLATION_MM
+    max_rotation = 40.0 if coarse_stage else MAX_ROTATION_DEG
     low_coverage = False
     if coverage < min_coverage:
         verdict = "REFUSE"
