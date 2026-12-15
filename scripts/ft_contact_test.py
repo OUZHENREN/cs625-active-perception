@@ -134,6 +134,7 @@ def main() -> int:
         print("拒绝：这会与工件/台面接触，必须显式加 --i-understand-this-contacts"); return 3
 
     xyz0, quat0 = current_pose()
+    xyz_return = xyz0.copy()                            # 每次结束都回到这里（便于同位置重复）
     tool_z = R.from_quat(quat0).as_matrix()[:, 2]      # 工具 +Z（基座系）
     base = xyz0
     approach_info = None
@@ -211,7 +212,7 @@ def main() -> int:
             w.writerows(rows)
         print("已写", out)
         try:
-            move_to(xyz0, quat0)
+            move_to(xyz_return, quat0)
             print("已回到起点姿态")
         except Exception as exc:  # noqa: BLE001
             print("回起点失败：", exc)

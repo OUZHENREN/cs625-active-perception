@@ -57,7 +57,7 @@ class AdmittanceController:
             if f_meas >= contact_threshold_n:
                 self.state = "REGULATE"
             else:
-                dz = min(0.05, p.step_max_mm * 2)      # 找接触允许稍快（≤0.05 mm）
+                dz = p.step_max_mm                      # 找接触也用同一小步（0.02 mm），避免刚度高时冲过头
                 self.depth_mm += dz
                 self.history.append((self.depth_mm, f_meas, dz))
                 return dz, self.state
@@ -106,6 +106,8 @@ def main() -> int:
     ap.add_argument("--sil", action="store_true", help="离线验证（不动臂）")
     ap.add_argument("--target-n", type=float, default=5.0)
     ap.add_argument("--max-depth-mm", type=float, default=3.0)
+    ap.add_argument("--payload-profile", default="workpiece", choices=["empty", "workpiece"],
+                    help="决定执行器绝对力矩上限（带件 30 N·m）")
     a = ap.parse_args()
     p = AdmittanceParams(target_n=a.target_n, max_depth_mm=a.max_depth_mm)
     if a.sil:
@@ -114,7 +116,57 @@ def main() -> int:
             print(f"表面刚度 {k:5.1f} N/mm → 状态 {r['state']:7s} 周期 {r['cycles']:3d} "
                   f"深度 {r['depth_mm']:.3f} mm 终值 {r['final_force_n']:.2f} N 峰值 {r['peak_force_n']:.2f} N")
         return 0
-    print("未加 --sil：真机执行分支尚未接入（下一步接 plan_pose_ik + execute_assembly_chunks）")
+    return run_real(a)
+
+
+def run_real(a) -> int:
+    """真机：读力 → 算 dz → 规划+执行一小步 → 重复，直到 DONE/ABORT。"""
+    import subprocess, sys, time
+    import numpy as np
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+    import ft_contact_test as F
+    from scipy.spatial.transform import Rotation as R
+
+    c = AdmittanceController(AdmittanceParams(target_n=a.target_n, max_depth_mm=a.max_depth_mm))
+    xyz, quat = F.current_pose()
+    tool_z = R.from_quat(quat).as_matrix()[:, 2]
+    fz0 = float(F.read_mean(600)[2])
+    print(f"[基线] Fz0 = {fz0:+.2f} N（带件自由悬垂）；目标 ΔFz = {c.p.target_n:.1f} N")
+    base = xyz.copy()
+    while True:
+        f = F.read_mean(400)
+        dz, st = c.step(float(f[2] - fz0))
+        print(f"  [{c.cycles}] ΔFz={f[2]-fz0:+6.2f} N  dz={dz:+.3f} mm  depth={c.depth_mm:.3f} mm  {st}")
+        if st in ("DONE", "ABORT"):
+            print(f"结束：{st}（周期 {c.cycles}，深度 {c.depth_mm:.3f} mm）")
+            break
+        if abs(dz) < 1e-9:
+            continue
+        target = base - tool_z * (c.depth_mm / 1000.0)   # 绝对目标（沿工具 −Z 累计）
+        plan = "/tmp/admittance_step.json"
+        r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
+                            *[f"{v:.6f}" for v in target], *[f"{v:.6f}" for v in quat],
+                            "--ik-seeds", "24", "--output", plan],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            print("  规划失败，ABORT:", (r.stdout or "")[-140:]); return 4
+        e = subprocess.run([sys.executable, "scripts/execute_assembly_chunks.py", plan,
+                            "--max-joint-speed", "0.02", "--max-effort-rise", "8.0",
+                            "--payload-profile", a.payload_profile],
+                           capture_output=True, text=True, timeout=900)
+        if e.returncode != 0:
+            print("  执行失败，ABORT:", (e.stdout or "")[-200:]); return 5
+        time.sleep(0.2)
+    print("回退到起点")
+    plan = "/tmp/admittance_back.json"
+    r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
+                        *[f"{v:.6f}" for v in base], *[f"{v:.6f}" for v in quat],
+                        "--ik-seeds", "24", "--output", plan], capture_output=True, text=True, timeout=600)
+    if r.returncode == 0:
+        subprocess.run([sys.executable, "scripts/execute_assembly_chunks.py", plan,
+                        "--max-joint-speed", "0.05", "--max-effort-rise", "8.0",
+                        "--payload-profile", a.payload_profile], capture_output=True, text=True, timeout=900)
+        print("已回起点")
     return 0
 
 
