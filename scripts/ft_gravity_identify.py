@@ -16,9 +16,8 @@ from scipy.spatial.transform import Rotation as R
 
 G = 9.80665
 READ_PS = r"C:\Users\Public\ft_read.ps1"
-POSES = [(0, 0, 0), (20, 0, 0), (-20, 0, 0), (0, 20, 0), (0, -20, 0),
-         (15, 15, 0), (-15, -15, 0), (35, 0, 0), (-35, 0, 0), (0, 35, 0), (0, -35, 0),
-         (0, 0, 30), (0, 0, -30)]
+POSES = [(0, 0, 0), (20, 0, 0), (-20, 0, 0), (40, 0, 0), (-40, 0, 0),
+         (0, 20, 0), (0, 40, 0), (20, 20, 0), (40, 20, 0), (25, -15, 0)]
 
 
 def read_mean(ms: int = 600) -> np.ndarray:
@@ -78,6 +77,7 @@ def main() -> int:
         return 0
     data = []
     RAW = []
+    QUATS = []
     for rx, ry, rz in POSES:
         q = (R.from_euler("xyz", [rx, ry, rz], degrees=True) * R.from_quat(q0)).as_quat()
         print(f"[姿态] rx={rx:+.0f} ry={ry:+.0f} rz={rz:+.0f}")
@@ -87,7 +87,7 @@ def main() -> int:
         m = read_mean(600)
         Rb = R.from_quat(q).as_matrix()          # sensor(=TCP) → base
         data.append((Rb, m))
-        RAW.append({"rx": rx, "ry": ry, "rz": rz, "mean": m.tolist()})
+        RAW.append({"rx": rx, "ry": ry, "rz": rz, "mean": m.tolist(), "quat": q.tolist()})
         print(f"   读数(N/N·m) = {[round(v,2) for v in m]}")
     if len(data) < 4:
         print("有效姿态不足"); return 2
@@ -111,11 +111,25 @@ def main() -> int:
     A2 = np.vstack(A2); b2 = np.concatenate(b2)
     sol2, *_ = np.linalg.lstsq(A2, b2, rcond=None)
     M0 = sol2[:3]; r_c = sol2[3:]
+    dof = max(1, A2.shape[0] - 6)
+    sig2 = float(np.sum((A2 @ sol2 - b2) ** 2) / dof)
+    cov2 = sig2 * np.linalg.inv(A2.T @ A2)
+    r_std = np.sqrt(np.diag(cov2))[3:]
+    # 力方程协方差
+    dof1 = max(1, A.shape[0] - 4)
+    sig21 = float(np.sum((A @ sol - b) ** 2) / dof1)
+    cov1 = sig21 * np.linalg.inv(A.T @ A)
+    f_std = np.sqrt(np.diag(cov1))[:3]; lam_std = float(np.sqrt(cov1[3, 3]))
     print("\n=== 辨识结果 ===")
     print(f"零点偏置 F0 = {[round(v,2) for v in F0]} N")
     print(f"零点偏置 M0 = {[round(v,3) for v in M0]} N·m")
     print(f"工具质量 m  = {m_kg:.3f} kg   （配置 6.409 kg）")
-    print(f"CoG r       = {[round(v*1000,1) for v in r_c]} mm （配置 [6.9, -0.2, 108.9]）")
+    print(f"CoG r       = {[round(v*1000,1) for v in r_c]} mm")
+    print(f"CoG 95% CI  = " + " / ".join(
+        f"[{(r_c[i]-1.96*r_std[i])*1000:+.1f}, {(r_c[i]+1.96*r_std[i])*1000:+.1f}]" for i in range(3)) + " mm")
+    print(f"F0 95% CI   = " + " / ".join(
+        f"[{F0[i]-1.96*f_std[i]:+.2f}, {F0[i]+1.96*f_std[i]:+.2f}]" for i in range(3)) + " N")
+    print(f"m 95% CI    = [{(lam-1.96*lam_std)/G:.3f}, {(lam+1.96*lam_std)/G:.3f}] kg")
     # 残差
     res = []
     for Rb, m in data:
@@ -132,6 +146,8 @@ def main() -> int:
                "cog_m": r_c.tolist(), "poses": POSES, "n": len(data),
                "force_residual_rms_n": float(np.sqrt(np.mean(np.square(res)))),
                "moment_residual_rms_nm": float(np.sqrt(np.mean(np.square(mres)))),
+               "cog_std_m": r_std.tolist(), "cog_ci95_m": (1.96*r_std).tolist(),
+               "mass_std_kg": lam_std/G,
                "raw": RAW},
               open("runtime/ft_gravity_20261215.json", "w"), ensure_ascii=False, indent=2)
     print("已保存 runtime/ft_gravity_20261215.json")
