@@ -85,6 +85,19 @@ _PAYLOAD = {"profile": "empty"}
 PAYLOAD_SWITCH_PHASES = {"grasp": "workpiece", "release": "empty"}
 
 
+def sync_attached_workpiece(profile: str) -> bool:
+    """抓取后把工件挂进规划场景，释放后摘下（2026-12-15 所有者要求）。
+
+    工件 454.6×131×465 mm 挂在爪上，不在场景里时 J4 转动扫过插槽会"校验通过"却不报警。
+    """
+    flag = "--attach" if profile == "workpiece" else "--detach"
+    run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "scene_attach_workpiece.py"), flag],
+                         capture_output=True, text=True, timeout=120)
+    ok = run.returncode == 0
+    print(f"[scene] 工件模型 {flag} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-120:]}")
+    return ok
+
+
 def switch_payload(profile: str) -> bool:
     """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
     if _PAYLOAD["profile"] == profile:
@@ -95,6 +108,7 @@ def switch_payload(profile: str) -> bool:
     print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-120:]}")
     if ok:
         _PAYLOAD["profile"] = profile
+        sync_attached_workpiece(profile)
     return ok
 VERIFY_PY = str(SCRIPTS_DIR / "verify_pose.py")
 # Goals are sent to a controller that may be inactive even though the driver and

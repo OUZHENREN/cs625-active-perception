@@ -381,3 +381,25 @@ m  = 6.390 kg                    （0.3% 内一致）
 | 测试 | `test/test_effort_payload_profile.py` 5 项（分档、未知工况回落 25、大小写、相对阈值取严） |
 
 `pytest test/test_effort_payload_profile.py` → 5 passed。
+
+## 15:05 J4 带件转动 → 工件与插槽剐蹭；场景缺工件模型
+
+**现象**：带件转 J4（+10/+20/+30°，30 N·m 档）时，**工件末端与插槽剐蹭，执行器未停机**。
+实测力 `F=[+64.44,+14.40,+150.98]`（Fx 比竖直态多约 55 N → 仍顶着插槽），
+TCP `[0.9498,−0.0561,0.5627]`，工具轴倾斜 **18.2°**。
+
+**两个真因**：
+1. **J4 转动会带倾工具**（−67°→−49° 使工具轴倾斜 18°）——之前我推断的"桌面倾角 19.4°"
+   其实是 J4 位置造成的工具倾斜，**结论作废**；
+2. **工件不在碰撞场景**：规划只校验机械臂+夹爪，挂在爪上的 **454.6×131×465 mm / 16.26 kg**
+   工件没有 attached collision object → 扫过插槽时校验看不到。
+
+**已做**：
+- 新脚本 `scripts/scene_attach_workpiece.py`：按 `grasp_in_workpiece_frame` 的逆求工件在 TCP 系位姿
+  （原点 [12.8, 207.4, 95.3] mm、中心 [−31.5, −1.0, 89.1] mm），盒体近似 STL 实测 bbox；
+  经 `/apply_planning_scene` 以 `robot_state.attached_collision_objects` 挂到 `tool0`。已验证"成功"；
+- `run_pick_and_place.py`：`grasp` 成功后挂模型、`release` 成功后摘模型（与负载档同步切换）。
+
+**未解决（等重跑效率模式后再做）**：场景里的 `slot_fixture/slot_table/workpiece_table`
+是**旧几何**——把 J4 转到 +30° 仍判"无接触"，与实测 64 N 顶住矛盾。
+所有者计划：**重跑一遍效率模式 → 用最新桌子/插槽点云重新匹配模型 → 再挂件校验**。
