@@ -649,3 +649,33 @@ LSP 代码导航实际未加载。
 **教训（已写进任务 ⑥ 的说明）**：重启不能在 DSH 内部用后台脚本编排——DSH 退出会连带清理自己的子进程。
 正确顺序是 **先结束 3080 上的 dsh 进程（或在其终端 Ctrl+C），再点任务 ⑥**；任务在没有实例时才启动，
 并且用的是 `~/.cs625_local.env` 里固定的 `CS625_DSH_VERSION=0.3.0-rc.2`。
+
+## 22:52 运行时升级：Node 24.24.0 + dsh 0.3.0-rc.2（清掉 engines 欠账）
+
+**背景**：dsh 0.3.0-rc.2 声明 `engines.node = ^24.22.3 || >=26.13.1`，而机器是 24.21.0，
+一直靠 `engine-strict=false` 硬跑。按所有者决定升级到 **v24.24.0**（Krypton LTS，同线最小改动）。
+
+**执行**：
+1. `nodejs.org` 在本机不可达（SSL/超时），改用腾讯镜像装：
+   `NVM_NODEJS_ORG_MIRROR=https://mirrors.cloud.tencent.com/nodejs-release nvm install 24.24.0`，
+   校验和通过；`nvm alias default 24.24.0`（旧的 24.21.0 保留，可回滚）。
+2. 新 Node 下重装全局：`@deepseek-ai/dsh@0.3.0-rc.2`、`pnpm@11.28.7`、`pyright@1.1.414`
+   （`--allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs`）。
+3. LSP bundle 升 **0.3.2**：`cordis.patch.yml` 的 pyright 路径改到
+   `/home/oy/.nvm/versions/node/v24.24.0/bin/pyright-langserver`；依赖仍 0.3.0-rc.2；
+   `dsh plugin --profile web add file:…/local-lsp-pyright-0.3.2.tgz` 安装成功。
+4. **顺手修掉任务 ⑥ 一个真实缺陷**：原来在 `dsh_cmd()` 函数里 source nvm——函数经
+   `$( )` 命令替换在子 shell 里执行，PATH 改不回主 shell；现在把 nvm 放在脚本顶层 source，
+   否则新终端里 `dsh` 仍可能找不到。
+
+**验证**：
+| 检查 | 结果 |
+|---|---|
+| 新 Node 下 `dsh --version` | 0.3.0-rc.2（node v24.24.0） |
+| 干净环境任务 ⑥（PATH 无 node） | 复用 3080 成功、exit 0；顶层 source 后 `dsh` 指向 24.24.0 |
+| 3099 临时实例（新运行时完整组合） | 启动正常、`disabling/skipping` = **0**、token 正常 |
+| LSP bundle | profile 内 0.3.2，patch 指向 24.24.0 的 pyright |
+
+**切换**：所有者选自动——用独立 systemd 瞬时单元（`systemd-run --user`）定时切换，
+不随 DSH 退出中断（上次教训：DSH 退出会清理自己的子进程）；失败自动回退旧运行时。
+回滚方法：`nvm alias default 24.21.0`（旧 runtime 与 bundle 0.3.1 都还在）。

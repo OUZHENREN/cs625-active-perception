@@ -88,6 +88,7 @@
 
 ## 九、本周已完成
 
+- [x] **运行时升级：Node 24.24.0 + dsh 0.3.0-rc.2（2026-12-15）**：清掉 engines 欠账；全局 dsh/pnpm/pyright 重装；LSP bundle 0.3.2 路径改到新 Node；3099 验证 0 拒绝；任务 ⑥ 的 nvm source 移到顶层（子 shell PATH 缺陷）
 - [x] **DSH 本地 LSP bundle 对齐 0.3.0-rc.2（2026-12-15）**：bundle 升 0.3.1、三依赖改 0.3.0-rc.2、`dsh plugin add file:` 安装完成；3099 临时实例组合零拒绝（改前每轮 3 行 disabled）；重启 3080 后生效
 - [x] **DSH 启动收口（2026-12-15）**：任务 ⑥ 固定 `CS625_DSH_VERSION=0.3.0-rc.2`；根因是 npm 把裸 `npx @deepseek-ai/dsh` 解析成 `@*` 而全包只有预发布版本 → ETARGET；已实测四个分支通过
 - [x] **⑦c 夹爪页面验收（2026-12-15）**：8 条命令全部成功；`pos` 读回一致；页面 127.0.0.1:7811 正常
