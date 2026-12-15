@@ -40,6 +40,7 @@ class AdmittanceController:
         self.depth_mm = 0.0
         self.cycles = 0
         self._hold = 0
+        self._step_mm = p.step_max_mm      # 自适应步长：硬面上自动减半，避免极限环
         self.history: list[tuple[float, float, float]] = []   # (depth, F, dz)
 
     def step(self, f_meas: float, contact_threshold_n: float = 0.5) -> tuple[float, str]:
@@ -58,6 +59,10 @@ class AdmittanceController:
                 self.state = "REGULATE"
             else:
                 dz = p.step_max_mm                      # 找接触也用同一小步（0.02 mm），避免刚度高时冲过头
+                dz = min(dz, max(0.0, p.max_depth_mm - self.depth_mm))
+                if dz <= 1e-9:
+                    self.state = "ABORT"
+                    return 0.0, self.state
                 self.depth_mm += dz
                 self.history.append((self.depth_mm, f_meas, dz))
                 return dz, self.state
@@ -65,7 +70,8 @@ class AdmittanceController:
         if self.state == "REGULATE":
             e = p.target_n - f_meas
             if f_meas > p.target_n + p.over_n:
-                dz = -p.step_max_mm
+                dz = -self._step_mm                 # 回退用当前（已自适应）步长
+                self._step_mm = max(0.002, self._step_mm * 0.5)   # 硬面：减半步长，避免极限环
                 self._hold = 0
             elif abs(e) <= p.deadband_n:
                 self._hold += 1
@@ -73,11 +79,17 @@ class AdmittanceController:
                     self.state = "DONE"
                     return 0.0, self.state
                 dz = 0.0
+                self._step_mm = min(p.step_max_mm, self._step_mm * 1.35)  # 在死区内逐步恢复步长
             else:
-                dz = max(-p.step_max_mm, min(p.step_max_mm, p.k_p_mm_per_n * e))
+                dz = max(-self._step_mm, min(self._step_mm, p.k_p_mm_per_n * e))
                 self._hold = 0
+            # 行程预算：本周期位移先夹到剩余预算，绝不允许"先越过再停"
+            remain = p.max_depth_mm - self.depth_mm
+            if dz > remain:
+                dz = max(0.0, remain)
             self.depth_mm = max(0.0, self.depth_mm + dz)
-            if self.depth_mm > p.max_depth_mm:
+            if abs(dz) < 1e-9 and abs(e) > p.deadband_n:
+                # 已顶到行程预算仍达不到目标力 → 中止（软表面/目标不可达）
                 self.state = "ABORT"
                 return 0.0, self.state
             self.history.append((self.depth_mm, f_meas, dz))
