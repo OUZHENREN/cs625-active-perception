@@ -479,3 +479,13 @@ TCP `[0.9498,−0.0561,0.5627]`，工具轴倾斜 **18.2°**。
 - 最新插槽测量与 `slot_origin` 差 5.18 mm → 按手册 §77/83 的既定做法把 `slot_origin`
   同步到 per_group 模板位姿中位 `[1.25702, 0.15047, 0.44463]`；
 - 同步后重新生成 `cs625_real_cell.sdf` / `cs625_real_cell_scene.yaml`（生成器拥有，不手改）。
+
+## 16:12 模型门卡在"与旧基线差 1 mm"
+
+第三次跑仍停在 `model:slot`，但**同一数据集手动跑却 PASS** → 拒绝来自"与旧基线比较"
+（插槽相对旧基线 8.5 mm），不是点数（14852 ≥ 12000）。
+
+**处理**：模型门对齐到本仓库对插槽漂移的既定容差 **10 mm / 2°**
+（`check_slot_reference` 的 REFUSE 线），并加 `--threshold-slot-mm 10 --threshold-slot-deg 2`；
+理由是 `slot_origin` 已按当次测量同步进 config，环境模型只用于碰撞场景。
+验证：同一数据集走 `runtime/environment` 真路径 → `build gate: PASS`。

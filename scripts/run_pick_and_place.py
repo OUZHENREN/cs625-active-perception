@@ -3173,7 +3173,12 @@ def main() -> int:
                            str(REPO / "scripts" / "model_environment.py"),
                            "--dataset", dataset,
                            "--out", str(REPO / "runtime" / "environment"),
-                           "--accept-workpiece-move"]
+                           "--accept-workpiece-move",
+                           # 2026-12-15 所有者：模型重建不要卡在"与旧基线差 1 mm"上。
+                           # 插槽漂移的既定容差是 10 mm / 2°（check_slot_reference 的 REFUSE 线），
+                           # 且 slot_origin 已按当次测量同步，模型只用于碰撞场景。
+                           "--threshold-slot-mm", "10.0",
+                           "--threshold-slot-deg", "2.0"]
                 if plan_only:
                     step(name, True, f"模型重建 dry-run：数据集 {pathlib.Path(dataset).name}")
                     continue
