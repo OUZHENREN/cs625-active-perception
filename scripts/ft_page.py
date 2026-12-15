@@ -1,62 +1,67 @@
 #!/usr/bin/env python3
-"""六维力传感器检测页面（单文件 Web UI，端口默认 7810）。
+"""KWR75 六维力检测页面（单文件 Web UI，默认 7810）。
 
-单位口径（2026-12-15 实测）：设备输出的是 **N / N·m**（不是手册写的 kg）。
-  依据：工具竖直姿态下 Fz≈60.2，等于 6.14 kgf；倾 20° 后 ΔFy≈−21.3≈60·sin20°。
-  页面据此直接显示 N，kg 仅由 N/9.80665 反算作参考。
+单位口径（2026-12-15 实测）：设备输出 **N / N·m**（手册写 kg 有误）；kg 仅由 N/9.80665 反算。
+数据源：
+  · windows —— 拉起 C:\\Users\\Public\\kwr75_stream.ps1 读 COM7（当前设备所在侧，推荐）
+  · serial  —— 直接读 /dev/ttyUSB*（适配器 usbipd 交给 WSL 时用）
+  · none    —— 不接设备，只看界面
 
-设计原则（针对 docs/reference/ft_sensor_calibration_pitfalls.md）：
-  · 波特率/校验/解码方式在页面上显式显示，避免"用错波特率/解码"看不出原因
-  · 同时显示 原始(kg) 与 换算(N)，并标注 ×9.80665，避免重复换算
-  · 显示帧率、坏帧、重同步次数 —— 数据质量一眼可见
-  · 归零必须"勾选空载 + 确认静止"，并记录归零时的原始值
-  · 不提供改波特率功能（厂商要求改后断电重启）
-
-用法：
-    python3 scripts/ft_page.py --port /dev/ttyUSB0 --baud 460800
-    python3 scripts/ft_page.py --port none            # 只看页面/无设备
-退出码：0 正常；2 串口打不开（页面仍会启动并显示原因）。
+功能：六分量大字（N + kg 参考）、%FS、六色曲线、最小/最大/平均/标准差、
+      一键清零（偏移）、存/扣自重基线、暂停、CSV 记录、重连。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import pathlib
+import subprocess
 import sys
 import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from ft_sensor_node import FrameParser, G  # noqa: E402
-
+G = 9.80665
 COMMAND_STREAM = bytes([0x48, 0xAA, 0x0D, 0x0A])
 COMMAND_STOP = bytes([0x43, 0xAA, 0x0D, 0x0A])
+STREAM_PS = r"C:\Users\Public\kwr75_stream.ps1"
 
 STATE = {
-    "ok": False, "error": "", "port": "", "baud": 0,
-    "raw": [0.0] * 6, "force": [0.0] * 3, "torque": [0.0] * 3,
-    "offset": [0.0] * 6, "tared": False,
-    "baseline": [0.0] * 6, "use_baseline": False,
+    "ok": False, "error": "", "source": "", "port": "", "baud": 0,
+    "raw": [0.0] * 6, "offset": [0.0] * 6, "baseline": [0.0] * 6, "use_baseline": False,
+    "tared": False, "paused": False, "pause_snapshot": [0.0] * 6,
     "frames": 0, "bad": 0, "resyncs": 0, "rate_hz": 0.0,
-    "range_pct": 0.0, "t0": time.time(),
-    "history": deque(maxlen=600), "recording": False, "rec_rows": 0,
     "rated_f": [500.0, 500.0, 700.0], "rated_m": [18.0, 18.0, 18.0],
+    "history": deque(maxlen=3000), "recording": False, "rec_rows": 0,
+    "last_tare": None, "gen": 0, "zero_start": None,
 }
-LOCK = threading.Lock()
+LOCK = threading.RLock()   # 可重入：/api/state 内部会再调用带锁的辅助函数
 REC_FILE: pathlib.Path | None = None
 REC_FH = None
+PROC: subprocess.Popen | None = None
+
+
+# ---------------------------------------------------------------- 配置
+def load_cfg(path: str | None) -> dict:
+    if not path:
+        return {}
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def load_zero(path: str | None) -> list[float] | None:
+    d = load_cfg(path)
+    f = d.get("zero_force_n"); m = d.get("zero_torque_nm")
+    if not f or not m or len(f) != 3 or len(m) != 3:
+        return None
+    return [float(v) for v in list(f) + list(m)]
 
 
 def load_rated(path: str | None) -> None:
-    """读取额定量程写入 STATE（手册 p5/p11：500/500/700 N、18/18/18 N·m）。"""
-    if not path:
-        return
-    try:
-        d = json.load(open(path, encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return
+    d = load_cfg(path)
     rf = d.get("rated_force_n"); rm = d.get("rated_torque_nm")
     if rf and len(rf) == 3:
         STATE["rated_f"] = [float(v) for v in rf]
@@ -64,218 +69,302 @@ def load_rated(path: str | None) -> None:
         STATE["rated_m"] = [float(v) for v in rm]
 
 
-def load_zero(path: str | None) -> list[float] | None:
-    """从标定文件读取零点偏置（F0 3 个 + M0 3 个），共 6 个数。"""
-    if not path:
-        return None
-    try:
-        d = json.load(open(path, encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return None
-    f = d.get("zero_force_n") or [0.0] * 3
-    m = d.get("zero_torque_nm") or [0.0] * 3
-    if len(f) != 3 or len(m) != 3:
-        return None
-    return [float(v) for v in list(f) + list(m)]
+def effective(raw: list[float]) -> list[float]:
+    off = STATE["offset"]; bl = STATE["baseline"] if STATE["use_baseline"] else [0.0] * 6
+    return [r - o - b for r, o, b in zip(raw, off, bl)]
 
 
-def reader(port: str, baud: int) -> None:
-    global REC_FH
-    try:
-        import serial
-    except ImportError:
-        STATE["error"] = "未安装 pyserial（python3 -m pip install pyserial）"
-        return
-    try:
-        ser = serial.Serial(port, baud, bytesize=8, parity="N", stopbits=1, timeout=0.2)
-    except Exception as exc:  # noqa: BLE001
-        STATE["error"] = f"串口打不开：{port}"
-        return
+def push_sample(raw: list[float]) -> None:
+    """写入一帧：更新原始值、历史与统计基础。"""
     with LOCK:
-        STATE["ok"] = True
-        STATE["error"] = ""
-        STATE["port"] = port
-        STATE["baud"] = baud
-    parser = FrameParser()
-    ser.write(COMMAND_STREAM)
-    ser.flush()
-    t_last = time.time()
-    n_at_last = 0
+        STATE["raw"] = list(raw)
+        if STATE["paused"]:
+            return
+        adj = effective(raw)
+        STATE["history"].append(tuple([time.time()] + adj))
+        if STATE["recording"] and REC_FH is not None:
+            REC_FH.write(",".join(f"{v:.6f}" for v in raw) + "\n")
+            STATE["rec_rows"] += 1
+
+
+# ---------------------------------------------------------------- 数据源
+def run_windows(gen: int) -> None:
+    global PROC
     try:
-        while True:
-            data = ser.read(256)
-            if data:
-                for f in parser.feed(data):
-                    with LOCK:
-                        STATE["raw"] = f["raw"]
-                        STATE["force"] = f["force"]
-                        STATE["torque"] = f["torque"]
-                        STATE["frames"] += 1
-                        STATE["bad"] = parser.bad_frames
-                        STATE["resyncs"] = parser.resyncs
-                        off = STATE["offset"]
-                        bl = STATE["baseline"] if STATE["use_baseline"] else [0.0] * 6
-                        adj = [r - o - b for r, o, b in zip(f["raw"], off, bl)]
-                        STATE["history"].append((time.time() - STATE["t0"],) +
-                                                tuple(adj[:3]) + tuple(adj[3:]))
-                        fr = [abs(v) for v in adj[:3]]
-                        mm = [abs(v) for v in adj[3:]]
-                        rf = STATE["rated_f"]; rm = STATE["rated_m"]
-                        pct = max(fr[0] / rf[0], fr[1] / rf[1], fr[2] / rf[2],
-                                  mm[0] / rm[0], mm[1] / rm[1], mm[2] / rm[2]) * 100.0
-                        STATE["range_pct"] = pct
-                        if STATE["recording"] and REC_FH is not None:
-                            REC_FH.write(",".join(f"{v:.6f}" for v in f["raw"]) + "\n")
-                            STATE["rec_rows"] += 1
-            now = time.time()
-            if now - t_last >= 1.0:
-                with LOCK:
-                    STATE["rate_hz"] = (STATE["frames"] - n_at_last) / (now - t_last)
-                n_at_last = STATE["frames"]
-                t_last = now
+        PROC = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                 "-File", STREAM_PS, "-Port", "COM7", "-Baud", "460800"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except Exception as exc:  # noqa: BLE001
         with LOCK:
-            STATE["ok"] = False
-            STATE["error"] = f"读取中断：{type(exc).__name__}: {exc}"
+            STATE["ok"] = False; STATE["error"] = f"无法启动 Windows 读取器：{exc}"
+        return
+    with LOCK:
+        STATE["ok"] = True; STATE["error"] = ""; STATE["source"] = "Windows COM7"
+        STATE["port"] = "COM7"; STATE["baud"] = 460800
+    try:
+        for line in PROC.stdout:  # type: ignore[union-attr]
+            if STATE["gen"] != gen:
+                break
+            s = line.decode("utf-8", errors="replace").strip()
+            if not s.startswith("{"):
+                continue
+            try:
+                d = json.loads(s)
+            except Exception:  # noqa: BLE001
+                continue
+            if d.get("ok"):
+                with LOCK:
+                    STATE["frames"] = d.get("frames", STATE["frames"])
+                    STATE["bad"] = d.get("bad", STATE["bad"])
+                    STATE["rate_hz"] = d.get("rate", STATE["rate_hz"])
+                push_sample(d["raw"])
+            else:
+                with LOCK:
+                    STATE["ok"] = False; STATE["error"] = str(d.get("error", ""))[:80]
     finally:
         try:
-            ser.write(COMMAND_STOP)
-            ser.close()
+            if PROC:
+                PROC.terminate()
         except Exception:  # noqa: BLE001
             pass
 
 
+def run_serial(port: str, baud: int, gen: int) -> None:
+    try:
+        import serial
+    except ImportError:
+        with LOCK:
+            STATE["error"] = "未安装 pyserial"
+        return
+    try:
+        ser = serial.Serial(port, baud, bytesize=8, parity="N", stopbits=1, timeout=0.2)
+    except Exception as exc:  # noqa: BLE001
+        with LOCK:
+            STATE["ok"] = False; STATE["error"] = f"串口打不开：{port}（{type(exc).__name__}）"
+        return
+    with LOCK:
+        STATE["ok"] = True; STATE["error"] = ""; STATE["source"] = f"串口 {port}"
+        STATE["port"] = port; STATE["baud"] = baud
+    ser.write(COMMAND_STREAM); ser.flush()
+    from ft_sensor_node import FrameParser
+    parser = FrameParser()
+    t_last = time.time(); n_last = 0
+    try:
+        while STATE["gen"] == gen:
+            data = ser.read(256)
+            for f in parser.feed(data):
+                with LOCK:
+                    STATE["frames"] += 1
+                    STATE["bad"] = parser.bad_frames
+                    STATE["resyncs"] = parser.resyncs
+                push_sample(f["raw"])
+            now = time.time()
+            if now - t_last >= 1.0:
+                with LOCK:
+                    STATE["rate_hz"] = (STATE["frames"] - n_last) / (now - t_last)
+                n_last = STATE["frames"]; t_last = now
+    finally:
+        try:
+            ser.write(COMMAND_STOP); ser.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def start_reader(source: str, port: str, baud: int) -> None:
+    with LOCK:
+        STATE["gen"] += 1
+        gen = STATE["gen"]
+        STATE["ok"] = False; STATE["error"] = ""; STATE["history"].clear()
+    if source == "windows":
+        threading.Thread(target=run_windows, args=(gen,), daemon=True).start()
+    elif source == "serial":
+        threading.Thread(target=run_serial, args=(port, baud, gen), daemon=True).start()
+
+
+# ---------------------------------------------------------------- 页面
 PAGE = """<!doctype html><html lang=zh><meta charset=utf-8>
 <title>KWR75 六维力检测</title>
 <style>
 *{box-sizing:border-box}
-html,body{height:100%%;margin:0}
-body{font:14px/1.45 system-ui,sans-serif;background:#0f172a;color:#e2e8f0;
-     display:flex;flex-direction:column;overflow:hidden}
+html,body{height:100%;margin:0}
+body{font:14px/1.45 system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;overflow:hidden}
 header{padding:8px 14px;background:#1e293b;display:flex;gap:14px;align-items:center;flex-wrap:wrap;flex:0 0 auto}
 .badge{padding:2px 8px;border-radius:6px;font-size:12px;white-space:nowrap}
-.ok{background:#166534}.bad{background:#991b1b}
-main{flex:1 1 auto;display:grid;grid-template-columns:minmax(340px,0.9fr) minmax(420px,1.6fr);gap:12px;padding:12px;min-height:0}
-.card{background:#1e293b;border-radius:10px;padding:12px;display:flex;flex-direction:column;min-height:0}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.v{font-size:30px;font-variant-numeric:tabular-nums;line-height:1.15}
-.k{color:#94a3b8;font-size:12px}
-canvas{flex:1 1 auto;width:100%%;min-height:0;background:#0b1220;border-radius:8px}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:10px}
-button{background:#334155;color:#e2e8f0;border:0;padding:8px 13px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.ok{background:#166534}.bad{background:#991b1b}.warn{background:#a16207}
+main{flex:1 1 auto;display:grid;grid-template-rows:auto 1fr auto;gap:10px;padding:10px;min-height:0}
+.tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.tile{background:#1e293b;border-radius:10px;padding:10px 12px}
+.tile .lab{color:#94a3b8;font-size:12px}
+.tile .val{font-size:30px;font-variant-numeric:tabular-nums;line-height:1.15}
+.tile .sub{color:#94a3b8;font-size:12px}
+.tile .fs{color:#64748b;font-size:11px}
+.mid{display:grid;grid-template-columns:1fr 340px;gap:10px;min-height:0}
+.card{background:#1e293b;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;min-height:0}
+canvas{flex:1 1 auto;width:100%;min-height:0;background:#0b1220;border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+th,td{padding:3px 4px;text-align:right;border-bottom:1px solid #263449}
+th{color:#94a3b8;font-weight:400}
+td:first-child,th:first-child{text-align:left;color:#cbd5e1}
+.ctl{background:#1e293b;border-radius:10px;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{background:#334155;color:#e2e8f0;border:0;padding:7px 13px;border-radius:8px;cursor:pointer;white-space:nowrap}
 button:hover{background:#475569}
-input[type=checkbox]{transform:scale(1.15);margin-right:6px}
+button.primary{background:#1d4ed8}button.primary:hover{background:#2563eb}
+input[type=checkbox]{transform:scale(1.15);margin-right:5px}
+.legend span{margin-right:10px;font-size:12px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 </style>
 <header>
  <b>KWR75</b>
- <span id=conn class=badge>连接中…</span>
- <span>端口 <b id=port>—</b></span><span>波特率 <b id=baud>—</b></span>
+ <span id=conn class="badge bad">未连接</span>
+ <span id=src class=k>数据源 —</span>
  <span>帧率 <b id=rate>0</b> Hz</span>
- <span>坏帧 <b id=bad>0</b></span><span>重同步 <b id=resync>0</b></span>
- <span>量程 <b id=rng>0</b>%%</span>
+ <span>坏帧 <b id=bad>0</b></span><span>重同步 <b id=rs>0</b></span>
+ <span>峰值 %FS <b id=fs>0</b></span>
+ <button class=primary onclick=reconnect()>重连</button>
+ <button onclick=pause()>暂停/继续</button>
 </header>
 <main>
- <div class=card>
-  <div class=grid style="flex:1 1 auto;align-content:space-evenly">
-   <div><div class=k>Fx (N)</div><div class=v id=fx>0.00</div><div class=k id=fxr>(0.000 kg)</div></div>
-   <div><div class=k>Fy (N)</div><div class=v id=fy>0.00</div><div class=k id=fyr>(0.000 kg)</div></div>
-   <div><div class=k>Fz (N)</div><div class=v id=fz>0.00</div><div class=k id=fzr>(0.000 kg)</div></div>
-   <div><div class=k>Mx (N·m)</div><div class=v id=mx>0.00</div><div class=k id=mxr>(0.000 kg·m)</div></div>
-   <div><div class=k>My (N·m)</div><div class=v id=my>0.00</div><div class=k id=myr>(0.000 kg·m)</div></div>
-   <div><div class=k>Mz (N·m)</div><div class=v id=mz>0.00</div><div class=k id=mzr>(0.000 kg·m)</div></div>
+ <div class=tiles>
+  <div class=tile><div class=lab>Fx (N)</div><div class=val id=v0>—</div><div class=sub id=s0>—</div><div class=fs id=p0></div></div>
+  <div class=tile><div class=lab>Fy (N)</div><div class=val id=v1>—</div><div class=sub id=s1>—</div><div class=fs id=p1></div></div>
+  <div class=tile><div class=lab>Fz (N)</div><div class=val id=v2>—</div><div class=sub id=s2>—</div><div class=fs id=p2></div></div>
+  <div class=tile><div class=lab>Mx (N·m)</div><div class=val id=v3>—</div><div class=sub id=s3>—</div><div class=fs id=p3></div></div>
+  <div class=tile><div class=lab>My (N·m)</div><div class=val id=v4>—</div><div class=sub id=s4>—</div><div class=fs id=p4></div></div>
+  <div class=tile><div class=lab>Mz (N·m)</div><div class=val id=v5>—</div><div class=sub id=s5>—</div><div class=fs id=p5></div></div>
+ </div>
+ <div class=mid>
+  <div class=card>
+   <div class=legend>
+    <span style="color:#f87171"><i class=dot style="background:#f87171"></i>Fx</span>
+    <span style="color:#4ade80"><i class=dot style="background:#4ade80"></i>Fy</span>
+    <span style="color:#60a5fa"><i class=dot style="background:#60a5fa"></i>Fz</span>
+    <span style="color:#fbbf24"><i class=dot style="background:#fbbf24"></i>Mx</span>
+    <span style="color:#a78bfa"><i class=dot style="background:#a78bfa"></i>My</span>
+    <span style="color:#22d3ee"><i class=dot style="background:#22d3ee"></i>Mz</span>
+   </div>
+   <canvas id=cv></canvas>
+  </div>
+  <div class=card>
+   <div class=k style="color:#94a3b8;font-size:12px">统计（最近 10 s）</div>
+   <table id=stats>
+    <thead><tr><th>通道</th><th>最小</th><th>最大</th><th>平均</th><th>标准差</th></tr></thead>
+    <tbody></tbody>
+   </table>
   </div>
  </div>
- <div class=card>
-  <div class=k>力曲线（N，最近 10 s）</div>
-  <canvas id=cv></canvas>
-  <div class=row>
-   <label><input type=checkbox id=idle>空载且静止</label>
-   <button onclick=tare()>偏移归零</button>
-   <button onclick=baseline()>存自重基线</button>
-   <label><input type=checkbox id=usebl onchange=useBaseline(this.checked)>扣除基线</label>
-   <button onclick=tareReset()>全部取消</button>
-  </div>
-  <div class=row style="padding-top:6px">
-   <button onclick=rec(1)>开始记录</button><button onclick=rec(0)>停止记录</button>
-   <span class=k id=recs>未记录</span>
-  </div>
+ <div class=ctl>
+  <label><input type=checkbox id=idle>空载且静止</label>
+  <button class=primary onclick=tare()>清零（偏移归零）</button>
+  <button onclick=baseline()>存自重基线</button>
+  <label><input type=checkbox id=usebl onchange=useBaseline(this.checked)>扣除基线</label>
+  <button onclick=tareReset()>全部取消</button>
+  <span style="flex:1"></span>
+  <span id=recst class=k>未记录</span>
+  <button onclick=rec(1)>开始记录</button><button onclick=rec(0)>停止记录</button>
  </div>
 </main>
 <script>
-let H=[];
-function fmt(v){return (v>=0?' ':'')+v.toFixed(2)}
+const G=9.80665, RATED=[500,500,700,18,18,18];
+const UNIT=['N','N','N','N·m','N·m','N·m'], KG=[1,1,1,1,1,1];
+let H=[], TARED=false;
+function fmt(v){return (v>=0?' ':'')+v.toFixed(3)}
 async function tick(){
- const r=await fetch('/api/state');const s=await r.json();
- port.textContent=s.port||'—';baud.textContent=s.baud||'—';rate.textContent=s.rate_hz.toFixed(1);
- bad.textContent=s.bad;resync.textContent=s.resyncs;rng.textContent=s.range_pct.toFixed(0);
+ const r=await fetch('/api/state'); const s=await r.json();
  const c=document.getElementById('conn');
- if(s.ok){c.className='badge ok';c.textContent='已连接'}else{c.className='badge bad';c.textContent=s.error||'未连接'}
- fx.textContent=fmt(s.force[0]);fy.textContent=fmt(s.force[1]);fz.textContent=fmt(s.force[2]);
- mx.textContent=fmt(s.torque[0]);my.textContent=fmt(s.torque[1]);mz.textContent=fmt(s.torque[2]);
- fxr.textContent='('+s.kg[0].toFixed(3)+' kg)';fyr.textContent='('+s.kg[1].toFixed(3)+' kg)';fzr.textContent='('+s.kg[2].toFixed(3)+' kg)';
- mxr.textContent='('+s.kgm[0].toFixed(3)+' kg·m)';myr.textContent='('+s.kgm[1].toFixed(3)+' kg·m)';mzr.textContent='('+s.kgm[2].toFixed(3)+' kg·m)';
- recs.textContent=s.recording?('记录中 '+s.rec_rows+' 行'):'未记录';
- H=s.history;draw();
+ c.className='badge '+(s.ok?(s.paused?'warn':'ok'):'bad');
+ c.textContent=s.ok?(s.paused?'已暂停':'已连接'):(s.error||'未连接');
+ document.getElementById('src').textContent=s.source||'数据源 —';
+ rate.textContent=(s.rate_hz||0).toFixed(1); bad.textContent=s.bad||0; rs.textContent=s.resyncs||0;
+ const off=(s.ok&&!s.paused);
+ for(let i=0;i<6;i++){
+   const v=off?s.adj[i]:null;
+   document.getElementById('v'+i).textContent = v===null?'—':fmt(v);
+   document.getElementById('s'+i).textContent = v===null?'':('('+(v/G).toFixed(3)+(i<3?' kg':' kg·m')+')');
+   document.getElementById('p'+i).textContent = v===null?'':(Math.abs(v)/RATED[i]*100).toFixed(1)+' %FS';
+ }
+ fs.textContent = s.max_fs? s.max_fs.toFixed(1):'0';
+ const tb=document.querySelector('#stats tbody'); tb.innerHTML='';
+ if(s.stats){ s.stats.forEach((row,i)=>{
+   const tr=document.createElement('tr');
+   tr.innerHTML='<td>'+['Fx','Fy','Fz','Mx','My','Mz'][i]+'</td>'+row.map(x=>'<td>'+x.toFixed(3)+'</td>').join('');
+   tb.appendChild(tr);}); }
+ recst.textContent = s.recording? ('记录中 '+s.rec_rows+' 行'):'未记录';
+ H=s.history||[]; draw();
 }
 function draw(){
- const cv=document.getElementById('cv'),g=cv.getContext('2d');
- const W=cv.clientWidth||600,Hh=cv.clientHeight||200;
- if(cv.width!==W){cv.width=W}if(cv.height!==Hh){cv.height=Hh}
+ const cv=document.getElementById('cv'), g=cv.getContext('2d');
+ const W=cv.clientWidth||600, Hh=cv.clientHeight||300;
+ if(cv.width!==W) cv.width=W; if(cv.height!==Hh) cv.height=Hh;
  g.clearRect(0,0,W,Hh);
- if(H.length<2)return;
- const cols=['#f87171','#4ade80','#60a5fa'];
- let mn=1e9,mx=-1e9;for(const p of H){for(let i=1;i<=3;i++){mn=Math.min(mn,p[i]);mx=Math.max(mx,p[i])}}
+ if(!H.length) return;
+ let mn=1e9,mx=-1e9;
+ for(const p of H) for(let i=1;i<=6;i++){ if(p[i]<mn)mn=p[i]; if(p[i]>mx)mx=p[i]; }
  if(mx-mn<1){mx=mn+1}
- const n=H.length;
- cols.forEach((c,i)=>{g.strokeStyle=c;g.lineWidth=1.5;g.beginPath();H.forEach((p,k)=>{
-   const x=k/(n-1)*W,y=Hh-(p[i+1]-mn)/(mx-mn)*Hh;
-   k?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()});
- g.fillStyle='#94a3b8';g.fillText(mx.toFixed(1)+' N',6,14);g.fillText(mn.toFixed(1)+' N',6,Hh-6);
+ const cols=['#f87171','#4ade80','#60a5fa','#fbbf24','#a78bfa','#22d3ee'];
+ for(let i=0;i<6;i++){ g.strokeStyle=cols[i]; g.lineWidth=1.4; g.beginPath();
+  H.forEach((p,k)=>{ const x=k/(H.length-1||1)*W, y=Hh-(p[i+1]-mn)/(mx-mn)*Hh; k?g.lineTo(x,y):g.moveTo(x,y); });
+  g.stroke(); }
+ g.fillStyle='#94a3b8'; g.font='11px system-ui';
+ g.fillText(mx.toFixed(1),4,12); g.fillText(mn.toFixed(1),4,Hh-4);
 }
-async function tare(){
- if(!document.getElementById('idle').checked){alert('请先勾选「空载且静止」');return}
- const r=await fetch('/api/tare',{method:'POST'});const s=await r.json();
- if(!s.ok)alert(s.error||'归零失败');
-}
-async function baseline(){
- if(!document.getElementById('idle').checked){alert('存基线时机械臂不能动');return}
- const r=await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({capture:true,on:true})});
- const s=await r.json();document.getElementById('usebl').checked=true;
-}
-async function useBaseline(on){
- await fetch('/api/baseline',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:on})});
-}
-async function tareReset(){await fetch('/api/tare_reset',{method:'POST'});document.getElementById('usebl').checked=false}
-async function rec(on){await fetch('/api/record',{method:'POST',body:JSON.stringify({on:on===1})})}
-setInterval(tick,200);tick();window.addEventListener('resize',draw);
+async function post(url,body){ const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}); return r.json(); }
+async function tare(){ if(!document.getElementById('idle').checked){alert('请先勾选「空载且静止」');return}
+ const s=await post('/api/tare'); if(!s.ok) alert(s.error||'清零失败'); }
+async function baseline(){ if(!document.getElementById('idle').checked){alert('存基线时机械臂不能动');return}
+ await post('/api/baseline',{capture:true,on:true}); document.getElementById('usebl').checked=true; }
+async function useBaseline(on){ await post('/api/baseline',{on:on}); }
+async function tareReset(){ await post('/api/tare_reset'); document.getElementById('usebl').checked=false; }
+async function rec(on){ await post('/api/record',{on:on===1}); }
+async function pause(){ await post('/api/pause'); }
+async function reconnect(){ await post('/api/reconnect'); }
+setInterval(tick,200); tick(); window.addEventListener('resize',draw);
 </script></html>"""
 
 
+def stats_block(window_s: float = 10.0) -> list[list[float]] | None:
+    with LOCK:
+        hist = list(STATE["history"])
+    if not hist:
+        return None
+    t_end = hist[-1][0]
+    rows = [h for h in hist if t_end - h[0] <= window_s]
+    if not rows:
+        rows = hist[-1:]
+    import statistics
+    out = []
+    for i in range(1, 7):
+        col = [r[i] for r in rows]
+        out.append([min(col), max(col), sum(col) / len(col), statistics.pstdev(col)])
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):  # 安静
+    def log_message(self, *a):
         pass
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.end_headers()
+        self.send_response(code); self.send_header("Content-Type", ctype); self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
         if self.path.startswith("/api/state"):
             with LOCK:
-                off = STATE["offset"]; bl = STATE["baseline"] if STATE["use_baseline"] else [0.0] * 6
-                adj = [r - o - b for r, o, b in zip(STATE["raw"], off, bl)]
-                s = {k: STATE[k] for k in ("ok", "error", "port", "baud", "raw",
-                                           "frames", "bad", "resyncs", "rate_hz",
-                                           "range_pct", "recording", "rec_rows")}
-                s["force"] = adj[:3]                      # 设备本身输出 N / N·m
-                s["torque"] = adj[3:]
-                s["kg"] = [v / G for v in adj[:3]]        # 仅作参考显示
-                s["kgm"] = [v / G for v in adj[3:]]
-                s["tared"] = STATE["tared"] or STATE["use_baseline"]
-                s["history"] = list(STATE["history"])
+                adj = effective(STATE["raw"]) if (STATE["ok"] and not STATE["paused"]) else [0.0] * 6
+                hist = [[round(h[0] - (STATE["history"][0][0] if STATE["history"] else 0), 3)] +
+                        [round(v, 4) for v in h[1:]] for h in list(STATE["history"])[-1500:]]
+                rf = STATE["rated_f"]; rm = STATE["rated_m"]
+                max_fs = 0.0
+                if STATE["ok"] and not STATE["paused"]:
+                    v = adj
+                    max_fs = max(abs(v[0]) / rf[0], abs(v[1]) / rf[1], abs(v[2]) / rf[2],
+                                 abs(v[3]) / rm[0], abs(v[4]) / rm[1], abs(v[5]) / rm[2]) * 100
+                s = {"ok": STATE["ok"], "error": STATE["error"], "source": STATE["source"],
+                     "paused": STATE["paused"], "adj": [round(v, 4) for v in adj],
+                     "rate_hz": STATE["rate_hz"], "bad": STATE["bad"], "resyncs": STATE["resyncs"],
+                     "recording": STATE["recording"], "rec_rows": STATE["rec_rows"],
+                     "max_fs": round(max_fs, 2), "history": hist}
+                st = stats_block(10.0)
+                s["stats"] = [[round(x, 4) for x in row] for row in st] if st else None
             self._send(200, json.dumps(s).encode())
         else:
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
@@ -286,10 +375,14 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if self.path.startswith("/api/tare"):
             with LOCK:
-                off = list(STATE["raw"])
-                STATE["offset"] = off
-                STATE["tared"] = True
-            self._send(200, json.dumps({"ok": True, "raw": off}).encode())
+                off = list(STATE["raw"]); STATE["offset"] = off; STATE["tared"] = True
+                STATE["last_tare"] = time.strftime("%H:%M:%S")
+            self._send(200, json.dumps({"ok": True, "offset": off}).encode())
+        elif self.path.startswith("/api/tare_reset"):
+            with LOCK:
+                STATE["offset"] = [0.0] * 6; STATE["baseline"] = [0.0] * 6
+                STATE["use_baseline"] = False; STATE["tared"] = False
+            self._send(200, json.dumps({"ok": True}).encode())
         elif self.path.startswith("/api/baseline"):
             with LOCK:
                 if body.get("capture"):
@@ -297,13 +390,6 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["use_baseline"] = bool(body.get("on", STATE["use_baseline"]))
                 out = {"ok": True, "baseline": STATE["baseline"], "on": STATE["use_baseline"]}
             self._send(200, json.dumps(out).encode())
-        elif self.path.startswith("/api/tare_reset"):
-            with LOCK:
-                STATE["offset"] = [0.0] * 6
-                STATE["baseline"] = [0.0] * 6
-                STATE["use_baseline"] = False
-                STATE["tared"] = False
-            self._send(200, json.dumps({"ok": True}).encode())
         elif self.path.startswith("/api/record"):
             on = bool(body.get("on"))
             with LOCK:
@@ -311,41 +397,66 @@ class Handler(BaseHTTPRequestHandler):
                     path = REC_FILE or (pathlib.Path("runtime") / f"ft_{time.strftime('%Y%m%d_%H%M%S')}.csv")
                     path.parent.mkdir(parents=True, exist_ok=True)
                     REC_FH = open(path, "w", encoding="utf-8")
-                    REC_FH.write("fx_kg,fy_kg,fz_kg,mx_kgm,my_kgm,mz_kgm\n")
-                    STATE["rec_rows"] = 0
-                    STATE["recording"] = True
+                    REC_FH.write("fx,fy,fz,mx,my,mz\n"); STATE["rec_rows"] = 0; STATE["recording"] = True
                 elif not on and REC_FH is not None:
                     REC_FH.close(); REC_FH = None; STATE["recording"] = False
+            self._send(200, json.dumps({"ok": True}).encode())
+        elif self.path.startswith("/api/pause"):
+            with LOCK:
+                STATE["paused"] = not STATE["paused"]
+                out = {"ok": True, "paused": STATE["paused"]}
+            self._send(200, json.dumps(out).encode())
+        elif self.path.startswith("/api/reconnect"):
+            start_reader(SOURCE[0], SOURCE[1], SOURCE[2])
             self._send(200, json.dumps({"ok": True}).encode())
         else:
             self._send(404, b"{}")
 
 
+SOURCE = ["auto", "/dev/ttyUSB0", 460800]
+
+
+def pick_source(src: str, port: str) -> str:
+    if src != "auto":
+        return src
+    import glob
+    if glob.glob("/dev/ttyUSB*") or glob.glob("/dev/ttyACM*"):
+        return "serial"
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                            "[System.IO.Ports.SerialPort]::GetPortNames() -join ','"],
+                           capture_output=True, timeout=15)
+        ports = r.stdout.decode("utf-8", errors="replace")
+        if "COM7" in ports:
+            return "windows"
+    except Exception:  # noqa: BLE001
+        pass
+    return "windows"      # 设备固定挂在 Windows 侧时优先 Windows
+
+
 def main() -> int:
+    global REC_FILE
     ap = argparse.ArgumentParser()
+    ap.add_argument("--source", default="auto", choices=["auto", "windows", "serial", "none"])
     ap.add_argument("--port", default="/dev/ttyUSB0")
     ap.add_argument("--baud", type=int, default=460800)
     ap.add_argument("--http-port", type=int, default=7810)
-    ap.add_argument("--record", default=None, help="指定 CSV 路径（可选）")
-    ap.add_argument("--zero-json", default="config/real/ft_sensor_calibration.json",
-                    help="零点偏置文件；存在则启动即扣除")
+    ap.add_argument("--record", default=None)
+    ap.add_argument("--zero-json", default="config/real/ft_sensor_calibration.json")
     a = ap.parse_args()
-    global REC_FILE
     if a.record:
         REC_FILE = pathlib.Path(a.record)
     load_rated(a.zero_json)
     z = load_zero(a.zero_json)
     if z is not None:
         with LOCK:
-            STATE["offset"] = z
-            STATE["tared"] = True
-        print(f"[ft] 已载入零点偏置 {[round(v,2) for v in z]}（来源 {a.zero_json}）")
-    if a.port.lower() != "none":
-        threading.Thread(target=reader, args=(a.port, a.baud), daemon=True).start()
-    else:
-        STATE["error"] = "以 --port none 启动：不打开串口"
-    print(f"[ft] 页面： http://127.0.0.1:{a.http_port}/   串口 {a.port} @ {a.baud}")
-    print("[ft] 提醒：SenserLinker 必须关闭；适配器需已在 WSL 侧（else usbipd attach）")
+            STATE["offset"] = z; STATE["tared"] = True
+        print(f"[ft] 已载入零点偏置 {[round(v,2) for v in z]}")
+    src = pick_source(a.source, a.port)
+    SOURCE[0], SOURCE[1], SOURCE[2] = src, a.port, a.baud
+    if src != "none":
+        start_reader(src, a.port, a.baud)
+    print(f"[ft] 页面 http://127.0.0.1:{a.http_port}/   数据源={src}")
     ThreadingHTTPServer(("127.0.0.1", a.http_port), Handler).serve_forever()
     return 0
 

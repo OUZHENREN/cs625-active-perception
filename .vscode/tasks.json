@@ -53,9 +53,9 @@
     },
     {
       "label": "⑦b 力传感器 · 六维力检测页面",
-      "detail": "打开六维力检测页面（浏览器 127.0.0.1:7810）：实时 6 分量（N 为主、括号内 kg）、帧率/坏帧/重同步、偏移归零、存自重基线、CSV 记录。串口默认 /dev/ttyUSB0 @460800（需 usbipd attach 到 WSL）；SenserLinker 必须关闭，它独占串口。不提供改波特率（厂商要求改后断电重启）。",
+      "detail": "打开六维力检测页面（浏览器 127.0.0.1:7810）：六分量大字（N，括号 kg）、%FS、六色曲线、最近 10 s 最小/最大/平均/标准差、一键清零、存/扣自重基线、暂停、CSV 记录、重连。数据源自动选择：设备在 Windows COM7（PS 流式读取），若 WSL 有 /dev/ttyUSB* 则直读串口。",
       "type": "shell",
-      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\nport=\"${CS625_FT_HTTP_PORT:-7810}\"; URL=\"http://127.0.0.1:$port/\"\necho \"  页面： $URL   串口 ${CS625_FT_SERIAL:-/dev/ttyUSB0} @ ${CS625_FT_BAUD:-460800}\"\necho \"  提醒：SenserLinker 必须关闭；若 WSL 无 /dev/ttyUSB*，先 usbipd attach --wsl --busid <X-Y>\"\n( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) &\nexec python3 scripts/ft_page.py --port \"${CS625_FT_SERIAL:-/dev/ttyUSB0}\" --baud \"${CS625_FT_BAUD:-460800}\" --http-port \"$port\"'",
+      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\nport=\"${CS625_FT_HTTP_PORT:-7810}\"; URL=\"http://127.0.0.1:$port/\"\necho \"  页面： $URL   （数据源自动：Windows COM7 或 WSL /dev/ttyUSB*）\"\n( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) &\nexec python3 scripts/ft_page.py --source auto --http-port \"$port\"'",
       "options": {
         "cwd": "${workspaceFolder}"
       },
