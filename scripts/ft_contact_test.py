@@ -21,31 +21,66 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 READ = r"C:\Users\Public\ft_read.ps1"
 
 
+_ROS = {"node": None, "latest": None, "pose": None}
+
+
+def _ensure_ros():
+    """常驻节点：订阅 /ft_sensor/wrench 与 TCP 位姿（串口由驱动节点独占，不能再直读）。"""
+    if _ROS["node"] is not None:
+        return
+    import rclpy
+    from rclpy.node import Node
+    from geometry_msgs.msg import WrenchStamped, PoseStamped
+    if not rclpy.ok():
+        rclpy.init(args=None)
+    node = Node("ft_contact_test")
+
+    def on_w(m):
+        w = m.wrench
+        _ROS["latest"] = [w.force.x, w.force.y, w.force.z,
+                          w.torque.x, w.torque.y, w.torque.z]
+
+    def on_p(m):
+        _ROS["pose"] = (np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z]),
+                        np.array([m.pose.orientation.x, m.pose.orientation.y,
+                                  m.pose.orientation.z, m.pose.orientation.w]))
+
+    node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
+    node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose", on_p, 10)
+    _ROS["node"] = node
+
+
 def read_mean(ms: int = 800) -> np.ndarray:
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", READ, "-Port", "COM7", "-Baud", "460800", "-Ms", str(ms)],
-                       capture_output=True, timeout=120)
-    d = json.loads(r.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])
-    return np.array(d["mean"], float)
+    import rclpy
+    _ensure_ros()
+    node = _ROS["node"]
+    samples = []
+    t_wait = time.time()
+    while _ROS["latest"] is None and time.time() - t_wait < 5.0:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    t0 = time.time()
+    while (time.time() - t0) * 1000.0 < ms:
+        rclpy.spin_once(node, timeout_sec=0.02)
+        if _ROS["latest"] is not None:
+            samples.append(_ROS["latest"]); _ROS["latest"] = None
+    if not samples:
+        raise RuntimeError("窗口内没有收到 /ft_sensor/wrench（驱动节点在跑吗？）")
+    return np.mean(np.array(samples), axis=0)
 
 
 def current_pose():
     import rclpy
-    from rclpy.node import Node
-    from geometry_msgs.msg import PoseStamped
-    rclpy.init(args=None); n = Node("ft_contact"); box = {}
-    n.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
-                          lambda m: box.setdefault("p", m), 10)
+    _ensure_ros()
+    node = _ROS["node"]
     t0 = time.time()
-    while "p" not in box and time.time() - t0 < 8:
-        rclpy.spin_once(n, timeout_sec=0.2)
-    p = box["p"].pose
-    out = (np.array([p.position.x, p.position.y, p.position.z]),
-           np.array([p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w]))
-    n.destroy_node(); rclpy.shutdown(); return out
+    while _ROS["pose"] is None and time.time() - t0 < 8:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    if _ROS["pose"] is None:
+        raise RuntimeError("读不到 /tcp_pose_broadcaster/pose")
+    return _ROS["pose"]
 
 
-def move_to(xyz, quat) -> bool:
+def move_to(xyz, quat, effort_rise: float = 8.0) -> bool:
     plan = "/tmp/ft_contact_plan.json"
     r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
                         *[f"{v:.6f}" for v in xyz], *[f"{v:.6f}" for v in quat],
@@ -54,7 +89,7 @@ def move_to(xyz, quat) -> bool:
     if r.returncode != 0:
         print("  规划失败:", (r.stdout or "")[-160:]); return False
     e = subprocess.run([sys.executable, "scripts/execute_assembly_chunks.py", plan,
-                        "--max-joint-speed", "0.05", "--max-effort-rise", "4.0"],
+                        "--max-joint-speed", "0.05", "--max-effort-rise", str(effort_rise)],
                        capture_output=True, text=True, timeout=900)
     if e.returncode != 0:
         print("  执行失败:", (e.stdout or "")[-200:]); return False
@@ -65,14 +100,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--i-understand-this-contacts", action="store_true")
-    ap.add_argument("--step-mm", type=float, default=0.2)
-    ap.add_argument("--depth-mm", type=float, default=1.0)
+    ap.add_argument("--step-mm", type=float, default=0.5)
+    ap.add_argument("--depth-mm", type=float, default=3.0)
     ap.add_argument("--max-force-n", type=float, default=10.0)
     ap.add_argument("--settle-s", type=float, default=1.5)
     ap.add_argument("--approach", dest="approach", action="store_true", default=True,
                     help="先沿 −Z 逐级下降直到接触（默认开）")
     ap.add_argument("--no-approach", dest="approach", action="store_false")
-    ap.add_argument("--approach-step-mm", type=float, default=2.0)
+    ap.add_argument("--pre-lift-mm", type=float, default=0.0,
+                    help="先抬起这么多 mm 取自由空间基线（手动接触后用 3）")
+    ap.add_argument("--big-drop-mm", type=float, default=90.0,
+                    help="先一次下降到距起点这么多 mm（接触面至少 100 mm，留 10 mm 余量）")
+    ap.add_argument("--approach-step-mm", type=float, default=2.0,
+                    help="大降之后的找面步长；|ΔFz|>0.8 N 转 0.5 mm")
     ap.add_argument("--contact-n", type=float, default=1.5, help="判定接触的 |Fz| 阈值")
     ap.add_argument("--max-approach-mm", type=float, default=600.0)
     a = ap.parse_args()
@@ -97,26 +137,54 @@ def main() -> int:
     tool_z = R.from_quat(quat0).as_matrix()[:, 2]      # 工具 +Z（基座系）
     base = xyz0
     approach_info = None
+    if a.pre_lift_mm:
+        print(f"[预抬] 先抬起 {a.pre_lift_mm:.1f} mm 取自由空间基线")
+        if not move_to(xyz0 + tool_z * (a.pre_lift_mm / 1000.0), quat0, effort_rise=8.0):
+            print("  预抬失败"); return 4
+        time.sleep(1.0)
+        xyz0 = xyz0 + tool_z * (a.pre_lift_mm / 1000.0)
+        base = xyz0
+        if a.big_drop_mm > 5.0:
+            a.big_drop_mm = 0.0                     # 已在近处，不再大降
+        a.approach_step_mm = min(a.approach_step_mm, 0.5)
+    fz0 = float(read_mean(600)[2])          # 基线：工具自重，Fz≈62 N；一切判定都用 ΔFz
+    print(f"[基线] Fz0 = {fz0:+.2f} N（工具自重）；接触判定用 |ΔFz|")
     if a.approach:
         print(f"[找面] 沿 −Z 每 {a.approach_step_mm} mm 下降，|Fz|≥{a.contact_n} N 视为接触，"
               f"最多 {a.max_approach_mm} mm")
-        depth = 0.0
+        # ① 一次大降（单步），到接触面上方约 10 mm
+        depth = a.big_drop_mm
+        if depth > 0:
+            target = xyz0 - tool_z * (depth / 1000.0)
+            print(f"[大降] 一次下降到 {depth:.0f} mm（距起点）")
+            if not move_to(target, quat0, effort_rise=10.0):
+                print("  大降失败，停止"); return 4
+            time.sleep(0.6)
+            m = read_mean(500)
+            print(f"  ΔFz {m[2] - fz0:+6.2f} N")
+            if abs(m[2] - fz0) > a.max_force_n:
+                print("  ⚠ 大降后力已超限，停止"); return 5
+        zone = 0                      # 0=中(2mm) 1=慢(0.5mm)
         while depth < a.max_approach_mm:
-            depth += a.approach_step_mm
-            target = base - tool_z * (depth / 1000.0)
+            depth += (0.5 if zone == 1 else a.approach_step_mm)
+            target = xyz0 - tool_z * (depth / 1000.0)
             if not move_to(target, quat0):
                 print("  找面中途规划失败，停止"); return 4
             time.sleep(0.4)
             m = read_mean(400)
-            if depth % 20 < 1e-9 or abs(m[2]) >= a.contact_n:
-                print(f"  depth {depth:5.1f} mm  Fz {m[2]:+6.2f} N")
-            if abs(m[2]) >= a.contact_n:
+            dz = m[2] - fz0
+            if depth % 20 < 1e-9 or abs(dz) >= a.contact_n:
+                print(f"  depth {depth:5.1f} mm  ΔFz {dz:+6.2f} N")
+            if zone == 0 and abs(dz) > 0.8:
+                zone = 1
+                print(f"  depth {depth:5.1f} mm  ΔFz {dz:+6.2f} N → 转 0.5 mm 慢速")
+            if abs(dz) >= a.contact_n:
                 base = target
                 approach_info = depth
-                print(f"[找面] 接触于 depth={depth:.1f} mm（Fz {m[2]:+.2f} N），以此为精细扫描起点")
+                print(f"[找面] 接触于 depth={depth:.1f} mm（ΔFz {dz:+.2f} N），以此为精细扫描起点")
                 break
-            if abs(m[2]) > a.max_force_n:
-                print(f"  ⚠ |Fz|={abs(m[2]):.1f} N 超限，停止"); return 5
+            if abs(dz) > a.max_force_n:
+                print(f"  ⚠ |ΔFz|={abs(dz):.1f} N 超限，停止"); return 5
         if approach_info is None:
             print("未在行程内检测到接触，停止"); return 5
     out = REPO / "runtime" / f"ft_contact_test_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -133,8 +201,8 @@ def main() -> int:
             m = read_mean(800)
             rows.append([direction, depth] + [round(v, 4) for v in m])
             print(f"  F = {[round(v, 2) for v in m[:3]]}  M = {[round(v, 3) for v in m[3:]]}")
-            if abs(m[2]) > a.max_force_n:
-                print(f"  ⚠ |Fz|={abs(m[2]):.1f} N 超过上限 {a.max_force_n} N，立即停止")
+            if abs(m[2] - fz0) > a.max_force_n:
+                print(f"  ⚠ |ΔFz|={abs(m[2] - fz0):.1f} N 超过上限 {a.max_force_n} N，立即停止")
                 break
     finally:
         with open(out, "w", newline="") as fh:
@@ -142,6 +210,11 @@ def main() -> int:
             w.writerow(["direction", "depth_mm", "fx", "fy", "fz", "mx", "my", "mz"])
             w.writerows(rows)
         print("已写", out)
+        try:
+            move_to(xyz0, quat0)
+            print("已回到起点姿态")
+        except Exception as exc:  # noqa: BLE001
+            print("回起点失败：", exc)
     return 0
 
 
