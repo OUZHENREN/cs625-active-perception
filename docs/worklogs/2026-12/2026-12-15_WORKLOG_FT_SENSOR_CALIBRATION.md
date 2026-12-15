@@ -254,3 +254,26 @@ m  = 6.390 kg                    （0.3% 内一致）
 按既定原则不报假数（`pos` 返回里的 speed/current 是**指令值**，不是反馈）。
 
 验证：点动 −5 mm → 目标 45、**读回 44.76**；回零 → **读回 0**；状态 `init=5 state=0`。
+
+## 12:40 力传感器接入开工/收工 + 效率模式面板
+
+**驱动化**（`scripts/ft_sensor_node.py`）
+- 修正单位：`raw_unit` 默认 **N**（此前按 kg ×9.80665，大 9.8 倍）；`kgf` 仅兼容旧假设
+- 新增 `--source {auto,serial,windows}`：`auto` 有 `/dev/ttyUSB*` 走串口，否则 PowerShell 读 COM7
+- 发布前扣除零点（`config/real/ft_sensor_calibration.json`）
+- 实测：`Fz +62.06 N / Fx −0.89 / Fy −0.34`，1001.8 Hz
+
+**架构冲突**：页面与节点同时开 COM7 → 后者饿死。改为**节点独占串口、页面订阅话题**
+（`ft_page.py --source ros`，`auto` 优先 ROS）。
+
+**任务**：`start_real_stack.sh` 四项门后启动节点（写 `runtime/ft_sensor.pid`，6 s 后检查是否 0 帧）；
+`stop_all_drivers.sh` 按 pid 停并清理残留 `kwr75_stream`。
+
+**效率模式面板**（**只改 `EfficiencyTab`**，`scripts/cs625_panel.py`）
+- 「六维力（未安装）」→「**六维力 KWR75 (N / N·m，已扣零点)**」，无数据时显示"等待 /ft_sensor/wrench…"
+- 图例直接显示六分量当前值（`Fx +0.9` 这种）
+- EfficiencyTab 内新增 `/ft_sensor/wrench` 订阅线程；**沿用既有约定：`probe=False`（截图/离屏）不连 ROS**，否则退出会 abort
+- 实测：`EfficiencyTab` 收到 `Fx −0.83 / Fy −0.39 / Fz +62.21 / Mx +0.12 / My −0.28 / Mz 0.00`
+
+**重要更正**：中途误改了 `scripts/cs625_ui.py`（**六模式面板，已冻结**）与共享的 `panel_status.py`，
+已全部 `git restore` 撤销；本次只落在效率模式（EfficiencyTab）。smoke 截图与退出码 0 均已验证。

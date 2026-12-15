@@ -15,9 +15,11 @@ sensor:
   frame_marker: 0xAA
   frame_length: 28
   frame_trailer: [0x0D, 0x0A]
-  # 手册：Fx/Fy/Fz 单位 kg，Mx/My/Mz 单位 kg·m
-  force_unit: kgf
-  torque_unit: kgf_m
+  # 2026-12-15 实测：本设备的原始输出就是 N / N·m（手册写 kg 与实测不符）。
+  # 依据：竖直姿态 Fz≈60.2 对应工具 6.14 kg；倾 20° 的 ΔFy≈21.3≈60·sin20°；
+  #       重力辨识质量 6.353 kg（配置 6.409）。页面/节点据此不再乘 9.80665。
+  force_unit: N
+  torque_unit: N_m
   gravity_m_s2: 9.80665   # 转成 ROS 的 N / N·m
   command:
     stream_1khz: [0x48, 0xAA, 0x0D, 0x0A]   # 1 kHz 连续发送，帧以 0x48 开头

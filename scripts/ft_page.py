@@ -170,12 +170,65 @@ def run_serial(port: str, baud: int, gen: int) -> None:
             pass
 
 
+def run_ros(gen: int) -> None:
+    """订阅 ft_sensor_node 发布的 /ft_sensor/wrench（节点已扣零点）。"""
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from geometry_msgs.msg import WrenchStamped
+        from std_msgs.msg import String
+    except Exception as exc:  # noqa: BLE001
+        with LOCK:
+            STATE["ok"] = False; STATE["error"] = f"ROS 不可用：{exc}"
+        return
+    rclpy.init(args=None)
+    node = Node("ft_page_ros")
+
+    def on_w(m):
+        f, tq = m.wrench.force, m.wrench.torque
+        with LOCK:
+            STATE["frames"] += 1
+            STATE["_stamp"] = time.time()
+        push_sample([f.x, f.y, f.z, tq.x, tq.y, tq.z])
+
+    def on_d(s):
+        try:
+            d = json.loads(s.data)
+        except Exception:  # noqa: BLE001
+            return
+        with LOCK:
+            STATE["rate_hz"] = float(d.get("rate_hz") or STATE["rate_hz"])
+            STATE["bad"] = int(d.get("bad_frames") or STATE["bad"])
+            STATE["source"] = str(d.get("source") or STATE["source"])
+
+    node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
+    node.create_subscription(String, "/ft_sensor/diagnostics", on_d, 10)
+    with LOCK:
+        STATE["ok"] = True; STATE["error"] = ""; STATE["source"] = "ROS /ft_sensor/wrench"
+        STATE["offset"] = [0.0] * 6; STATE["tared"] = True      # 节点已扣零点
+    try:
+        while STATE["gen"] == gen and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
+            with LOCK:
+                if STATE.get("_stamp") and time.time() - STATE["_stamp"] > 3.0:
+                    STATE["ok"] = False
+                    STATE["error"] = "3 s 没有收到 /ft_sensor/wrench（驱动未启动？）"
+    finally:
+        node.destroy_node()
+        try:
+            rclpy.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def start_reader(source: str, port: str, baud: int) -> None:
     with LOCK:
         STATE["gen"] += 1
         gen = STATE["gen"]
         STATE["ok"] = False; STATE["error"] = ""; STATE["history"].clear()
-    if source == "windows":
+    if source == "ros":
+        threading.Thread(target=run_ros, args=(gen,), daemon=True).start()
+    elif source == "windows":
         threading.Thread(target=run_windows, args=(gen,), daemon=True).start()
     elif source == "serial":
         threading.Thread(target=run_serial, args=(port, baud, gen), daemon=True).start()
@@ -428,6 +481,13 @@ SOURCE = ["auto", "/dev/ttyUSB0", 460800]
 def pick_source(src: str, port: str) -> str:
     if src != "auto":
         return src
+    try:
+        r = subprocess.run(["ros2", "topic", "info", "/ft_sensor/wrench"], capture_output=True, timeout=8)
+        txt = r.stdout.decode("utf-8", errors="replace")
+        if "Publisher count: 0" not in txt and "Publisher count" in txt:
+            return "ros"
+    except Exception:  # noqa: BLE001
+        pass
     import glob
     if glob.glob("/dev/ttyUSB*") or glob.glob("/dev/ttyACM*"):
         return "serial"
@@ -446,7 +506,7 @@ def pick_source(src: str, port: str) -> str:
 def main() -> int:
     global REC_FILE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default="auto", choices=["auto", "windows", "serial", "none"])
+    ap.add_argument("--source", default="auto", choices=["auto", "ros", "windows", "serial", "none"])
     ap.add_argument("--port", default="/dev/ttyUSB0")
     ap.add_argument("--baud", type=int, default=460800)
     ap.add_argument("--http-port", type=int, default=7810)

@@ -305,4 +305,31 @@ fi
 # 失败不中断开工——测量/观测不需要夹爪，示教/插取件才需要。
 bash scripts/gripper_link.sh --ensure || true
 
-echo "[开工] 汇总：驱动=OK 四项门=OK 相机=${CAMERA_STATE}"
+
+# 六维力传感器（KWR75）：Windows COM7 → ft_sensor_node 发布 /ft_sensor/wrench（已扣零点）。
+# 设备挂在 Windows 侧时节点内部走 PowerShell 流式读取；失败不中断开工。
+FT_STATE="跳过"
+if [ -f runtime/ft_sensor.pid ] && kill -0 "$(cat runtime/ft_sensor.pid 2>/dev/null)" 2>/dev/null; then
+  FT_STATE="已在运行(pid $(cat runtime/ft_sensor.pid))"
+  echo "[开工] 力传感器：已在运行（pid $(cat runtime/ft_sensor.pid)）"
+else
+  mkdir -p runtime/logs
+  nohup python3 scripts/ft_sensor_node.py --source auto > runtime/logs/ft_sensor.log 2>&1 &
+  echo $! > runtime/ft_sensor.pid
+  sleep 6
+  if kill -0 "$(cat runtime/ft_sensor.pid)" 2>/dev/null; then
+    if grep -q "结束：0 帧" runtime/logs/ft_sensor.log 2>/dev/null; then
+      FT_STATE="启动但无数据"
+      echo "[开工] 力传感器：已启动但**没有收到数据**（pid $(cat runtime/ft_sensor.pid)）"
+      echo "        检查：①COM7 是否被 SenserLinker/其它进程占用  ②传感器是否上电"
+    else
+      FT_STATE="OK"
+      echo "[开工] 力传感器：已启动 → /ft_sensor/wrench（pid $(cat runtime/ft_sensor.pid)）"
+    fi
+  else
+    FT_STATE="启动失败"
+    echo "[开工] 力传感器：启动失败，见 runtime/logs/ft_sensor.log"
+  fi
+fi
+
+echo "[开工] 汇总：驱动=OK 四项门=OK 相机=${CAMERA_STATE} 力传感器=${FT_STATE}"

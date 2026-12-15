@@ -175,6 +175,18 @@ else
   echo "  runtime/camera.pid: 已清理"
 fi
 
+
+# 六维力传感器：按 runtime/ft_sensor.pid 停节点，再清掉可能残留的 PowerShell 流式读取。
+if [ -f runtime/ft_sensor.pid ]; then
+  FT_PID=$(cat runtime/ft_sensor.pid 2>/dev/null || true)
+  if [ -n "${FT_PID:-}" ] && kill -0 "$FT_PID" 2>/dev/null; then
+    kill_tree "$FT_PID" || true
+    [ "$DRY" = "1" ] || echo "  力传感器节点: 已停止（pid $FT_PID）"
+  fi
+  [ "$DRY" = "1" ] || rm -f runtime/ft_sensor.pid
+fi
+DRY="$DRY" timeout 30 powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object {\$_.CommandLine -like '*kwr75_stream*'} | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true
+
 # 到机器人/相机的连接数：地址来自 ~/.cs625_local.env，禁止硬编码 IP。
 ROBOT_IP="${CS625_ROBOT_IP:-}"
 CAMERA_IP="${CS625_CAMERA_IP:-}"

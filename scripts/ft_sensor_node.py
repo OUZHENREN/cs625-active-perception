@@ -65,7 +65,7 @@ TRAILER = b"\x0d\x0a"
 COMPONENTS = ("fx", "fy", "fz", "mx", "my", "mz")
 
 
-def parse_frame(frame: bytes, gravity: float = G) -> dict | None:
+def parse_frame(frame: bytes, gravity: float = G, raw_unit: str = "N") -> dict | None:
     """解析一帧 28 字节；不合法返回 None。
 
     单位换算在这里完成：手册给的是 kg / kg·m，ROS 需要 N / N·m。
@@ -77,8 +77,9 @@ def parse_frame(frame: bytes, gravity: float = G) -> dict | None:
     raw = struct.unpack("<6f", frame[2:26])
     if any(not math.isfinite(v) for v in raw):
         return None
-    force = [raw[0] * gravity, raw[1] * gravity, raw[2] * gravity]        # N
-    torque = [raw[3] * gravity, raw[4] * gravity, raw[5] * gravity]       # N·m
+    scale = gravity if raw_unit.lower().startswith("kg") else 1.0   # 设备实测输出 N/N·m
+    force = [raw[0] * scale, raw[1] * scale, raw[2] * scale]
+    torque = [raw[3] * scale, raw[4] * scale, raw[5] * scale]
     return {"force": force, "torque": torque, "raw": list(raw),
             "frame_header": frame[0]}
 
@@ -86,9 +87,10 @@ def parse_frame(frame: bytes, gravity: float = G) -> dict | None:
 class FrameParser:
     """从字节流里切出完整帧；容忍丢字节与噪声（靠 0xAA + 尾部 0D0A 双校验）。"""
 
-    def __init__(self, gravity: float = G) -> None:
+    def __init__(self, gravity: float = G, raw_unit: str = "N") -> None:
         self.buffer = bytearray()
         self.gravity = gravity
+        self.raw_unit = raw_unit
         self.bad_frames = 0
         self.resyncs = 0
 
@@ -128,11 +130,48 @@ class FrameParser:
         return -1
 
 
+
+ZERO_FILE = REPO / "config" / "real" / "ft_sensor_calibration.json"
+STREAM_PS = r"C:\Users\Public\kwr75_stream.ps1"
+
+
+def load_zero(path: pathlib.Path = ZERO_FILE) -> tuple[list[float], list[float]]:
+    """读取零点偏置（N / N·m）；读不到就返回全零。"""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        f = d.get("zero_force_n") or [0.0] * 3
+        m = d.get("zero_torque_nm") or [0.0] * 3
+        return [float(v) for v in f], [float(v) for v in m]
+    except Exception:  # noqa: BLE001
+        return [0.0] * 3, [0.0] * 3
+
+
+def windows_frames(port: str = "COM7", baud: int = 460800):
+    """Windows 侧流式读取（设备挂在 Windows COM7 时用）。产出 raw(N) 与计数。"""
+    import subprocess
+    proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                             "-File", STREAM_PS, "-Port", port, "-Baud", str(baud)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        for line in proc.stdout:  # type: ignore[union-attr]
+            s = line.decode("utf-8", errors="replace").strip()
+            if not s.startswith("{"):
+                continue
+            try:
+                d = json.loads(s)
+            except ValueError:
+                continue
+            if d.get("ok"):
+                yield d
+    finally:
+        proc.terminate()
+
+
 def self_test() -> int:
     """用手册样例帧做离线自检（不需要硬件）。"""
     sample = bytes.fromhex(
         "49AAB0751CC19B3FEDC0AE5CF040D4B52DBE5F55993E7C1AB0BB0D0A")
-    parsed = parse_frame(sample)
+    parsed = parse_frame(sample, raw_unit="kgf")   # 手册样例是 kg
     if parsed is None:
         print("自检失败：样例帧解析不出来")
         return 3
@@ -170,6 +209,8 @@ def main() -> int:
     parser.add_argument("--duration", type=float, default=0.0,
                         help="采集时长秒（0 = 一直跑到 Ctrl+C）")
     parser.add_argument("--self-test", action="store_true", help="只跑离线自检")
+    parser.add_argument("--source", default="auto", choices=["auto", "serial", "windows"],
+                        help="auto：WSL 有 ttyUSB 走串口，否则走 Windows COM7")
     parser.add_argument("--topic", default=None)
     parser.add_argument("--frame-id", default=None)
     args = parser.parse_args()
@@ -185,10 +226,19 @@ def main() -> int:
     topic = args.topic or str(ros.get("topic", "/ft_sensor/wrench"))
     frame_id = args.frame_id or str(ros.get("frame_id", "ft_sensor"))
     gravity = float(sensor.get("gravity_m_s2", G))
+    raw_unit = str(sensor.get("force_unit", "N"))
+    zero_f, zero_m = load_zero()
     commands = sensor.get("command") or {}
     stream_cmd = bytes(commands.get("stream_1khz", [0x48, 0xAA, 0x0D, 0x0A]))
     poll_cmd = bytes(commands.get("poll_once", [0x49, 0xAA, 0x0D, 0x0A]))
     stop_cmd = bytes(commands.get("stop", [0x43, 0xAA, 0x0D, 0x0A]))
+
+    source = args.source
+    if source == "auto":
+        import glob as _glob
+        source = "serial" if (_glob.glob("/dev/ttyUSB*") or _glob.glob("/dev/ttyACM*")) else "windows"
+    if source == "windows":
+        return run_windows_source(topic, frame_id, zero_f, zero_m, args.duration)
 
     try:
         import serial
@@ -223,7 +273,7 @@ def main() -> int:
     diag = node.create_publisher(String, str(ros.get("diagnostics_topic", "/ft_sensor/diagnostics")), 10)
     print(f"已连接 {port} @ {baud}，{'轮询' if args.poll else '流模式 1 kHz'} → 发布 {topic}")
 
-    stream = FrameParser(gravity)
+    stream = FrameParser(gravity, raw_unit)
     frames = 0
     started = time.time()
     last_report = started
@@ -238,8 +288,13 @@ def main() -> int:
                 msg = WrenchStamped()
                 msg.header.stamp = node.get_clock().now().to_msg()
                 msg.header.frame_id = frame_id
-                msg.wrench.force.x, msg.wrench.force.y, msg.wrench.force.z = item["force"]
-                msg.wrench.torque.x, msg.wrench.torque.y, msg.wrench.torque.z = item["torque"]
+                f = item["force"]; m = item["torque"]
+                msg.wrench.force.x = f[0] - zero_f[0]
+                msg.wrench.force.y = f[1] - zero_f[1]
+                msg.wrench.force.z = f[2] - zero_f[2]
+                msg.wrench.torque.x = m[0] - zero_m[0]
+                msg.wrench.torque.y = m[1] - zero_m[1]
+                msg.wrench.torque.z = m[2] - zero_m[2]
                 pub.publish(msg)
                 frames += 1
             now = time.time()
@@ -274,6 +329,55 @@ def main() -> int:
             pass
     elapsed = time.time() - started
     print(f"结束：{frames} 帧 / {elapsed:.1f} s = {frames / max(1e-6, elapsed):.1f} Hz")
+    return 0 if frames else 4
+
+
+def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: float = 0.0) -> int:
+    import rclpy
+    from geometry_msgs.msg import WrenchStamped
+    from rclpy.node import Node
+    from std_msgs.msg import String
+
+    rclpy.init(args=None)
+    node = Node("ft_sensor_node")
+    pub = node.create_publisher(WrenchStamped, topic, 50)
+    diag = node.create_publisher(String, "/ft_sensor/diagnostics", 10)
+    print(f"Windows COM7 流式读取 → 发布 {topic}（已扣零点 F={zero_f} M={zero_m}）")
+    started = time.time(); last = started; frames = 0; bad = 0; rate = 0.0
+    try:
+        for d in windows_frames():
+            if not rclpy.ok():
+                break
+            raw = d["raw"]
+            msg = WrenchStamped()
+            msg.header.stamp = node.get_clock().now().to_msg()
+            msg.header.frame_id = frame_id
+            msg.wrench.force.x = raw[0] - zero_f[0]
+            msg.wrench.force.y = raw[1] - zero_f[1]
+            msg.wrench.force.z = raw[2] - zero_f[2]
+            msg.wrench.torque.x = raw[3] - zero_m[0]
+            msg.wrench.torque.y = raw[4] - zero_m[1]
+            msg.wrench.torque.z = raw[5] - zero_m[2]
+            pub.publish(msg)
+            frames += 1; bad = d.get("bad", bad); rate = d.get("rate", rate)
+            now = time.time()
+            if now - last >= 2.0:
+                diag.publish(String(data=json.dumps(
+                    {"frames": frames, "rate_hz": rate, "bad_frames": bad,
+                     "source": "windows:COM7", "zero_applied": True}, ensure_ascii=False)))
+                last = now
+            rclpy.spin_once(node, timeout_sec=0.0)
+            if duration and now - started >= duration:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        try:
+            rclpy.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+    print(f"结束：{frames} 帧，{rate} Hz，坏帧 {bad}")
     return 0 if frames else 4
 
 

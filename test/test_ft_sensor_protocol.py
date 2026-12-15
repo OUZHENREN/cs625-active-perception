@@ -29,11 +29,21 @@ def test_manual_sample_decodes_exactly():
 
 
 def test_units_are_converted_to_newton():
-    """手册单位是 kg / kg·m；ROS 需要 N / N·m，必须乘 9.80665。"""
-    parsed = ft.parse_frame(SAMPLE)
+    """kgf 模式下要乘 9.80665（兼容旧假设）。
+
+    2026-12-15 实测：本设备原始输出已是 N/N·m，默认 raw_unit="N" 不再乘。
+    """
+    parsed = ft.parse_frame(SAMPLE, raw_unit="kgf")
     # 期望值来自手册的 5 位小数，原始量是 float32，故用 1e-3 的绝对容差
     assert math.isclose(parsed["force"][0], EXPECT_KG[0] * 9.80665, abs_tol=1e-3)
     assert math.isclose(parsed["torque"][0], EXPECT_KG[3] * 9.80665, abs_tol=1e-3)
+
+
+def test_default_unit_is_newton_without_conversion():
+    """默认（实测）模式下 raw 就是 N/N·m，不能再乘 9.80665。"""
+    parsed = ft.parse_frame(SAMPLE)
+    assert math.isclose(parsed["force"][0], EXPECT_KG[0], abs_tol=1e-3)
+    assert math.isclose(parsed["torque"][0], EXPECT_KG[3], abs_tol=1e-3)
 
 
 def test_rejects_bad_frames():

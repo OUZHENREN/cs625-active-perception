@@ -443,8 +443,10 @@ class WrenchChart(QtWidgets.QWidget):
         super().__init__(parent)
         self._series: dict[str, list[float]] = {name: [] for name, _ in self.AXES}
         self._have_data = False
+        self._latest: dict | None = None
 
     def push(self, values: dict | None) -> None:
+        self._latest = dict(values) if values else None
         if not values:
             self._have_data = False
         else:
@@ -464,7 +466,7 @@ class WrenchChart(QtWidgets.QWidget):
         width, height = self.width(), self.height()
         if not self._have_data:
             painter.setPen(QtGui.QColor("#465866"))
-            painter.drawText(10, height // 2, "六维力未采集（传感器未安装）")
+            painter.drawText(10, height // 2, "等待 /ft_sensor/wrench …（任务①会拉起驱动）")
             self._draw_legend(painter, width)
             painter.end()
             return
@@ -491,11 +493,13 @@ class WrenchChart(QtWidgets.QWidget):
         painter.end()
 
     def _draw_legend(self, painter: QtGui.QPainter, width: int) -> None:
-        x = width - 250
+        x = width - 330
         for name, colour in self.AXES:
             painter.setPen(QtGui.QColor(colour))
-            painter.drawText(x, 12, name)
-            x += 40
+            value = (self._latest or {}).get(name)
+            text = name if value is None else f"{name} {float(value):+.2f}"
+            painter.drawText(x, 12, text)
+            x += 56
 
 
 class TcpGripLabel(QtWidgets.QLabel):
@@ -1623,7 +1627,16 @@ class EfficiencyTab(QtWidgets.QWidget):
                                           self.effort_chart), 1)
         self.wrench_chart = WrenchChart()
         self.wrench_chart.push(None)
-        right_layout.addWidget(make_group("六维力（未安装）", self.wrench_chart), 1)
+        self._ft_latest: dict | None = None
+        self._ft_lock = threading.Lock()
+        self._ft_stop = False
+        self._ft_thread = None
+        # 截图/离屏模式(probe=False)不连 ROS——与 VisionPipelineView 同一约定，
+        # 否则退出时会因缺少 rclpy 上下文而 abort。
+        if self._probe:
+            self._ft_thread = threading.Thread(target=self._ft_loop, daemon=True)
+            self._ft_thread.start()
+        right_layout.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 1)
 
         self.results = QtWidgets.QTableWidget(0, 6)
         self.results.setHorizontalHeaderLabels(["时间", "成功", "时长 s", "卡滞", "力峰值", "备注"])
@@ -1771,7 +1784,44 @@ class EfficiencyTab(QtWidgets.QWidget):
         except OSError:
             pass
 
+    def _ft_loop(self) -> None:
+        """效率模式专用：订阅 /ft_sensor/wrench，把最新值交给 GUI 线程推送。
+        不碰安全模式（SafeTab），也不碰六模式（cs625_ui.py）。"""
+        try:
+            import rclpy
+            from rclpy.node import Node
+            from geometry_msgs.msg import WrenchStamped
+        except Exception:  # noqa: BLE001
+            return
+        owns = not rclpy.ok()
+        if owns:
+            rclpy.init(args=None)
+        node = Node("efficiency_force")
+        box: dict = {}
+
+        def on_w(m):
+            w = m.wrench
+            box["v"] = {"Fx": w.force.x, "Fy": w.force.y, "Fz": w.force.z,
+                        "Mx": w.torque.x, "My": w.torque.y, "Mz": w.torque.z}
+
+        node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
+        while not self._ft_stop and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.2)
+            with self._ft_lock:
+                if "v" in box:
+                    self._ft_latest = box["v"]
+        try:
+            node.destroy_node()
+            if owns:
+                rclpy.try_shutdown()          # 避免 Qt 退出时 C++ 端 terminate
+        except Exception:  # noqa: BLE001
+            pass
+
     def _refresh_views(self) -> None:
+        with self._ft_lock:
+            latest = dict(self._ft_latest) if self._ft_latest else None
+        if getattr(self, "wrench_chart", None) is not None:
+            self.wrench_chart.push(latest)
         runs = sorted(DEBUG_RUNS.glob("*/result.json")) if DEBUG_RUNS.is_dir() else []
         self.results.setRowCount(0)
         for path in runs[-10:]:
