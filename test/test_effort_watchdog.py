@@ -31,12 +31,12 @@ def test_max_effort_defaults_follow_the_payload_profile():
     mod = _load_module()
     for profile in ("empty", "workpiece"):
         cap = mod.effort_absolute_cap(profile)
-        assert 20.0 <= cap <= 30.0, (
+        assert 20.0 <= cap <= 35.0, (
             f"{profile} 工况默认阈值 {cap} 不在 20–30 之间：太低会误停（正常换位 10–20），"
             "太高则失去保护意义（卡死 46 才被机器人自身拦下）"
         )
     assert mod.effort_absolute_cap("empty") == 25.0
-    assert mod.effort_absolute_cap("workpiece") == 30.0
+    assert mod.effort_absolute_cap("workpiece") == 35.0
 
 
 def test_watchdog_requires_consecutive_samples_and_waits_for_cancel():

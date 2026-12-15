@@ -489,3 +489,15 @@ TCP `[0.9498,−0.0561,0.5627]`，工具轴倾斜 **18.2°**。
 （`check_slot_reference` 的 REFUSE 线），并加 `--threshold-slot-mm 10 --threshold-slot-deg 2`；
 理由是 `slot_origin` 已按当次测量同步进 config，环境模型只用于碰撞场景。
 验证：同一数据集走 `runtime/environment` 真路径 → `build gate: PASS`。
+
+## 16:35 抬升受阻力矩：夹持宽度 50→52 mm、带件绝对上限 30→35（永久）
+
+**现象**：下探到抓取点并 `grip`（50 mm）后，力从 65 N 升到 122 N（12.4 kg，已托住 16.26 kg 的 76%），
+但抬升 10 mm 时 `Σ|effort|` 冲到 30.3，撞上带件档绝对上限 30 → 轨迹取消，TCP 只走了 0.5 mm。
+
+**所有者决定**：
+1. 夹持宽度 **50 → 52 mm**（`config/tasks/common.yaml:grip_width_mm`）——50 mm 只是顶住内壁、抬升打滑；
+2. 带件绝对力矩上限 **30 → 35 N·m，永久**（不是临时放宽），写进 `EFFORT_ABS_LIMIT_NM`；
+   依据：带件静态 Σ|effort|≈23.6，抬升冲 30.3，机器人自身保护在 46。
+
+文档（`safety_zones_and_gates.md` §⑦、`agent_memory.md` 常量表）与两个测试同批更新，486 通过。

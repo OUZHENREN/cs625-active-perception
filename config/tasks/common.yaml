@@ -79,7 +79,7 @@ baseline_q:
 - 0.938
 - 0.06
 - 0.336
-grip_width_mm: 50.0
+grip_width_mm: 52.0      # 2026-12-15 所有者：50→52 mm（50 只顶住内壁、抬升打滑）
 grip_current: 0.1
 lift_total_mm: 155.0
 safe_clear_mm: 150.0

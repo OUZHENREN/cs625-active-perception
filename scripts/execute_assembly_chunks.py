@@ -101,8 +101,10 @@ EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占�
 
 
 # 绝对力矩上限按负载工况分档（所有者 2026-12-15 批准 C 方案）：
-#   空载 25 N·m（原口径）；带件 30 N·m（16.26 kg 工件吊在伸出工具上，静态 Σ|effort|≈25，原上限一动即触发）
-EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 30.0}
+#   空载 25 N·m（原口径）；带件 35 N·m
+#   带件值 2026-12-15 由 30 提高到 35（所有者批准，永久）：16.26 kg 工件静态 Σ|effort|≈23.6，
+#   抬升 10 mm 时冲到 30.3 → 30 档会直接取消轨迹；机器人自身保护在 46。
+EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 35.0}
 
 
 def effort_absolute_cap(profile: str) -> float:
@@ -503,6 +505,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = build_parser().parse_args(argv)
+    # 2026-12-15：绝对力矩上限按负载工况分档；不给 --max-effort 时在这里落成数值。
+    # （第一版把这段放在了 main() 里，锚点没匹配上 -> args.max_effort 一路是 None，
+    #   阶段 1 里 `if max_effort > 0` 抛 TypeError，轨迹跑到第一段就崩停。）
+    if args.max_effort is None:
+        args.max_effort = effort_absolute_cap(args.payload_profile)
+    print(f"[力矩上限] {args.max_effort:.1f} N·m（payload profile = {args.payload_profile}）")
     if args.time_scale < 1.0:
         raise SystemExit(
             f"REFUSED: --time-scale {args.time_scale} would play the trajectory "
