@@ -317,3 +317,13 @@ m  = 6.390 kg                    （0.3% 内一致）
 
 验证：smoke 退出码 0；`pytest 477 passed`；渲染图 `Fx −0.75 / Fy −0.42 / Fz +62.34`、
 `Mx +0.12 / My −0.27 / Mz +0.00` 均为大号彩字，力矩三条曲线清晰可见。
+
+## 13:35 静态接触试验脚本（只演算，待确认接触目标）
+
+`scripts/ft_contact_test.py`：
+- 沿工具 **−Z** 以 0.2 mm 步长下压 0.2→1.0 mm，再按 1.0→0 回抬（同深度便于看迟滞）
+- 每步"规划→执行→静置 1.5 s→读 0.8 s 均值"，写 `runtime/ft_contact_test_<ts>.csv`
+- **安全**：`|Fz| > --max-force-n(默认 10 N)` 立即停止；速度 `--max-joint-speed 0.05`；
+  effort 基线 +4；不加 `--execute` 只打印计划；必须显式
+  `--i-understand-this-contacts` 才允许真动
+- 干跑确认 11 段序列正确（下行 5 段 + 上行 6 段含回到 0）
