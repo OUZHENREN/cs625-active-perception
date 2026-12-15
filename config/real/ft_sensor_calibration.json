@@ -73,5 +73,29 @@
   "rated_source": "KWR75 用户手册 p5 / p11：Fx,Fy 500 N；Fz 700 N；Mx,My,Mz 18 N·m",
   "sign_convention": "读数与力/力矩的指向同号；正 Fx 表示力沿 +X 指向。2026-12-15 由重力(多姿态)+手推 X/Y 双方向验证",
   "axes_aligned_with_flange": true,
-  "axes_alignment_evidence": "安装时刻意对齐；重力多姿态拟合残差 1.08 N；手推 +X 侧→Fx=-25、+Y 侧→Fy=-43（力指向 -X/-Y，同号）"
+  "axes_alignment_evidence": "安装时刻意对齐；重力多姿态拟合残差 1.08 N；手推 +X 侧→Fx=-25、+Y 侧→Fy=-43（力指向 -X/-Y，同号）",
+  "large_angle_validation": {
+    "date": "2026-12-15",
+    "tilt_deg": [
+      0,
+      25,
+      50,
+      70
+    ],
+    "force_residual_n": [
+      1.51,
+      1.43,
+      1.4,
+      1.76
+    ],
+    "moment_residual_nm": [
+      0.07,
+      0.074,
+      0.07,
+      0.059
+    ],
+    "verdict": "力/力矩符号在 0–70° 全部成立；CoG 反推误差约 1.1 mm",
+    "caveat": "零点会缓慢漂移（约 40 min 内约 1.5 N）：每次实验前应重新偏移归零"
+  },
+  "practical_rule": "每次实验开始：先读 3 s 稳定值 → 点“偏移归零”；存盘 F0 仅作起点"
 }
