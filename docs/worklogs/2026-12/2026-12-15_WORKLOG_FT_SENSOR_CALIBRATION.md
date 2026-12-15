@@ -597,3 +597,34 @@ SIL 结果：`97 N/mm → 9 周期 0.049 mm 4.74 N`；`20 N/mm → 37 周期 0.2
 **遗留**：本地 LSP bundle（`~/.local/share/dsh-bundles/lsp/package.json`）仍依赖
 `@deepseek-ai/dsh-lsp@0.2.2-rc.5` 等三个包，在 0.3.0-rc.2 下被禁用。要恢复 LSP 需把
 bundle 重建为 0.3.0-rc.2 并重装（要重启 DSH，当前页面会断开），已列入 TODO 待决策。
+
+## 22:36 DSH 本地 LSP bundle 对齐 0.3.0-rc.2（代码导航恢复）
+
+**问题**：运行时 12 月被 `@latest` 拉到 0.3.0-rc.2，而本地 bundle
+`~/.local/share/dsh-bundles/lsp/local-lsp-pyright-0.3.0.tgz` 仍把三个包钉在 0.2.2-rc.5，
+启动日志每轮 `disabling profile plugin row "local-lsp-seam/local-lsp-stdio/local-lsp-tool"`，
+LSP 代码导航实际未加载。
+
+**处置**（只改本地 bundle，不动任何 registry 安装副本）：
+1. 用 registry 元数据核对：`@deepseek-ai/dsh-lsp|dsh-lsp-stdio|dsh-tool-lsp@0.3.0-rc.2`
+   存在，peer 依赖正好是 `0.3.0-rc.2`，`cordis ~4.2.0`（全局 dsh 内实际 4.2.0，匹配）；
+2. 重建 bundle：`package.json` 版本 0.3.0 → 0.3.1、三个依赖改 0.3.0-rc.2，
+   `cordis.patch.yml` 原样保留（pyright/clangd 路径与超时不变）→
+   `local-lsp-pyright-0.3.1.tgz`（旧 0.3.0 tarball 保留未删）；
+3. 安装：`dsh plugin --profile web add file:/home/oy/.local/share/dsh-bundles/lsp/local-lsp-pyright-0.3.1.tgz`
+   → pnpm 输出 `local-lsp-pyright 0.3.0 → 0.3.1`，lock 更新；
+4. 核对 `~/.dsh/profiles/web/node_modules`：dsh-lsp / dsh-lsp-stdio / dsh-tool-lsp
+   均为 **0.3.0-rc.2**；profile `package.json` 依赖指向 0.3.1 tarball。
+
+**验证**（临时起 3099 实例完整组合 profile，不动 3080）：
+- 组合期 `disabling profile plugin row` / `skipping profile bundle` 计数 = **0**（改前每轮 3 行 × 8 次）；
+- 启动正常并打印 token URL；pyright/clangd 为按需启动（首次请求才起进程），未在空载时出现属正常；
+- 临时实例已 SIGTERM 停止，3080 原实例未受影响。
+
+**顺带确认**：`@deepseek-ai/dsh-deepseek-chat-import@0.2.2-rc.5` 在安装时有版本提示，
+但它**不在** `dsh.profile.bundles` 里（装了但不随 profile 启动），故不影响启动，保持原样；
+其余 4 个 experimental bundle 在 0.3.0-rc.2 下组合无拒绝。
+
+**以后升级 DSH 的顺序**（三件事一起做，缺一不可）：
+`npm i -g @deepseek-ai/dsh@<新版本>` → 改 `~/.cs625_local.env` 的 `CS625_DSH_VERSION`
+→ 把本地 bundle 的依赖改到同一版本并重装（`dsh plugin --profile web add file:…`）。

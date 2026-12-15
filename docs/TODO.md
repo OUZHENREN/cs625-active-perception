@@ -68,7 +68,6 @@
 - [ ] 方案④：导向倒角/弹性顺应件/被动柔顺腕——需与导师确认是否在课题范围
 - [ ] 仿真训练 sim2real（策略③）：非本月主线
 - [ ] 暂缓（2026-11-14）：O1 自遮挡、O2 外部遮挡扩展实验
-- [ ] **DSH 本地 LSP bundle 对齐 0.3.0-rc.2**：`~/.local/share/dsh-bundles/lsp/package.json` 仍把 dsh-lsp/dsh-lsp-stdio/dsh-tool-lsp 钉在 0.2.2-rc.5，0.3.0-rc.2 启动日志里三行 `local-lsp-*` 被禁用（代码导航丢失）。待决策：重建 bundle（改依赖→重打包→`dsh plugin add file:`→重启） 或把运行时回退 0.2.2-rc.5。验收=LSP 三行不再被 disable，pyright 导航可用
 
 ## 八、已定稿（只读，避免重复讨论）
 
@@ -89,6 +88,7 @@
 
 ## 九、本周已完成
 
+- [x] **DSH 本地 LSP bundle 对齐 0.3.0-rc.2（2026-12-15）**：bundle 升 0.3.1、三依赖改 0.3.0-rc.2、`dsh plugin add file:` 安装完成；3099 临时实例组合零拒绝（改前每轮 3 行 disabled）；重启 3080 后生效
 - [x] **DSH 启动收口（2026-12-15）**：任务 ⑥ 固定 `CS625_DSH_VERSION=0.3.0-rc.2`；根因是 npm 把裸 `npx @deepseek-ai/dsh` 解析成 `@*` 而全包只有预发布版本 → ETARGET；已实测四个分支通过
 - [x] **⑦c 夹爪页面验收（2026-12-15）**：8 条命令全部成功；`pos` 读回一致；页面 127.0.0.1:7811 正常
 
