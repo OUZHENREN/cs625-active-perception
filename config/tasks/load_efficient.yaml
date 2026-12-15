@@ -104,11 +104,11 @@ observe_checks:
   # 只差 4.4 分钟，粗观测被整段跳过）。改成 0 后先验仍然作为配准引导使用，
   # 但粗观测一律实拍；代价是每次约多 1 分钟（当天实测 3 组×3 帧共 46 秒）。
   workpiece_coarse: python3 scripts/measure_object.py --preset workpiece --stage coarse
-    --groups 2 --frames 2 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
-    --prior-max-age-min 0
+    --groups 2 --frames 2 --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json
+    --prior auto --auto-release --prior-max-age-min 0
   workpiece_coarse_efficient: python3 scripts/measure_object.py --preset workpiece
-    --stage coarse --groups 2 --frames 2 --out runtime/measurements/workpiece_coarse.json --prior
-    auto --auto-release --prior-max-age-min 0
+    --stage coarse --groups 2 --frames 2 --cluster-tol-mm 15
+    --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release --prior-max-age-min 0
 observe_settle_sec: 3.0
 process_images: false
 environment_gate: measurement

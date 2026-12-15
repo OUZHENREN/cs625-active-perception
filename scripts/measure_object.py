@@ -259,6 +259,10 @@ def main() -> int:
                              "0 表示总重新测量")
     parser.add_argument("--auto-release", action="store_true",
                         help="带先验失败时自动退回【无先验】重试一次（工件被大幅移动后的冷启动）")
+    parser.add_argument(
+        "--cluster-tol-mm", type=float, default=2.0,
+        help="组间一致性阈值（mm），超过即判离群。粗观测可放宽到 15（正视平板时组间位姿散 1 cm）；"
+             "精观测必须保持 2（扶手间隙每侧只有 2 mm）")
     parser.add_argument("--prior-tol-mm", type=float, default=40.0)
     parser.add_argument("--prior-tol-deg", type=float, default=15.0)
     parser.add_argument("--depth-window", type=float, nargs=2, default=None,
@@ -499,13 +503,13 @@ def main() -> int:
     centres_all = np.array([row["pose_base"]["centre_mm"] for row in credible_rows])
     cluster_ids = []
     for index in range(len(centres_all)):
-        close = np.linalg.norm(centres_all - centres_all[index], axis=1) <= 2.0
+        close = np.linalg.norm(centres_all - centres_all[index], axis=1) <= args.cluster_tol_mm
         cluster_ids.append(int(close.sum()))
     best_cluster = int(np.argmax(cluster_ids))
-    keep = np.linalg.norm(centres_all - centres_all[best_cluster], axis=1) <= 2.0
+    keep = np.linalg.norm(centres_all - centres_all[best_cluster], axis=1) <= args.cluster_tol_mm
     outliers = [row["group"] for row, kept in zip(credible_rows, keep) if not kept]
     if outliers:
-        print(f"离群组（>2 mm，已剔除）：{outliers}")
+        print(f"离群组（>{args.cluster_tol_mm:.0f} mm，已剔除）：{outliers}")
     credible_rows = [row for row, kept in zip(credible_rows, keep) if kept]
     if len(credible_rows) < 2:
         print("紧密簇不足 2 组，无法给出一致位姿", file=sys.stderr)
