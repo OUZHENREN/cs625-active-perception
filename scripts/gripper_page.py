@@ -12,16 +12,41 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PS = r"C:\Users\Public\hitbot_cmd.ps1"
 ALLOWED = ("status", "init", "open", "close", "pos", "grip")
 STROKE_MM = 80.0          # Set-Target 允许 0..80
-STATE = {"pos_history": deque(maxlen=600), "log": deque(maxlen=40), "last": None}
+BUILD = "2026-12-15-lock3"     # 端口被占用时用它判断在跑的实例是不是当前代码
+STATE = {"pos_history": deque(maxlen=600), "log": deque(maxlen=40), "last": None,
+         "loaded": True,            # 2026-12-15：工件挂在夹爪上 → 默认锁定
+         "cache": None, "cache_at": 0.0}
+CMD_LOCK = threading.Lock()        # 一次只允许一个 PowerShell 开 COM9
+CACHE_TTL = 1.0
+
+# 工件在位时**永远禁止**的动作（即使解锁也不放行）——夹爪有价物，闭合会夹坏/掉落
+LOADED_BLOCKED = {"close", "grip", "init", "home", "pos", "jog", "open"}
 
 
 def run_cmd(cmd: str, value: float | None = None, current: float | None = None) -> dict:
+    if cmd not in ALLOWED:
+        return {"ok": False, "error": f"不支持的命令 {cmd}"}
+    if STATE.get("loaded") and cmd in LOADED_BLOCKED:
+        return {"ok": False, "error": f"工件在位：{cmd} 已硬锁（只允许 status；解锁后仍禁止 close/grip/init）"}
+    if cmd in {"close", "grip", "init"}:
+        return {"ok": False, "error": f"{cmd} 在装载状态下永远禁止（2026-12-15 事故：init 使夹爪全闭、工件掉落）"}
+    if not CMD_LOCK.acquire(timeout=8.0):
+        return {"ok": False, "error": "夹爪串口忙（另一条命令未完成），请稍后重试"}
+    try:
+        return _run_cmd_locked(cmd, value, current)
+    finally:
+        CMD_LOCK.release()
+
+
+def _run_cmd_locked(cmd: str, value: float | None, current: float | None) -> dict:
     if cmd not in ALLOWED:
         return {"ok": False, "error": f"不支持的命令 {cmd}"}
     args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PS, "-Cmd", cmd]
@@ -41,6 +66,7 @@ def run_cmd(cmd: str, value: float | None = None, current: float | None = None) 
         parsed = {"ok": False, "error": line or (r.stderr or "").strip()[-200:]}
     parsed["cmd"] = cmd
     if cmd == "status" and parsed.get("ok"):
+        STATE["cache"] = parsed; STATE["cache_at"] = time.time()
         STATE["last"] = parsed
         p = parsed.get("position_mm")
         if isinstance(p, (int, float)):
@@ -81,13 +107,16 @@ select{background:#0b1220;color:#e2e8f0;border:1px solid #334155;border-radius:6
  <span id=conn class="badge bad">未连接</span>
  <span class=k>COM9 · CH340 · 115200 · 从机1</span>
  <button onclick=refresh(true)>刷新状态</button>
- <button onclick=go('init')>初始化</button>
+ <button onclick=go('init') id=btninit>初始化</button>
+ <label style="margin-left:10px;color:#fca5a5"><input type=checkbox id=loaded onchange=setLoaded(this.checked) checked>工件在位（禁止闭合/夹持）</label>
 </header>
 <main>
  <div class=card>
   <div class=k>位置 (mm)</div>
   <div class=big id=pos>—</div>
   <div class=k id=range>行程 0–80 mm</div>
+  <div id=lkbanner style="margin-top:8px;padding:6px 8px;border-radius:6px;background:#7f1d1d;color:#fee2e2;font-size:12px">
+   工件在位：闭合 / 夹持 / 初始化 已锁定（服务端强制，无法绕过）</div>
   <table style="margin-top:10px">
    <tr><td>初始化码</td><td id=init>—</td></tr>
    <tr><td>运行状态</td><td id=state>—</td></tr>
@@ -111,14 +140,14 @@ select{background:#0b1220;color:#e2e8f0;border:1px solid #334155;border-radius:6
   <div class=row>
    <span class=k>目标</span><input type=number id=tgt value=40 min=0 max=80 step=0.5>
    <span class=k>mm</span>
-   <button class=primary onclick=doPos()>定位</button>
-   <button onclick=go('open')>全开</button><button onclick=go('close')>全闭</button>
+   <button class=primary onclick=doPos() id=btnpos>定位</button>
+   <button onclick=go('open')>全开</button><button onclick=go('close') id=btnclose>全闭</button>
   </div>
   <div class=row>
    <span class=k>夹持力度</span>
    <input type=range id=cur min=0.1 max=1 step=0.05 value=0.2 style="max-width:160px" oninput=cuv.textContent=this.value>
    <b id=cuv>0.2</b>
-   <button class=primary onclick=doGrip()>夹持</button>
+   <button class=primary onclick=doGrip() id=btngrip>夹持</button>
   </div>
  </div>
  <div class=card>
@@ -174,9 +203,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/api/state"):
-            st = run_cmd("status")
+            force = "force=1" in self.path
+            st = STATE["cache"] if (not force and STATE["cache"] and
+                                    time.time() - STATE["cache_at"] < CACHE_TTL) else run_cmd("status")
             self._send(200, json.dumps({"status": st, "history": list(STATE["pos_history"]),
-                                        "log": list(STATE["log"])}).encode())
+                                        "log": list(STATE["log"]),
+                                        "loaded": STATE["loaded"],
+                                        "build": BUILD}).encode())
         else:
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
 
@@ -194,6 +227,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(r).encode())
         elif self.path.startswith("/api/home"):
             self._send(200, json.dumps(run_cmd("pos", 0.0)).encode())
+        elif self.path.startswith("/api/loaded"):
+            STATE["loaded"] = bool(req.get("on", True))
+            STATE["log"].appendleft("工件锁 → " + ("锁定" if STATE["loaded"] else "解除"))
+            self._send(200, json.dumps({"ok": True, "loaded": STATE["loaded"]}).encode())
         elif self.path.startswith("/api/log"):
             STATE["log"].appendleft(str(req.get("t", "")))
             self._send(200, json.dumps({"ok": True}).encode())
@@ -210,8 +247,23 @@ def main() -> int:
     try:
         ThreadingHTTPServer(("127.0.0.1", a.http_port), Handler).serve_forever()
     except OSError as exc:
-        print(f"[gripper] 端口 {a.http_port} 不可用：{exc}（可能已有实例）")
-        return 0
+        import urllib.request
+        url = f"http://127.0.0.1:{a.http_port}/api/state"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+            build = info.get("build")
+            if build == BUILD:
+                print(f"[gripper] 已有**同版本**实例在跑，直接使用：{url.replace('/api/state','/')}")
+                print(f"[gripper] 版本 {build}；如需重启：pkill -f 'scripts/gripper_page.py' 后再启动")
+                return 0
+            print(f"[gripper] 端口 {a.http_port} 被**旧版本**实例占用（build={build!r}，当前 {BUILD}）")
+            print("[gripper] 旧实例在服务旧代码，先结束它：pkill -f 'scripts/gripper_page.py'")
+            return 3
+        except Exception:  # noqa: BLE001
+            print(f"[gripper] 端口 {a.http_port} 被占用且探测不到接口（{exc}）")
+            print("[gripper] 先结束占用进程：pkill -f 'scripts/gripper_page.py'")
+            return 3
     return 0
 
 

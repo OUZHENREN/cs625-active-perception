@@ -79,6 +79,23 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 RECOVER_SH = str(SCRIPTS_DIR / "recover_control.sh")
 HEALTH_PY = str(SCRIPTS_DIR / "control_health.py")
 CHUNK_PY = str(SCRIPTS_DIR / "execute_assembly_chunks.py")
+
+# 负载工况跟踪（2026-12-15）：决定执行器绝对力矩上限与机器人负载补偿
+_PAYLOAD = {"profile": "empty"}
+PAYLOAD_SWITCH_PHASES = {"grasp": "workpiece", "release": "empty"}
+
+
+def switch_payload(profile: str) -> bool:
+    """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
+    if _PAYLOAD["profile"] == profile:
+        return True
+    run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
+                          "--profile", profile], capture_output=True, text=True, timeout=120)
+    ok = run.returncode == 0
+    print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-120:]}")
+    if ok:
+        _PAYLOAD["profile"] = profile
+    return ok
 VERIFY_PY = str(SCRIPTS_DIR / "verify_pose.py")
 # Goals are sent to a controller that may be inactive even though the driver and
 # the action server are up; give the operator a bounded, named failure instead of
@@ -785,6 +802,7 @@ class Runner(Node):
         bridge is a Windows PowerShell script, so a sim run would quietly actuate
         the physical gripper while the arm moved in Gazebo.
         """
+        command += ["--payload-profile", _PAYLOAD["profile"]]
         if self.world == "sim":
             return self._sim_gripper(command, value)
         args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -1335,6 +1353,7 @@ class Runner(Node):
             command += ["--max-joint-speed", str(float(max_joint_speed))]
         if self.action_name:
             command += ["--action", self.action_name]
+        command += ["--payload-profile", _PAYLOAD["profile"]]
         if self.world == "sim":
             # Gazebo on a CPU renderer advances slower than wall time: give the
             # trajectory the extra wall-clock budget it actually needs.
@@ -1406,6 +1425,7 @@ class Runner(Node):
         time out - the simulation only needs the two controllers that move the arm
         and the gripper to be active.
         """
+        command += ["--payload-profile", _PAYLOAD["profile"]]
         if self.world == "sim":
             return self._ensure_sim_control_ready()
         # 2026-11-24 性能：control_health.py --fix 实测 6.8 s，原来每段/每条笛卡尔腿
@@ -2846,6 +2866,9 @@ def main() -> int:
         notify_recorder(phase_name, "exec")
 
     def step(name: str, ok: bool, detail: str = "") -> None:
+        # 抓取成功后切带件档、释放成功后切空载档（所有者 2026-12-15 要求接进任务程序）
+        if ok and not plan_only and cfg.world == "real" and name in PAYLOAD_SWITCH_PHASES:
+            switch_payload(PAYLOAD_SWITCH_PHASES[name])
         record.append({"phase": name, "ok": ok, "detail": detail,
                        "tcp": current_tcp().round(4).tolist(),
                        "plan_only": plan_only})

@@ -100,6 +100,16 @@ SAFE_TRANSIT_PHASES = (
 EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占用）
 
 
+# 绝对力矩上限按负载工况分档（所有者 2026-12-15 批准 C 方案）：
+#   空载 25 N·m（原口径）；带件 30 N·m（16.26 kg 工件吊在伸出工具上，静态 Σ|effort|≈25，原上限一动即触发）
+EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 30.0}
+
+
+def effort_absolute_cap(profile: str) -> float:
+    """按负载工况返回绝对力矩上限；未知工况按空载（更严）。"""
+    return EFFORT_ABS_LIMIT_NM.get((profile or "empty").lower(), EFFORT_ABS_LIMIT_NM["empty"])
+
+
 def compute_effort_ceiling(
     max_effort: float,
     max_effort_rise: float,
@@ -468,9 +478,13 @@ def build_parser() -> argparse.ArgumentParser:
              "高出该值并连续确认即取消。适合姿态本身就让静态力矩很高的场合"
              "（2026-12-01 实测：平放 9.6、倾斜 21.8）。0 表示不启用，改用绝对阈值")
     parser.add_argument(
-        "--max-effort", type=float, default=25.0,
-        help="力矩看门狗：6 轴 |effort| 之和超过该值并连续确认即取消轨迹（默认 25；"
-             "正常换位约 10–20，2026-12-01 卡死时为 46）")
+        "--max-effort", type=float, default=None,
+        help="力矩看门狗：6 轴 |effort| 之和超过该值并连续确认即取消轨迹。"
+             "不给时按 --payload-profile 取 25（空载）/ 30（带件）；"
+             "显式给值则以显式值为准（正常换位约 10–20，2026-12-01 卡死时为 46）")
+    parser.add_argument(
+        "--payload-profile", default="empty", choices=["empty", "workpiece"],
+        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=30 N·m）")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")

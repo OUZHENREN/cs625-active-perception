@@ -115,6 +115,8 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--execute", action="store_true", help="真正移动并记录")
     parser.add_argument("--tcp", help="覆盖目标 TCP，格式 x,y,z（m）")
+    parser.add_argument("--payload-profile", default="empty", choices=["empty", "workpiece"],
+                        help="负载工况：决定执行器的绝对力矩上限（empty=25 N·m，workpiece=30 N·m）")
     parser.add_argument("--max-joint-speed", type=float, default=0.02,
                         help="关节速度上限（默认 0.02 rad/s，接近类慢速）")
     parser.add_argument("--pose-file", default=None,
@@ -163,7 +165,8 @@ def main() -> int:
             return 0
         run = subprocess.run(
             [sys.executable, str(EXECUTOR), str(plan),
-             "--max-joint-speed", str(args.max_joint_speed)],
+             "--max-joint-speed", str(args.max_joint_speed),
+             "--payload-profile", str(args.payload_profile)],
             capture_output=True, text=True, timeout=3600)
         for line in (run.stdout or "").strip().splitlines()[-8:]:
             print("  " + line)

@@ -20,14 +20,23 @@ def _load_module():
     return mod
 
 
-def test_max_effort_option_exists_with_safe_default():
-    match = re.search(r'"--max-effort",\s*type=float,\s*default=([0-9.]+)', SOURCE)
+def test_max_effort_defaults_follow_the_payload_profile():
+    """2026-12-15 起默认值按负载工况分档：空载 25 / 带件 30（所有者批准的 C 方案）。
+
+    显式 ``--max-effort`` 仍然优先；这里只钉住"不给值时落在安全区间"这一条。
+    """
+    match = re.search(r'"--max-effort",\s*type=float,\s*default=(\w+)', SOURCE)
     assert match, "--max-effort 参数缺失"
-    default = float(match.group(1))
-    assert 20.0 <= default <= 30.0, (
-        f"默认阈值 {default} 不在 20–30 之间：太低会误停（正常换位 10–20），"
-        "太高则失去保护意义（卡死 46 才被机器人自身拦下）"
-    )
+    assert match.group(1) == "None", "默认值应交给 --payload-profile 决定，而不是写死"
+    mod = _load_module()
+    for profile in ("empty", "workpiece"):
+        cap = mod.effort_absolute_cap(profile)
+        assert 20.0 <= cap <= 30.0, (
+            f"{profile} 工况默认阈值 {cap} 不在 20–30 之间：太低会误停（正常换位 10–20），"
+            "太高则失去保护意义（卡死 46 才被机器人自身拦下）"
+        )
+    assert mod.effort_absolute_cap("empty") == 25.0
+    assert mod.effort_absolute_cap("workpiece") == 30.0
 
 
 def test_watchdog_requires_consecutive_samples_and_waits_for_cancel():

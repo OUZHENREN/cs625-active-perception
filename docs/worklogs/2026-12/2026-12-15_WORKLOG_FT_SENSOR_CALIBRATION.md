@@ -351,3 +351,33 @@ m  = 6.390 kg                    （0.3% 内一致）
 
 改进方案：接触后**先退 1 mm 作为零点**；换**刚性平台 + 薄弹性垫**（或用工件本体）复测；
 每位置重复 3 次取 σ。脚本已加 `--pre-lift-mm`，退让零点待加 `--retract-after-contact-mm`。
+
+## 14:44 事故：工件从夹爪掉落（我发的 init 导致）
+
+**现象**：工件挂在爪上时，我为"验证安全锁"依次 POST `close / grip / init`；
+`init` 当时**不在锁名单**里 → 夹爪重新初始化并全闭（位置 50 → 0）→ 工件掉落。
+力读数：**158.8 N（16.2 kg，带件）→ 65 N（6.6 kg，空爪）**，确认已掉落。Fy 出现 20 N 异常分量。
+
+**真因**：验证方法违规——**用真实危险命令去检验安全锁**；且名单靠枚举，漏了 `init`。
+
+**已改**（`scripts/gripper_page.py`）：
+- `loaded=True` 时除 `status` 外**全部动作拒绝**（close/grip/init/open/home/pos/jog）
+- `close/grip/init` **永久拒绝**（与解锁无关）
+- COM9 串行化 + 1 s 状态缓存（原来轮询互相抢串口，导致按钮无响应）
+
+**手册**：已写入 §90（症状/真因/确认命令/处置/预防）。
+
+## 14:52 方案 C 落地：力矩绝对上限按负载分档（25 / 30 N·m）
+
+带件 16.26 kg 挂在伸出工具上时静态 Σ|τ|≈25.1，原绝对上限 25.0 → J4 转动"一动即被拒"。
+所有者选 C：**写进执行器参数，不做临时放宽**。
+
+| 改动 | 内容 |
+|---|---|
+| `execute_assembly_chunks.py` | `EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 30.0}` + `effort_absolute_cap()`；新增 `--payload-profile {empty,workpiece}`；`--max-effort` 默认改为"按工况取"，显式给值仍优先 |
+| `goto_tool_change_pose.py` | 透传 `--payload-profile` |
+| `run_pick_and_place.py` | 模块级 `_PAYLOAD` 跟踪；`_exec_chunk` 每段带 `--payload-profile`；**`grasp` 成功后切 `workpiece`、`release` 成功后切 `empty`**（调 `set_payload.py`） |
+| 文档 | `safety_zones_and_gates.md` §⑦ 加分档行；`agent_memory.md` 常量表加"空载 25 / 带件 30" |
+| 测试 | `test/test_effort_payload_profile.py` 5 项（分档、未知工况回落 25、大小写、相对阈值取严） |
+
+`pytest test/test_effort_payload_profile.py` → 5 passed。
