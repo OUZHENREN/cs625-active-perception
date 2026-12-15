@@ -433,11 +433,14 @@ class EffortBars(QtWidgets.QWidget):
 
 
 class WrenchChart(QtWidgets.QWidget):
-    """六维力曲线：六条不同颜色的轨迹，带 0 轴与图例；无传感器时显示"未采集"。"""
+    """六维力曲线：**左右分栏**——左=力(N)，右=力矩(N·m)，各自独立缩放。
+
+    上下分栏会让每一栏太矮；左右分栏高度不变、宽度各半，读数用大号字直接写在栏顶。
+    """
 
     AXES = (("Fx", "#e05252"), ("Fy", "#4ec27a"), ("Fz", "#4a90d9"),
             ("Mx", "#d6a52f"), ("My", "#b07ad6"), ("Mz", "#2fd6c9"))
-    WINDOW = 300          # 保留最近 300 个采样点
+    WINDOW = 300
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -460,46 +463,59 @@ class WrenchChart(QtWidgets.QWidget):
     def paintEvent(self, event) -> None:            # noqa: N802
         painter = QtGui.QPainter(self)
         painter.fillRect(self.rect(), QtGui.QColor("#0a0f14"))
-        font = painter.font()
-        font.setPointSizeF(8.0)
-        painter.setFont(font)
         width, height = self.width(), self.height()
         if not self._have_data:
             painter.setPen(QtGui.QColor("#465866"))
-            painter.drawText(10, height // 2, "等待 /ft_sensor/wrench …（任务①会拉起驱动）")
-            self._draw_legend(painter, width)
+            font = painter.font(); font.setPointSizeF(9.0); painter.setFont(font)
+            painter.drawText(12, height // 2, "等待 /ft_sensor/wrench …（任务①会拉起驱动）")
             painter.end()
             return
-        values = [abs(v) for series in self._series.values() for v in series] or [1.0]
-        peak = max(1e-3, max(values))
-        left, right, top, bottom = 8, width - 8, 8, height - 16
-        mid = (top + bottom) / 2
-        painter.setPen(QtGui.QPen(QtGui.QColor("#22303c"), 1))
-        painter.drawLine(left, int(mid), right, int(mid))
-        for name, colour in self.AXES:
-            series = self._series[name]
-            if len(series) < 2:
-                continue
-            path = QtGui.QPainterPath()
-            for index, value in enumerate(series):
-                x = left + (right - left) * index / max(1, self.WINDOW - 1)
-                y = mid - (bottom - top) / 2 * (value / peak)
-                path.moveTo(x, y) if index == 0 else path.lineTo(x, y)
-            painter.setPen(QtGui.QPen(QtGui.QColor(colour), 1.3))
-            painter.drawPath(path)
-        painter.setPen(QtGui.QColor("#5d7284"))
-        painter.drawText(left, height - 4, f"峰值 {peak:.1f}")
-        self._draw_legend(painter, width)
+
+        colours = dict(self.AXES)
+        groups = ((0, width // 2 - 6, "力 N", ("Fx", "Fy", "Fz"), 1.0),
+                  (width // 2 + 6, width, "力矩 N·m", ("Mx", "My", "Mz"), 0.2))
+        painter.setPen(QtGui.QPen(QtGui.QColor("#1f2c39"), 1))
+        painter.drawLine(width // 2, 8, width // 2, height - 8)
+
+        for left, right, title, keys, floor in groups:
+            painter.setPen(QtGui.QColor("#5d7284"))
+            font = painter.font(); font.setPointSizeF(8.0); font.setBold(False); painter.setFont(font)
+            painter.drawText(left + 8, 14, title)
+            # 大号当前值：一行三个
+            font.setPointSizeF(12.0); font.setBold(True); painter.setFont(font)
+            span = (right - left - 16) / 3.0
+            for i, name in enumerate(keys):
+                value = float((self._latest or {}).get(name, 0.0))
+                painter.setPen(QtGui.QColor(colours[name]))
+                painter.drawText(int(left + 8 + i * span), 36, f"{name} {value:+.2f}")
+            # 独立缩放
+            values = [abs(v) for name in keys for v in self._series[name]] or [1.0]
+            peak = max(floor, max(values) * 1.2)
+            top, bottom = 46, height - 12
+            mid = (top + bottom) / 2.0
+            half = (bottom - top) / 2.0
+            painter.setPen(QtGui.QPen(QtGui.QColor("#22303c"), 1))
+            painter.drawLine(left + 8, int(mid), right - 22, int(mid))
+            n = max(1, self.WINDOW - 1)
+            for name in keys:
+                series = self._series[name]
+                if len(series) < 2:
+                    continue
+                path = QtGui.QPainterPath()
+                for index, value in enumerate(series):
+                    px = left + 8 + (right - left - 30) * index / n
+                    py = mid - half * (value / peak)
+                    path.moveTo(px, py) if index == 0 else path.lineTo(px, py)
+                painter.setPen(QtGui.QPen(QtGui.QColor(colours[name]), 1.4))
+                painter.drawPath(path)
+            font.setPointSizeF(7.5); font.setBold(False); painter.setFont(font)
+            painter.setPen(QtGui.QColor("#4a5b6b"))
+            painter.drawText(right - 30, int(mid) - 4, f"±{peak:.1f}")
         painter.end()
 
     def _draw_legend(self, painter: QtGui.QPainter, width: int) -> None:
-        x = width - 330
-        for name, colour in self.AXES:
-            painter.setPen(QtGui.QColor(colour))
-            value = (self._latest or {}).get(name)
-            text = name if value is None else f"{name} {float(value):+.2f}"
-            painter.drawText(x, 12, text)
-            x += 56
+        """保留接口（旧代码可能调用）；数值已在栏顶大字显示。"""
+        return
 
 
 class TcpGripLabel(QtWidgets.QLabel):
@@ -1620,7 +1636,7 @@ class EfficiencyTab(QtWidgets.QWidget):
 
         # 4:1:1 的竖向权重：相机行 ~1065 px（1280×960 按原生像素显示），
         # 力矩/六维力各约 267 px，底行固定 320 px。
-        right_layout.addWidget(camera_row, 4)
+        right_layout.addWidget(camera_row, 3)
         # 2026-12-15 所有者：夹爪控制放在视觉指标下方；机械臂自带力矩曲线不再使用
         right_layout.addWidget(self.gripper_box, 0)
         self.wrench_chart = WrenchChart()
@@ -1634,7 +1650,7 @@ class EfficiencyTab(QtWidgets.QWidget):
         if self._probe:
             self._ft_thread = threading.Thread(target=self._ft_loop, daemon=True)
             self._ft_thread.start()
-        right_layout.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 1)
+        right_layout.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 2)
 
         self.results = QtWidgets.QTableWidget(0, 6)
         self.results.setHorizontalHeaderLabels(["时间", "成功", "时长 s", "卡滞", "力峰值", "备注"])
