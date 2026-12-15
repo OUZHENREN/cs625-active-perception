@@ -235,14 +235,19 @@ input[type=checkbox]{transform:scale(1.15);margin-right:5px}
  <div class=mid>
   <div class=card>
    <div class=legend>
+    <span style="color:#94a3b8">力 (N)：</span>
     <span style="color:#f87171"><i class=dot style="background:#f87171"></i>Fx</span>
     <span style="color:#4ade80"><i class=dot style="background:#4ade80"></i>Fy</span>
     <span style="color:#60a5fa"><i class=dot style="background:#60a5fa"></i>Fz</span>
+   </div>
+   <canvas id=cvf></canvas>
+   <div class=legend style="margin-top:6px">
+    <span style="color:#94a3b8">力矩 (N·m)：</span>
     <span style="color:#fbbf24"><i class=dot style="background:#fbbf24"></i>Mx</span>
     <span style="color:#a78bfa"><i class=dot style="background:#a78bfa"></i>My</span>
     <span style="color:#22d3ee"><i class=dot style="background:#22d3ee"></i>Mz</span>
    </div>
-   <canvas id=cv></canvas>
+   <canvas id=cvm></canvas>
   </div>
   <div class=card>
    <div class=k style="color:#94a3b8;font-size:12px">统计（最近 10 s）</div>
@@ -291,21 +296,25 @@ async function tick(){
  recst.textContent = s.recording? ('记录中 '+s.rec_rows+' 行'):'未记录';
  H=s.history||[]; draw();
 }
-function draw(){
- const cv=document.getElementById('cv'), g=cv.getContext('2d');
- const W=cv.clientWidth||600, Hh=cv.clientHeight||300;
+function drawSeries(cv, keys, cols){
+ const g=cv.getContext('2d');
+ const W=cv.clientWidth||400, Hh=cv.clientHeight||150;
  if(cv.width!==W) cv.width=W; if(cv.height!==Hh) cv.height=Hh;
  g.clearRect(0,0,W,Hh);
  if(!H.length) return;
  let mn=1e9,mx=-1e9;
- for(const p of H) for(let i=1;i<=6;i++){ if(p[i]<mn)mn=p[i]; if(p[i]>mx)mx=p[i]; }
- if(mx-mn<1){mx=mn+1}
- const cols=['#f87171','#4ade80','#60a5fa','#fbbf24','#a78bfa','#22d3ee'];
- for(let i=0;i<6;i++){ g.strokeStyle=cols[i]; g.lineWidth=1.4; g.beginPath();
-  H.forEach((p,k)=>{ const x=k/(H.length-1||1)*W, y=Hh-(p[i+1]-mn)/(mx-mn)*Hh; k?g.lineTo(x,y):g.moveTo(x,y); });
-  g.stroke(); }
+ for(const p of H) for(const k of keys){ if(p[k]<mn)mn=p[k]; if(p[k]>mx)mx=p[k]; }
+ if(mx-mn<1e-6){mx=mn+1e-6}
+ const pad=(mx-mn)*0.08; mn-=pad; mx+=pad;
+ keys.forEach((k,i)=>{ g.strokeStyle=cols[i]; g.lineWidth=1.4; g.beginPath();
+  H.forEach((p,j)=>{ const x=j/(H.length-1||1)*W, y=Hh-(p[k]-mn)/(mx-mn)*Hh; j?g.lineTo(x,y):g.moveTo(x,y); });
+  g.stroke(); });
  g.fillStyle='#94a3b8'; g.font='11px system-ui';
- g.fillText(mx.toFixed(1),4,12); g.fillText(mn.toFixed(1),4,Hh-4);
+ g.fillText(mx.toFixed(2),4,12); g.fillText(mn.toFixed(2),4,Hh-4);
+}
+function draw(){
+ drawSeries(document.getElementById('cvf'), [1,2,3], ['#f87171','#4ade80','#60a5fa']);
+ drawSeries(document.getElementById('cvm'), [4,5,6], ['#fbbf24','#a78bfa','#22d3ee']);
 }
 async function post(url,body){ const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}); return r.json(); }
 async function tare(){ if(!document.getElementById('idle').checked){alert('请先勾选「空载且静止」');return}
@@ -456,8 +465,18 @@ def main() -> int:
     SOURCE[0], SOURCE[1], SOURCE[2] = src, a.port, a.baud
     if src != "none":
         start_reader(src, a.port, a.baud)
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", a.http_port)) == 0:
+            print(f"[ft] 端口 {a.http_port} 已有实例在跑，直接复用：http://127.0.0.1:{a.http_port}/")
+            return 0
     print(f"[ft] 页面 http://127.0.0.1:{a.http_port}/   数据源={src}")
-    ThreadingHTTPServer(("127.0.0.1", a.http_port), Handler).serve_forever()
+    try:
+        ThreadingHTTPServer(("127.0.0.1", a.http_port), Handler).serve_forever()
+    except OSError as exc:
+        print(f"[ft] 端口 {a.http_port} 绑定失败：{exc}（已有实例在跑就忽略）")
+        return 0
     return 0
 
 
