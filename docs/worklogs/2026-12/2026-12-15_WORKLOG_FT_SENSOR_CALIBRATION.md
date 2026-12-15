@@ -628,3 +628,24 @@ LSP 代码导航实际未加载。
 **以后升级 DSH 的顺序**（三件事一起做，缺一不可）：
 `npm i -g @deepseek-ai/dsh@<新版本>` → 改 `~/.cs625_local.env` 的 `CS625_DSH_VERSION`
 → 把本地 bundle 的依赖改到同一版本并重装（`dsh plugin --profile web add file:…`）。
+
+## 22:45 重启结果与教训：不要在 DSH 内部编排自杀式重启
+
+**时间线（进程与日志核对）**：
+- 22:33 从会话里排的延时重启（`/tmp/restart_dsh.sh`，sleep 180）；
+- 22:36:47 该脚本按计划 `kill -TERM 52641`，日志只写到这一行就中断；
+- **脚本本身随后被杀**：它是 DSH 工具进程的后代，DSH 退出时清理自己的子进程，`setsid` 也挡不住；
+  所以新实例没有由脚本拉起，页面断了约 3.5 分钟；
+- 22:40:17 任务 ⑥ 的启动分支拉起新实例（pid 62566，`PPID=/init`、
+  `dsh web --no-open --port 3080`、日志仍是 `runtime/logs/dsh_web.log`），token 自动打开，会话恢复。
+
+**验证（新实例）**：
+| 检查 | 结果 |
+|---|---|
+| `grep -c "disabling profile plugin row" runtime/logs/dsh_web.log` | **0**（改前基线 24，已存 `dsh_web.pre-lsp-fix.log`） |
+| profile 内 `@deepseek-ai/dsh-lsp/package.json` | `0.3.0-rc.2` |
+| LSP 端到端 | `lsp` 的 `goToDefinition` 实测：`scripts/run_task.py:344` → `:94:5`（`def merge_configs`） |
+
+**教训（已写进任务 ⑥ 的说明）**：重启不能在 DSH 内部用后台脚本编排——DSH 退出会连带清理自己的子进程。
+正确顺序是 **先结束 3080 上的 dsh 进程（或在其终端 Ctrl+C），再点任务 ⑥**；任务在没有实例时才启动，
+并且用的是 `~/.cs625_local.env` 里固定的 `CS625_DSH_VERSION=0.3.0-rc.2`。
