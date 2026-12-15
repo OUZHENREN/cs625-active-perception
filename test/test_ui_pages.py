@@ -73,3 +73,13 @@ def test_zero_calibration_file_is_consumable() -> None:
     cfg = json.loads((ROOT / "config" / "real" / "ft_sensor_calibration.json").read_text(encoding="utf-8"))
     assert 6.0 < cfg["tool_mass_kg"] < 6.8   # 与 6.409 kg 配置值同量级
     assert cfg["force_residual_rms_n"] < 2.0
+
+
+def test_rated_ranges_match_the_manual() -> None:
+    """额定量程必须与手册 p5/p11 一致（500/500/700 N、18/18/18 N·m）。"""
+    cfg = json.loads((ROOT / "config" / "real" / "ft_sensor_calibration.json").read_text(encoding="utf-8"))
+    assert cfg["rated_force_n"] == [500.0, 500.0, 700.0]
+    assert cfg["rated_torque_nm"] == [18.0, 18.0, 18.0]
+    mod = _load("ft_page")
+    mod.load_rated(str(ROOT / "config" / "real" / "ft_sensor_calibration.json"))
+    assert mod.STATE["rated_f"] == [500.0, 500.0, 700.0]

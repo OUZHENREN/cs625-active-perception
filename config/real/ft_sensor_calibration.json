@@ -59,5 +59,16 @@
     -0.2,
     108.9
   ],
-  "cog_agreement_mm": 6.0
+  "cog_agreement_mm": 6.0,
+  "rated_force_n": [
+    500.0,
+    500.0,
+    700.0
+  ],
+  "rated_torque_nm": [
+    18.0,
+    18.0,
+    18.0
+  ],
+  "rated_source": "KWR75 用户手册 p5 / p11：Fx,Fy 500 N；Fz 700 N；Mx,My,Mz 18 N·m"
 }

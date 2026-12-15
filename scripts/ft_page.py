@@ -42,10 +42,26 @@ STATE = {
     "frames": 0, "bad": 0, "resyncs": 0, "rate_hz": 0.0,
     "range_pct": 0.0, "t0": time.time(),
     "history": deque(maxlen=600), "recording": False, "rec_rows": 0,
+    "rated_f": [500.0, 500.0, 700.0], "rated_m": [18.0, 18.0, 18.0],
 }
 LOCK = threading.Lock()
 REC_FILE: pathlib.Path | None = None
 REC_FH = None
+
+
+def load_rated(path: str | None) -> None:
+    """读取额定量程写入 STATE（手册 p5/p11：500/500/700 N、18/18/18 N·m）。"""
+    if not path:
+        return
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    rf = d.get("rated_force_n"); rm = d.get("rated_torque_nm")
+    if rf and len(rf) == 3:
+        STATE["rated_f"] = [float(v) for v in rf]
+    if rm and len(rm) == 3:
+        STATE["rated_m"] = [float(v) for v in rm]
 
 
 def load_zero(path: str | None) -> list[float] | None:
@@ -104,8 +120,9 @@ def reader(port: str, baud: int) -> None:
                                                 tuple(adj[:3]) + tuple(adj[3:]))
                         fr = [abs(v) for v in adj[:3]]
                         mm = [abs(v) for v in adj[3:]]
-                        pct = max(fr[0] / 500, fr[1] / 500, fr[2] / 700,
-                                  mm[0] / 18, mm[1] / 18, mm[2] / 18) * 100.0
+                        rf = STATE["rated_f"]; rm = STATE["rated_m"]
+                        pct = max(fr[0] / rf[0], fr[1] / rf[1], fr[2] / rf[2],
+                                  mm[0] / rm[0], mm[1] / rm[1], mm[2] / rm[2]) * 100.0
                         STATE["range_pct"] = pct
                         if STATE["recording"] and REC_FH is not None:
                             REC_FH.write(",".join(f"{v:.6f}" for v in f["raw"]) + "\n")
@@ -316,6 +333,7 @@ def main() -> int:
     global REC_FILE
     if a.record:
         REC_FILE = pathlib.Path(a.record)
+    load_rated(a.zero_json)
     z = load_zero(a.zero_json)
     if z is not None:
         with LOCK:
