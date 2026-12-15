@@ -557,3 +557,43 @@ SIL 结果：`97 N/mm → 9 周期 0.049 mm 4.74 N`；`20 N/mm → 37 周期 0.2
 
 **TODO**：勾掉 3 项（⑦b 页面收尾、静态接触试验、负载切换接线）并 `--tidy` 归入「九、本周已完成」；
 新增 3 项未完成：环境模型台面高度守卫、带件非竖直动作防护、插入段力矩主导验证。
+
+## 22:25 DSH 启动问题收口：任务 ⑥ 固定版本、禁用裸 npx
+
+**现象**（11-07 起反复）：VS Code 任务 ⑥ 有时候起不来，日志要么
+`ETARGET No matching version found for @deepseek-ai/dsh@*`，要么 `EADDRINUSE`。
+
+**真因（用 npm 自身解析器复现，不采信二手结论）**：
+- npm 11 的 `npx @deepseek-ai/dsh` 把裸包名解析成 range `*`（不是 tag `latest`）：
+  `npa('@deepseek-ai/dsh')` → `type=range fetchSpec=*`；
+- registry 里该包 **53 个版本全部是预发布**（0.2.1-rc… / 0.3.0-rc.2），semver 的 `*`
+  不匹配预发布 → `pacote.manifest('@deepseek-ai/dsh')` → `ETARGET ...@*`；
+- 对照：`@latest` 与 `@0.3.0-rc.2` 都能正常解析（`latest = next = 0.3.0-rc.2`）。
+  以前"能启动"只是因为 npx 缓存树里已有旧版本时走了跳过解析的分支，换机器/清缓存/首次联网必失败；
+- 第二个诱因：上一轮把后备分支改成 `@latest` 后，12 月静默升级到 0.3.0-rc.2，
+  而 profile 里 5 个 bundle 与本地 LSP bundle 仍声明 0.2.2-rc.5 →
+  启动日志 `disabling profile plugin row "local-lsp-seam/local-lsp-stdio/local-lsp-tool"`，
+  LSP 代码导航实际被禁用（升级把插件甩在后面的典型后果）。
+
+**修复**：
+- `.vscode/tasks.json` 任务 ⑥ 的 `dsh_cmd()`：
+  1) 先 source `~/.nvm/nvm.sh`，优先全局 `dsh`；
+  2) 全局版本与固定版本不一致时打印对齐命令（`npm install -g @deepseek-ai/dsh@<版本>`）；
+  3) 只有没有全局 dsh 时才用 `npx -y @deepseek-ai/dsh@<固定版本>`；
+  4) **任何分支都不再发裸包名**，从根上消除 ETARGET；
+  5) 启动时打印实际运行时版本。
+- 任务开头 source `~/.cs625_local.env`；该文件新增
+  `export CS625_DSH_VERSION=0.3.0-rc.2`（固定当前已验证可用的运行时）。
+
+**验证**（都在本机实测）：
+| 场景 | 结果 |
+|---|---|
+| 最小 PATH（模拟任务环境，无 node/npx）+ 固定版本正确 | 解析为 `dsh web` |
+| 固定版本临时写 9.9.9 | 打印"全局 0.3.0-rc.2 ≠ 固定 9.9.9"及对齐命令 |
+| 假 HOME（无全局 dsh）+ 固定版本 | 解析为 `npx -y @deepseek-ai/dsh@0.3.0-rc.2 web` |
+| 任务整体（3080 已运行） | `已在运行：3080`，复用并 exit 0 |
+| `bash -n` | 通过 |
+
+**遗留**：本地 LSP bundle（`~/.local/share/dsh-bundles/lsp/package.json`）仍依赖
+`@deepseek-ai/dsh-lsp@0.2.2-rc.5` 等三个包，在 0.3.0-rc.2 下被禁用。要恢复 LSP 需把
+bundle 重建为 0.3.0-rc.2 并重装（要重启 DSH，当前页面会断开），已列入 TODO 待决策。
