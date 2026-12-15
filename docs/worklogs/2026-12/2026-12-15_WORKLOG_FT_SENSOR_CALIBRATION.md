@@ -679,3 +679,20 @@ LSP 代码导航实际未加载。
 **切换**：所有者选自动——用独立 systemd 瞬时单元（`systemd-run --user`）定时切换，
 不随 DSH 退出中断（上次教训：DSH 退出会清理自己的子进程）；失败自动回退旧运行时。
 回滚方法：`nvm alias default 24.21.0`（旧 runtime 与 bundle 0.3.1 都还在）。
+
+## 23:05 运行时切换完成（自动 systemd 切换，已验证）
+
+`/tmp/dsh_cutover.log`：
+```
+23:04:35 cutover start (new runtime node 24.24.0 / dsh 0.3.0-rc.2)
+23:04:35 stop old instance pid=62566
+23:04:38 new runtime is up
+23:04:38 disabled plugin rows: 0
+23:04:38 browser not opened from service context; click task ⑥
+```
+（`url=none` 是检查早于 token 行落盘；几秒后日志里已有 token，任务 ⑥ 复用已验证 exit 0。）
+
+**切换后实测**：新实例 pid 79167、`node …/v24.24.0/bin/node`、dsh 0.3.0-rc.2；
+启动日志 `disabling profile plugin row` = 0；LSP bundle 0.3.2（pyright 指向 24.24.0）、
+`lsp` 的 `goToDefinition` 实测 `scripts/run_task.py:344 → :94:5`。
+回滚路径未拆：`nvm alias default 24.21.0` + 旧全局运行时 + bundle 0.3.1 都还在。
