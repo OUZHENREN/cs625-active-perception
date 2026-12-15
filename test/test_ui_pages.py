@@ -62,3 +62,14 @@ def test_pitfall_document_covers_the_dangerous_points() -> None:
     text = (ROOT / "docs" / "reference" / "ft_sensor_calibration_pitfalls.md").read_text(encoding="utf-8")
     for token in ("460800", "28 字节", "9.80665", "对角", "SenserLinker", "断电重启"):
         assert token in text
+
+
+def test_zero_calibration_file_is_consumable() -> None:
+    """零点标定文件必须能被页面解析成 6 个数。"""
+    mod = _load("ft_page")
+    z = mod.load_zero("config/real/ft_sensor_calibration.json")
+    assert z is not None and len(z) == 6
+    assert abs(z[1] + 69.64) < 1.0          # Y 通道的大偏置
+    cfg = json.loads((ROOT / "config" / "real" / "ft_sensor_calibration.json").read_text(encoding="utf-8"))
+    assert 6.0 < cfg["tool_mass_kg"] < 6.8   # 与 6.409 kg 配置值同量级
+    assert cfg["force_residual_rms_n"] < 2.0

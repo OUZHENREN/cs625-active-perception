@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """六维力传感器检测页面（单文件 Web UI，端口默认 7810）。
 
+单位口径（2026-12-15 实测）：设备输出的是 **N / N·m**（不是手册写的 kg）。
+  依据：工具竖直姿态下 Fz≈60.2，等于 6.14 kgf；倾 20° 后 ΔFy≈−21.3≈60·sin20°。
+  页面据此直接显示 N，kg 仅由 N/9.80665 反算作参考。
+
 设计原则（针对 docs/reference/ft_sensor_calibration_pitfalls.md）：
   · 波特率/校验/解码方式在页面上显式显示，避免"用错波特率/解码"看不出原因
   · 同时显示 原始(kg) 与 换算(N)，并标注 ×9.80665，避免重复换算
@@ -44,6 +48,21 @@ REC_FILE: pathlib.Path | None = None
 REC_FH = None
 
 
+def load_zero(path: str | None) -> list[float] | None:
+    """从标定文件读取零点偏置（F0 3 个 + M0 3 个），共 6 个数。"""
+    if not path:
+        return None
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    f = d.get("zero_force_n") or [0.0] * 3
+    m = d.get("zero_torque_nm") or [0.0] * 3
+    if len(f) != 3 or len(m) != 3:
+        return None
+    return [float(v) for v in list(f) + list(m)]
+
+
 def reader(port: str, baud: int) -> None:
     global REC_FH
     try:
@@ -82,10 +101,9 @@ def reader(port: str, baud: int) -> None:
                         bl = STATE["baseline"] if STATE["use_baseline"] else [0.0] * 6
                         adj = [r - o - b for r, o, b in zip(f["raw"], off, bl)]
                         STATE["history"].append((time.time() - STATE["t0"],) +
-                                                tuple(v * G for v in adj[:3]) +
-                                                tuple(v * G for v in adj[3:]))
-                        fr = [abs(v * G) for v in adj[:3]]
-                        mm = [abs(v * G) for v in adj[3:]]
+                                                tuple(adj[:3]) + tuple(adj[3:]))
+                        fr = [abs(v) for v in adj[:3]]
+                        mm = [abs(v) for v in adj[3:]]
                         pct = max(fr[0] / 500, fr[1] / 500, fr[2] / 700,
                                   mm[0] / 18, mm[1] / 18, mm[2] / 18) * 100.0
                         STATE["range_pct"] = pct
@@ -177,8 +195,8 @@ async function tick(){
  if(s.ok){c.className='badge ok';c.textContent='已连接'}else{c.className='badge bad';c.textContent=s.error||'未连接'}
  fx.textContent=fmt(s.force[0]);fy.textContent=fmt(s.force[1]);fz.textContent=fmt(s.force[2]);
  mx.textContent=fmt(s.torque[0]);my.textContent=fmt(s.torque[1]);mz.textContent=fmt(s.torque[2]);
- fxr.textContent='('+s.raw[0].toFixed(3)+' kg)';fyr.textContent='('+s.raw[1].toFixed(3)+' kg)';fzr.textContent='('+s.raw[2].toFixed(3)+' kg)';
- mxr.textContent='('+s.raw[3].toFixed(3)+' kg·m)';myr.textContent='('+s.raw[4].toFixed(3)+' kg·m)';mzr.textContent='('+s.raw[5].toFixed(3)+' kg·m)';
+ fxr.textContent='('+s.kg[0].toFixed(3)+' kg)';fyr.textContent='('+s.kg[1].toFixed(3)+' kg)';fzr.textContent='('+s.kg[2].toFixed(3)+' kg)';
+ mxr.textContent='('+s.kgm[0].toFixed(3)+' kg·m)';myr.textContent='('+s.kgm[1].toFixed(3)+' kg·m)';mzr.textContent='('+s.kgm[2].toFixed(3)+' kg·m)';
  recs.textContent=s.recording?('记录中 '+s.rec_rows+' 行'):'未记录';
  H=s.history;draw();
 }
@@ -235,8 +253,10 @@ class Handler(BaseHTTPRequestHandler):
                 s = {k: STATE[k] for k in ("ok", "error", "port", "baud", "raw",
                                            "frames", "bad", "resyncs", "rate_hz",
                                            "range_pct", "recording", "rec_rows")}
-                s["force"] = [v * G for v in adj[:3]]
-                s["torque"] = [v * G for v in adj[3:]]
+                s["force"] = adj[:3]                      # 设备本身输出 N / N·m
+                s["torque"] = adj[3:]
+                s["kg"] = [v / G for v in adj[:3]]        # 仅作参考显示
+                s["kgm"] = [v / G for v in adj[3:]]
                 s["tared"] = STATE["tared"] or STATE["use_baseline"]
                 s["history"] = list(STATE["history"])
             self._send(200, json.dumps(s).encode())
@@ -290,10 +310,18 @@ def main() -> int:
     ap.add_argument("--baud", type=int, default=460800)
     ap.add_argument("--http-port", type=int, default=7810)
     ap.add_argument("--record", default=None, help="指定 CSV 路径（可选）")
+    ap.add_argument("--zero-json", default="config/real/ft_sensor_calibration.json",
+                    help="零点偏置文件；存在则启动即扣除")
     a = ap.parse_args()
     global REC_FILE
     if a.record:
         REC_FILE = pathlib.Path(a.record)
+    z = load_zero(a.zero_json)
+    if z is not None:
+        with LOCK:
+            STATE["offset"] = z
+            STATE["tared"] = True
+        print(f"[ft] 已载入零点偏置 {[round(v,2) for v in z]}（来源 {a.zero_json}）")
     if a.port.lower() != "none":
         threading.Thread(target=reader, args=(a.port, a.baud), daemon=True).start()
     else:

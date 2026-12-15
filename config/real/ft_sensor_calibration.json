@@ -1,0 +1,18 @@
+{
+  "source": "2026-12-15 多姿态重力辨识（12 个有效姿态，松开线缆后重测）",
+  "method": "F_s = F0 + lambda*u,  u = R_bs^T*[0,0,-1];  M_s = M0 + r x (F_s - F0)",
+  "units": "设备输出 N / N·m（不是手册写的 kg）；kg 仅由 N/9.80665 反算",
+  "zero_force_n": [0.46, -69.64, 0.23],
+  "zero_torque_nm": [-2.72, 0.02, 0.11],
+  "tool_mass_kg": 6.390,
+  "tool_mass_config_kg": 6.409,
+  "cog_m": [0.0033, 0.0005, 0.0681],
+  "cog_note": "相对传感器原点；沿重力方向的分量弱可观测，且与配置中相对 TCP 的 CoG(108.9 mm) 不可直接比较，勿使用",
+  "force_residual_rms_n": 0.89,
+  "moment_residual_rms_nm": 0.088,
+  "noise_std_n": [0.067, 0.045, 0.052],
+  "noise_std_nm": [0.0033, 0.0057, 0.0022],
+  "frame_rate_hz": 1000,
+  "poses": 12,
+  "date": "2026-12-15"
+}
