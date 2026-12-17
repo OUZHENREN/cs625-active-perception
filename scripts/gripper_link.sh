@@ -21,16 +21,6 @@ set -u
 PS_CMD='C:\Users\Public\hitbot_cmd.ps1'
 PS_BRIDGE='C:\Users\Public\hitbot_bridge.ps1'
 
-have_powershell() { command -v powershell.exe >/dev/null 2>&1; }
-
-bridge_port_open() {
-  # 127.0.0.1:7500 在 WSL 里访问不到 Windows 的 localhost，用 PowerShell 测
-  have_powershell || return 1
-  timeout 20 powershell.exe -NoProfile -Command \
-    "(Test-NetConnection -ComputerName 127.0.0.1 -Port 7500 -InformationLevel Quiet) -eq \$true" \
-    2>/dev/null | tr -d '\r' | grep -qi true
-}
-
 # 2026-12-17：WSL 的 PATH 有时不含 /mnt/c/...，这里按"PATH → 绝对路径"兜底
 if ! command -v powershell.exe >/dev/null 2>&1; then
   for cand in /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
@@ -44,6 +34,17 @@ else
   PSH="powershell.exe"
 fi
 PSH="${PSH:-powershell.exe}"
+
+have_powershell() { [ -n "${PSH:-}" ] && [ -x "${PSH%% *}" ] || command -v "$PSH" >/dev/null 2>&1; }
+
+bridge_port_open() {
+  # 127.0.0.1:7500 在 WSL 里访问不到 Windows 的 localhost，用 PowerShell 测
+  have_powershell || return 1
+  timeout 20 "$PSH" -NoProfile -Command \
+    "(Test-NetConnection -ComputerName 127.0.0.1 -Port 7500 -InformationLevel Quiet) -eq \$true" \
+    2>/dev/null | tr -d '\r' | grep -qi true
+}
+
 
 gripper_status() {
   have_powershell || { echo '{"ok":false,"error":"no powershell"}'; return; }
@@ -62,7 +63,7 @@ start_bridge() {
 
 stop_bridge() {
   have_powershell || return 1
-  timeout 30 powershell.exe -NoProfile -Command \
+  timeout 30 "$PSH" -NoProfile -Command \
     "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { \$_.CommandLine -like '*hitbot_bridge.ps1*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" \
     >/dev/null 2>&1
   sleep 2
