@@ -9,12 +9,19 @@ import argparse, json, subprocess, sys, time
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+try:
+    from wsl_win import powershell_path as _powershell_path
+except Exception:  # noqa: BLE001
+    def _powershell_path():  # type: ignore[misc]
+        return None
+PS_EXE = _powershell_path() or "powershell.exe"   # PATH 缺 /mnt 时也能找到
+
 G = 9.80665
 READ = r"C:\Users\Public\ft_read.ps1"
 
 
 def read_mean(ms=600):
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+    r = subprocess.run([PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", READ, "-Port", "COM7", "-Baud", "460800", "-Ms", str(ms)],
                        capture_output=True, timeout=120)
     d = json.loads(r.stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])

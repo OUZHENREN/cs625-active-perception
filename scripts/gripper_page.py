@@ -17,6 +17,13 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    from wsl_win import powershell_path as _powershell_path
+except Exception:  # noqa: BLE001
+    def _powershell_path():  # type: ignore[misc]
+        return None
+PS_EXE = _powershell_path() or "powershell.exe"   # PATH 缺 /mnt 时也能找到
+
 PS = r"C:\Users\Public\hitbot_cmd.ps1"
 ALLOWED = ("status", "init", "open", "close", "pos", "grip")
 STROKE_MM = 80.0          # Set-Target 允许 0..80
@@ -49,7 +56,7 @@ def run_cmd(cmd: str, value: float | None = None, current: float | None = None) 
 def _run_cmd_locked(cmd: str, value: float | None, current: float | None) -> dict:
     if cmd not in ALLOWED:
         return {"ok": False, "error": f"不支持的命令 {cmd}"}
-    args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PS, "-Cmd", cmd]
+    args = [PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PS, "-Cmd", cmd]
     if value is not None:
         args += ["-Value", str(value)]
     if current is not None:

@@ -739,3 +739,27 @@ glibc 剥离 `LD_*` → rclpy 找不到 ROS 库。
 `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`）；`ft_sensor_node.py` 用它启动流式读取；
 `gripper_link.sh` 同样加 PATH→绝对路径兜底（`PSH` 变量）。
 **验证**：`ft_sensor_node.py --source windows --duration 6` → **176 帧 / 996.8 Hz / 坏帧 0**。
+
+## 2026-12-17 16:20 全任务链体检（19 个任务 + 全部入口脚本）
+
+**体检方式**：解析 `.vscode/tasks.json` 逐条校验脚本存在性/语法；对 19 个 python 入口跑 `--help`；
+跑 `run_task --dry-run`、`teaching_debug --stage 0 --dry-run`、面板 `--smoke`、`pre_commit_check`、
+`stop_all_drivers --dry-run`、`resume_task`（无续跑点分支）；实起 ⑦b/⑦c 页面并读 API。
+
+**发现并修掉的问题（同一个根因：PATH 无 `/mnt/c/...`）**
+| 文件 | 问题 |
+|---|---|
+| `ft_sensor_node.py` | `powershell.exe` 裸调用 → 力传感器启动失败 |
+| `gripper_link.sh` | 同上（`have_powershell` 也测裸名）|
+| `gripper_page.py` / `ft_page.py` / `run_pick_and_place.py` / `ft_axis_check.py` / `ft_gravity_identify.py` | 同上 |
+| `stop_all_drivers.sh` / `sync_worklog.sh` | 同上 |
+
+统一方案：`scripts/wsl_win.py:powershell_path()`（`shutil.which` → `/mnt/c/Windows/System32/WindowsPowerShell/v1.0` 兜底），
+python 侧 `PS_EXE`、shell 侧 `PSH`。
+
+**体检结果**：19 个任务全部可启动；入口 `--help` 19/19 OK；`run_task` 效率 dry-run 打印完整阶段与速度
+（`insert 0.005` 等），`dry run: no motion`；面板 smoke 退出码 0；⑨ 三连通过；⑧ dry-run 只列进程不动；
+⑩ 无续跑点时给出正确提示；⑦b `ok=True adj=[-2.3,20.7,61.9,…]`、⑦c `ok=True pos=0`。
+
+**仍存的两个非阻断项**：① 任务 ③ 名字写"效率模式"但实际调 `teaching_debug --interactive`（示教链）；
+② 场景 apply 时 `workpiece_table` 与模型差 70.2 mm（应用的是 config 值，仅告警）。

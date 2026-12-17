@@ -23,6 +23,14 @@
 #   bash scripts/stop_all_drivers.sh              # 正常收工
 #   bash scripts/stop_all_drivers.sh --dry-run    # 只报告，不动
 set -u
+# 2026-12-17：WSL 的 PATH 有时不含 /mnt/c/...，Windows 侧 exe 按绝对路径兜底
+if ! command -v powershell.exe >/dev/null 2>&1; then
+  for cand in /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe /mnt/c/Windows/System32/powershell.exe; do
+    [ -x "$cand" ] && { PSH="$cand"; break; }
+  done
+fi
+PSH="${PSH:-powershell.exe}"
+
 
 cd "$(dirname "$0")/.." || exit 1
 if [ -f "$HOME/.cs625_local.env" ]; then . "$HOME/.cs625_local.env"; fi
@@ -185,7 +193,7 @@ if [ -f runtime/ft_sensor.pid ]; then
   fi
   [ "$DRY" = "1" ] || rm -f runtime/ft_sensor.pid
 fi
-DRY="$DRY" timeout 30 powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object {\$_.CommandLine -like '*kwr75_stream*'} | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true
+DRY="$DRY" timeout 30 "$PSH" -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object {\$_.CommandLine -like '*kwr75_stream*'} | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true
 
 # 到机器人/相机的连接数：地址来自 ~/.cs625_local.env，禁止硬编码 IP。
 ROBOT_IP="${CS625_ROBOT_IP:-}"

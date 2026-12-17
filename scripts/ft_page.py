@@ -22,6 +22,13 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    from wsl_win import powershell_path as _powershell_path
+except Exception:  # noqa: BLE001
+    def _powershell_path():  # type: ignore[misc]
+        return None
+PS_EXE = _powershell_path() or "powershell.exe"   # PATH 缺 /mnt 时也能找到
+
 G = 9.80665
 COMMAND_STREAM = bytes([0x48, 0xAA, 0x0D, 0x0A])
 COMMAND_STOP = bytes([0x43, 0xAA, 0x0D, 0x0A])
@@ -91,7 +98,7 @@ def push_sample(raw: list[float]) -> None:
 def run_windows(gen: int) -> None:
     global PROC
     try:
-        PROC = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        PROC = subprocess.Popen([PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass",
                                  "-File", STREAM_PS, "-Port", "COM7", "-Baud", "460800"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except Exception as exc:  # noqa: BLE001
@@ -493,7 +500,7 @@ def pick_source(src: str, port: str) -> str:
     if glob.glob("/dev/ttyUSB*") or glob.glob("/dev/ttyACM*"):
         return "serial"
     try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+        r = subprocess.run([PS_EXE, "-NoProfile", "-Command",
                             "[System.IO.Ports.SerialPort]::GetPortNames() -join ','"],
                            capture_output=True, timeout=15)
         ports = r.stdout.decode("utf-8", errors="replace")

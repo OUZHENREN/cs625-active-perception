@@ -19,6 +19,14 @@
 # vault drive is not mounted, this script fails loudly instead of silently
 # skipping the mirror step.
 set -euo pipefail
+# 2026-12-17：WSL 的 PATH 有时不含 /mnt/c/...，Windows 侧 exe 按绝对路径兜底
+if ! command -v powershell.exe >/dev/null 2>&1; then
+  for cand in /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe /mnt/c/Windows/System32/powershell.exe; do
+    [ -x "$cand" ] && { PSH="$cand"; break; }
+  done
+fi
+PSH="${PSH:-powershell.exe}"
+
 
 readonly env_file="${HOME}/.cs625_local.env"
 
@@ -72,7 +80,7 @@ if [[ -z "${destination_directory}" ]]; then
 fi
 
 if [[ ! -d "${destination_directory}" ]]; then
-  # The vault usually lives on a WSL-unmounted Windows drive (G:), so the native
+  # The vault usually lives on a WSL-unmounted Windows drive (H:), so the native
   # path above does not exist inside WSL even though the vault is perfectly
   # reachable.  Rather than failing, hand the copy to Windows PowerShell, which
   # reads the file straight out of the distribution (\\wsl.localhost\...).  The
@@ -106,7 +114,7 @@ if [[ ! -d "${destination_directory}" ]]; then
     } >"${ps1}"
 
     echo "vault drive is not mounted in WSL; copying through Windows PowerShell"
-    if ! powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "${ps1}")" \
+    if ! "$PSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "${ps1}")" \
          | tr -d '\r'; then
       die "PowerShell copy of ${base_name} failed"
     fi

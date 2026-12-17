@@ -62,6 +62,13 @@ from scipy.spatial.transform import Rotation as R
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
 
+try:
+    from wsl_win import powershell_path as _powershell_path
+except Exception:  # noqa: BLE001
+    def _powershell_path():  # type: ignore[misc]
+        return None
+PS_EXE = _powershell_path() or "powershell.exe"   # PATH 缺 /mnt 时也能找到
+
 JOINTS = (
     "shoulder_pan_joint",
     "shoulder_lift_joint",
@@ -818,7 +825,7 @@ class Runner(Node):
         """
         if self.world == "sim":
             return self._sim_gripper(command, value)
-        args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        args = [PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", GRIPPER_PS1, "-Cmd", command]
         if value is not None:
             args += ["-Value", str(value)]
