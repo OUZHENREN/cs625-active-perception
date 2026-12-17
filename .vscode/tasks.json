@@ -20,8 +20,22 @@
       "problemMatcher": []
     },
     {
-      "label": "③ 效率模式 · 调试",
-      "detail": "调试版链路：可分阶段执行、可改速度、可跳静置与门检，产物自动归档到 runtime/debug_runs/。十一月的视觉算法开发与十二月的力控实验都用它。",
+      "label": "③ 效率模式 · 全流程（先 dry-run）",
+      "detail": "真正的效率模式入口：run_task.py --scope load --mode efficient。第一段是【工件粗观测】，不是插槽。默认 --dry-run：只合并配置、过环境门、打印阶段与速度，不动臂。确认无误后用 ③a 实际执行。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --dry-run",
+      "problemMatcher": []
+    },
+    {
+      "label": "③a 效率模式 · 实际执行（会动臂）",
+      "detail": "同上，但带 --confirm，会真实移动机械臂（观测→精测→抓取→抬升→转运→插入→释放）。运行前确认：工件在台面、四周清空、你在场。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --confirm",
+      "problemMatcher": []
+    },
+    {
+      "label": "③t 示教链 · 交互调试（插槽优先）",
+      "detail": "这是【示教链路】的调试入口（teaching_debug→teaching_sequence）：顺序是插槽精观测在前、工件观测在后，和效率模式相反。只用于示教/RVS 那一侧，不要当效率模式用。",
       "type": "shell",
       "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/teaching/teaching_debug.py --interactive",
       "problemMatcher": []

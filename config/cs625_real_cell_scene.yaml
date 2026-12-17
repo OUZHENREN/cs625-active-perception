@@ -2,7 +2,7 @@
 # 重新生成（会覆盖本文件）：
 #   python3 scripts/build_sim_world.py --out-world <world.sdf> --out-config <本文件>
 #
-# 数据来源：环境模型 runtime/environment/20261215_075259/model.json（真机实测点云拟合）
+# 数据来源：环境模型 runtime/environment/20261215_081525/model.json（真机实测点云拟合）
 #           + config/tasks/common.yaml 的 slot_origin / slot_origin_q（机械固定槽位标定）
 #           + 两个模型 STL 的顶点极值（bbox）
 # 世界文件：src/cs625_simulation/worlds/cs625_real_cell.sdf
@@ -20,23 +20,23 @@ cs625_real_cell_scene:
     # --- 生成信息 ---------------------------------------------------------
     generated_by: "scripts/build_sim_world.py"
     world_file: "src/cs625_simulation/worlds/cs625_real_cell.sdf"
-    env_model: "runtime/environment/20261215_075259/model.json"
+    env_model: "runtime/environment/20261215_081525/model.json"
     warn_threshold_m: 0.020
 
     # --- 实测桌面（世界系） -----------------------------------------------
     tables:
       workpiece_table:
-        top_z: -0.106600
+        top_z: -0.036360
         xy_min: [0.300000, 0.300000]
         xy_max: [0.990000, 0.900000]
-        box_centre: [0.645000, 0.600000, -0.153300]
-        box_size: [0.690000, 0.600000, 0.093400]
+        box_centre: [0.645000, 0.600000, -0.118180]
+        box_size: [0.690000, 0.600000, 0.163640]
       slot_table:
-        top_z: -0.041530
+        top_z: -0.042000
         xy_min: [1.010000, -0.450000]
         xy_max: [1.700000, 0.400000]
-        box_centre: [1.355000, -0.025000, -0.120765]
-        box_size: [0.690000, 0.850000, 0.158470]
+        box_centre: [1.355000, -0.025000, -0.121000]
+        box_size: [0.690000, 0.850000, 0.158000]
     floor_top_z: -0.200000
 
     # --- 夹具（静态） -----------------------------------------------------
@@ -50,7 +50,7 @@ cs625_real_cell_scene:
       bbox_centre_offset_world_m: [-0.076016, -0.193518, -0.253850]
       reference_slot_origin_m: [1.257020, 0.150470, 0.444630]
       deviation_m: 0.000000
-      bottom_below_slot_table_m: -0.021540
+      bottom_below_slot_table_m: -0.021070
 
     # --- 工件（实测 CAD 位姿原样） ---------------------------------------
     module:

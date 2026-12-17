@@ -763,3 +763,16 @@ python 侧 `PS_EXE`、shell 侧 `PSH`。
 
 **仍存的两个非阻断项**：① 任务 ③ 名字写"效率模式"但实际调 `teaching_debug --interactive`（示教链）；
 ② 场景 apply 时 `workpiece_table` 与模型差 70.2 mm（应用的是 config 值，仅告警）。
+
+## 2026-12-17 16:30 任务③改名 + 台面高度改用本次测量
+
+**① 任务③名实不符已修正**（`.vscode/tasks.json`，19→21 个任务）：
+- `③ 效率模式 · 全流程（先 dry-run）` → `run_task.py --scope load --mode efficient --world real --dry-run`
+- `③a 效率模式 · 实际执行（会动臂）` → 同上加 `--confirm`
+- `③t 示教链 · 交互调试（插槽优先）` → 原 `teaching_debug.py --interactive`，名字里写明是示教链
+
+**② 工件台面 70 mm 告警按本次拍摄结果修正**：
+`build_sim_world.py` 默认取 `runtime/environment/latest`（今天是 20261215_081525），
+重新生成后 `workpiece_table.top_z = -0.036360`（原 -0.106600），`slot_table = -0.042000`。
+`apply_real_cell_scene.py` 的交叉核对现在 **Δ 0.0 mm / Δ 0.0 mm**，告警消失。
+生成物（`cs625_real_cell.sdf` / `cs625_real_cell_scene.yaml`）由生成器产出，未手改。
