@@ -820,3 +820,24 @@ gripper_left_finger_link, gripper_right_finger_link, wrist_3_link)`，摘挂重�
 `时间 / 模式 / 上一个 pid / 触发者命令行`。实测写入：
 `2026-12-17T17:16:29 mode=color=1280x960 depth=1280x960 point_cloud=on caller=... camera_mode.py modeling`。
 以后"为什么又重启"直接查这一行，不用猜。
+
+## 2026-12-17 17:25 用 ROS 日志复盘相机：5 次启动全部有因，atexit 恢复已验证
+
+按 `/rosout` 时间线逐条对：
+
+| 时间 | 事件 | 原因 |
+|---|---|---|
+| 16:44:02 / 16:44:45 / 16:45:19 | percipio 连开三次 | `camera_mode.py fast` 在**探测候选档位**（每个候选都要重启一次），最后 16:45:31 打印 `[camera] 切到 fast 档 成功` |
+| 16:47:37 | 再开一次 | 流程 16:47:22 失败退出 → **`atexit` 把相机恢复 modeling**（说明恢复机制本身有效）|
+| 17:16:32 | 再开一次 | 我手工切 modeling（多余操作，已如实记录）|
+
+每次启动都走到 `Device opened by IP fallback: 192.168.1.120`，**没有一次是设备掉线/崩溃**。
+
+**lift 失败的日志签名**：`Computed Cartesian path with 1 points (followed 0.000000% of requested trajectory)`
+→ 笛卡尔规划 0% 成功、返回空 → 与"起始状态自碰撞（touch_links 太少）"完全吻合；修复后当前状态校验 ok=True、抬升可规划。
+另：每个笛卡尔请求前都有 `ERR Found empty JointState message`（成功的 69 点/100% 也有），属 MoveIt 的无害告警。
+
+**关于"自动切回 modeling"**：代码本来就有 `atexit` 恢复。我先前误判它没生效，做了两处多余改动
+（`run_task.py` 里加收尾、`run_pick_and_place.py` 里加标记文件），被
+`test_task_entry_no_longer_restarts_the_camera` 拦下（任务入口不得碰相机），现已**全部撤回**，
+并用实验验证：`switch_camera_mode("fast")` → 进程正常退出 → 相机回到 `modeling 1280x960`。
