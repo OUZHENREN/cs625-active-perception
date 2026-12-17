@@ -776,3 +776,13 @@ python 侧 `PS_EXE`、shell 侧 `PSH`。
 重新生成后 `workpiece_table.top_z = -0.036360`（原 -0.106600），`slot_table = -0.042000`。
 `apply_real_cell_scene.py` 的交叉核对现在 **Δ 0.0 mm / Δ 0.0 mm**，告警消失。
 生成物（`cs625_real_cell.sdf` / `cs625_real_cell_scene.yaml`）由生成器产出，未手改。
+
+## 2026-12-17 16:40 新增环境模型对比工具（等下一次拍摄用）
+
+`scripts/compare_env_model.py`：对比两次 `model.json`，一张表给出
+**两张台面高度 / 插槽位移+转角 / 工件位移+转角**，并按仓库既有口径下结论：
+台面 ≤20 mm、插槽 ≤10 mm & ≤2°、工件 ≤40 mm & ≤15°；超限就提示"必须重生成场景/world"。
+
+- `--record` 已把今天这次（20261215_081525，场景即由此生成）记为基线 `runtime/environment/baseline.json`；
+- 自检：基线 vs 自身 → 全 0、结论"一致"；
+- 自测历史两模型（075259 → 081525）→ 正确复现 70.2 mm 台面差并判定"需重建"。
