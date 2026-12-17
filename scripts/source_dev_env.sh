@@ -116,7 +116,21 @@ _cs625_dev_env_main() {
     chain_id="${chain_id}|${overlay_setup}"
   fi
 
-  if [[ "${CS625_DEV_ENV_CHAIN:-}" == "${chain_id}" ]]; then
+  # 2026-12-17：不能只看标记变量。实测出现过"继承了 CS625_DEV_ENV_CHAIN 但没继承
+  # LD_LIBRARY_PATH"的终端（VS Code 任务/复用终端），于是这里误判"已加载"而不重新 source，
+  # rclpy 随后报 "librcl_action.so: cannot open shared object file"。
+  # 因此标记匹配之外，还必须确认关键路径真的在环境里。
+  local ros_prefix underlay_prefix env_sane=0
+  ros_prefix="$(cd "$(dirname "${ros_setup}")/.." && pwd)"
+  underlay_prefix="$(cd "$(dirname "${underlay_setup}")/.." && pwd)"
+  if [[ "${CS625_DEV_ENV_CHAIN:-}" == "${chain_id}" ]] \
+     && [[ ":${LD_LIBRARY_PATH:-}:" == *":${ros_prefix}/lib:"* ]] \
+     && [[ "${AMENT_PREFIX_PATH:-}" == *"${ros_prefix}"* ]] \
+     && [[ "${AMENT_PREFIX_PATH:-}" == *"${underlay_prefix}"* ]]; then
+    env_sane=1
+  fi
+
+  if [[ "${env_sane}" == "1" ]]; then
     echo "CS625 dev env already loaded (chain unchanged); not re-sourcing."
   else
     # ROS setup scripts read possibly-unset variables; relax nounset only around them

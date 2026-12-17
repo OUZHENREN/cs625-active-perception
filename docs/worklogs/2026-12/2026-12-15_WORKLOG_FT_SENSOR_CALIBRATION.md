@@ -696,3 +696,25 @@ LSP 代码导航实际未加载。
 启动日志 `disabling profile plugin row` = 0；LSP bundle 0.3.2（pyright 指向 24.24.0）、
 `lsp` 的 `goToDefinition` 实测 `scripts/run_task.py:344 → :94:5`。
 回滚路径未拆：`nvm alias default 24.21.0` + 旧全局运行时 + bundle 0.3.1 都还在。
+
+## 2026-12-17 15:20 开工失败定位：python file capability 导致 rclpy 全崩
+
+**现象**：开工任务在 `set_speed_slider.py`/控制器激活时崩：
+`ImportError: librcl_action.so: cannot open shared object file`；且日志有
+`CS625 dev env already loaded (chain unchanged); not re-sourcing`。
+
+**诊断链**（关键证据）：
+1. 库文件存在且 `ldd` 可解析；`ldconfig -p | grep -c rcl` = **0**（ROS 库只靠 LD_LIBRARY_PATH）；
+2. shell 里 `$LD_LIBRARY_PATH` 含 `/opt/ros/jazzy/lib`，**但 python 的 `os.environ` 里没有**；
+3. `getcap -r /usr/bin` → `/usr/bin/python3.12 cap_net_raw=ep`；
+4. `grep setcap /var/log/auth.log`：
+   `2026-12-16T14:58:15 sudo: oy : PWD=/home/oy/omnihand-o10-bench COMMAND=/usr/sbin/setcap cap_net_raw+ep /usr/bin/python3.12`
+   —— 与昨天 15:14 开工失败时间吻合（加能力 16 分钟后）。
+
+**真因**：file capability → 内核 secure-execution → 动态链接器忽略 `LD_LIBRARY_PATH`、
+glibc 剥离 `LD_*` → rclpy 找不到 ROS 库。
+
+**处置**：所有者执行 `sudo setcap -r /usr/bin/python3.12`；验证 `python3 -c "import rclpy"` → **OK**（LD 也重新可见）。
+
+**加固**：`start_real_stack.sh` 新增 `python_capability_check`（`readlink -f` 解析真实路径后 `getcap`），
+开工/`--check-only` 都会先检查，命中即打印修复命令并 exit 4。手册新增 §93。

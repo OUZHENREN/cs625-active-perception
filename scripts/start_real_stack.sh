@@ -139,6 +139,29 @@ report_camera_check_only() {
   esac
 }
 
+# 2026-12-17：python 解释器带 file capability 时，内核按 secure-execution 启动它，
+# 动态链接器忽略 LD_LIBRARY_PATH、glibc 还会把 LD_* 从环境里清掉 → rclpy 必然报
+# "librcl_action.so: cannot open shared object file"。实测原因是有人给系统 python
+# 加了 cap_net_raw（另一项目的 CAN 工具）。这里开工前直接拦下并给出修复命令。
+python_capability_check() {
+  local py_bin cap
+  # getcap 不跟随符号链接：/usr/bin/python3 -> python3.12，必须取真实路径
+  py_bin="$(readlink -f "$(command -v python3 2>/dev/null)" 2>/dev/null)" || return 0
+  [ -n "$py_bin" ] || return 0
+  cap="$(getcap "$py_bin" 2>/dev/null | awk '{print $2}' | head -1)"
+  if [ -n "$cap" ]; then
+    echo "[开工] ✗ $py_bin 带 file capability（${cap}）" >&2
+    echo "[开工]   secure-exec 会让动态链接器忽略 LD_LIBRARY_PATH，rclpy 会报 librcl_action.so 找不到。" >&2
+    echo "[开工]   修复：sudo setcap -r $py_bin" >&2
+    echo "[开工]   （需要 raw socket 的脚本请复制一份独立解释器再加能力，别动系统 python）" >&2
+    return 4
+  fi
+  return 0
+}
+
+# 先做解释器 capability 自检（函数刚定义，这里立即执行；失败即退出）
+python_capability_check || exit $?
+
 start_driver() {
   if ping -c1 -W2 "$ROBOT_IP" >/dev/null 2>&1; then
     echo "[开工] 机器人 $ROBOT_IP 可达"
@@ -205,7 +228,7 @@ if [ -n "$PID" ]; then
     fi
     kill_tree "$PID"
     sleep 4
-    start_driver || exit 1
+  start_driver || exit 1
   fi
 else
   if [ "$CHECK_ONLY" = "1" ]; then

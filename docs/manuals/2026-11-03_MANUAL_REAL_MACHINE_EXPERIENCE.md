@@ -103,6 +103,7 @@
 | 90 | 夹爪安全锁：默认锁死全部动作，禁止用危险命令验证锁 | 装载状态下除 status 外全部拒绝；close/grip/init 永久拒绝；锁的验证只能用接口断言，且必须先验锁再上工件 |
 | 91 | 带件转 J4 会扫出场景外体积：必须挂 attached collision object | grasp 后自动--attach、release 后--detach；带件做非竖直动作前先确认 attached；横向力突变当碰撞信号 |
 | 92 | 位姿读数有缓存：判断有没有动要用新节点实测 | 位移目标从当前位姿算；执行前后各读一次独立位姿对比；rc=0 不等于到达 |
+| 93 | 系统 python 加了 file capability → secure-exec 忽略 LD_LIBRARY_PATH → rclpy 报 librcl_action.so 找不到 | `getcap -r /usr/bin`+`ldconfig -p \| grep -c rcl`；处置 `sudo setcap -r /usr/bin/python3.12`；开工脚本已加自检 |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2586,6 +2587,37 @@ ros2 topic echo /tcp_pose_broadcaster/pose --once
 1. 位移命令一律 `target = current_pose() ± 位移`，并且执行前后各读一次**独立**位姿做对比；
 2. 执行器 `rc=0` 只说明轨迹跑完，**不等于到达预期位移**——必须用位姿差复核；
 3. 长时间会话里别信缓存，跨动作重新建节点。
+
+## 93. 给系统 python 加 file capability 会让整个 ROS python 链路失效（secure-exec 忽略 LD_LIBRARY_PATH）
+
+**症状**：开工/任何 `python3 + rclpy` 直接报
+`ImportError: librcl_action.so: cannot open shared object file`，同时提示
+"extension ... failed to be imported while being present on the system"。
+诡异之处：`$LD_LIBRARY_PATH` 在 shell 里有 `/opt/ros/jazzy/lib`，`ldd` 也能解析，
+但**python 进程的 `os.environ` 里没有 `LD_LIBRARY_PATH`**。
+
+**真因**：`/usr/bin/python3.12` 被加了 file capability（本例是另一项目做 CAN 工具时
+`sudo setcap cap_net_raw+ep /usr/bin/python3.12`）。带 file capability 的程序按内核
+**secure-execution** 规则启动：动态链接器**忽略 `LD_LIBRARY_PATH`**，glibc 还会把
+`LD_*` 从进程环境里剥离。ROS 库不在 `ldconfig` 缓存里（`ldconfig -p | grep rcl` = 0），
+只能靠 `LD_LIBRARY_PATH`，于是必然找不到。
+
+**确认命令**（三条，缺一不可）：
+```bash
+getcap -r /usr/bin | grep python            # 应无输出；有 cap_net_raw 就是它
+ldconfig -p | grep -c rcl                   # 0 = ROS 库只能靠 LD_LIBRARY_PATH
+grep setcap /var/log/auth.log | tail -3     # 谁在何时加的（时间点对比故障时间）
+```
+
+**处置**：`sudo setcap -r /usr/bin/python3.12`（`candump`/`cansend` 的能力留着无妨）。
+需要 raw socket 的 python 脚本应**复制一份独立解释器**再加能力，别动系统 python。
+
+**预防**：
+1. `scripts/start_real_stack.sh` 开工/自检时先跑 `python_capability_check`，
+   一发现能力就打印原因和修复命令并 exit 4（不再让你对着 ImportError 猜）；
+2. 任何"给系统解释器/系统库加 capability 或改 LD 相关环境"的操作，做完当天就要跑一次
+   `python3 -c "import rclpy"` 自检；
+3. 记住这条链：**file capability → secure exec → LD_LIBRARY_PATH 失效 → rclpy 崩**。
 
 ## 通用开工检查清单（每次上真机前）
 
