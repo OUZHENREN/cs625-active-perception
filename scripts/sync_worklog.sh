@@ -86,7 +86,7 @@ if [[ ! -d "${destination_directory}" ]]; then
   # reads the file straight out of the distribution (\\wsl.localhost\...).  The
   # Windows path is derived from the same configured value, so there is still one
   # place to edit when the vault moves.
-  if command -v powershell.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1 \
+  if [ -n "${PSH:-}" ] && command -v wslpath >/dev/null 2>&1 \
      && [[ "${destination_directory}" =~ ^/mnt/([a-zA-Z])/(.*)$ ]]; then
     drive="${BASH_REMATCH[1]^^}"
     rest="${BASH_REMATCH[2]}"
