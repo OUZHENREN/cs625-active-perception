@@ -726,3 +726,16 @@ glibc 剥离 `LD_*` → rclpy 找不到 ROS 库。
 - 该工程新增 `canpy`（无能力时直接警告+给修复命令）与 `scripts/fix_can_capability.sh`（重建 venv 后一条复原）。
 - 实测：`getcap` 显示 `cap_net_raw=ep`、`canpy -c "import omnihand"` → OK；
   `bringup_can.sh` 仍报"usbipd 看不到 CAN 适配器"——那是**适配器没 attach 进 WSL**，与本次改动无关。
+
+## 2026-12-17 16:05 开工复检：ROS 能起，力传感器/夹爪因 PATH 缺 /mnt 失败
+
+`start_real_stack.sh` 结果：**驱动=OK 四项门=OK（PREFLIGHT_OK） 相机=OK(modeling 0.991 fps)**，
+但 **力传感器=启动失败**、夹爪 `no powershell`。
+
+**真因**：当前 shell 的 `PATH` 里**没有任何 `/mnt/c/...`**（`echo $PATH | grep -c ^/mnt/` = 0），
+`powershell.exe` 解析不到；而 `powershell.exe` 与 COM7 都正常（COM3/COM9/COM7 都在）。
+
+**修复**：新增 `scripts/wsl_win.py:powershell_path()`（先 `shutil.which`，再兜底
+`/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`）；`ft_sensor_node.py` 用它启动流式读取；
+`gripper_link.sh` 同样加 PATH→绝对路径兜底（`PSH` 变量）。
+**验证**：`ft_sensor_node.py --source windows --duration 6` → **176 帧 / 996.8 Hz / 坏帧 0**。

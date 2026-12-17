@@ -149,7 +149,11 @@ def load_zero(path: pathlib.Path = ZERO_FILE) -> tuple[list[float], list[float]]
 def windows_frames(port: str = "COM7", baud: int = 460800):
     """Windows 侧流式读取（设备挂在 Windows COM7 时用）。产出 raw(N) 与计数。"""
     import subprocess
-    proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+    from wsl_win import powershell_path
+    ps = powershell_path()
+    if ps is None:
+        raise FileNotFoundError("找不到 powershell.exe（PATH 与 /mnt/c 兜底都没有）")
+    proc = subprocess.Popen([ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
                              "-File", STREAM_PS, "-Port", port, "-Baud", str(baud)],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:

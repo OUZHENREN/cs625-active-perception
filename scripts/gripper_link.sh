@@ -31,15 +31,29 @@ bridge_port_open() {
     2>/dev/null | tr -d '\r' | grep -qi true
 }
 
+# 2026-12-17：WSL 的 PATH 有时不含 /mnt/c/...，这里按"PATH → 绝对路径"兜底
+if ! command -v powershell.exe >/dev/null 2>&1; then
+  for cand in /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
+              /mnt/c/Windows/System32/powershell.exe; do
+    if [ -x "$cand" ]; then
+      PSH="$cand"
+      break
+    fi
+  done
+else
+  PSH="powershell.exe"
+fi
+PSH="${PSH:-powershell.exe}"
+
 gripper_status() {
   have_powershell || { echo '{"ok":false,"error":"no powershell"}'; return; }
-  timeout 30 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PS_CMD" -Cmd status 2>&1 \
+  timeout 30 "$PSH" -NoProfile -ExecutionPolicy Bypass -File "$PS_CMD" -Cmd status 2>&1 \
     | tr -d '\r' | tail -1
 }
 
 start_bridge() {
   have_powershell || { echo "[夹爪] 没有 powershell，跳过"; return 1; }
-  timeout 30 powershell.exe -NoProfile -Command \
+  timeout 30 "$PSH" -NoProfile -Command \
     "Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$PS_BRIDGE' -WindowStyle Hidden" \
     >/dev/null 2>&1 || return 1
   sleep 3
