@@ -786,3 +786,21 @@ python 侧 `PS_EXE`、shell 侧 `PSH`。
 - `--record` 已把今天这次（20261215_081525，场景即由此生成）记为基线 `runtime/environment/baseline.json`；
 - 自检：基线 vs 自身 → 全 0、结论"一致"；
 - 自测历史两模型（075259 → 081525）→ 正确复现 70.2 mm 台面差并判定"需重建"。
+
+## 2026-12-17 16:55 效率模式跑到 lift 失败：根因是 attached 的 touch_links 太窄
+
+**现象**：抓取/夹持都 OK（`grasp True`、`grip True` 52 mm），`lift` **三次即时失败**
+（`plan_secs 0.05`、`exec_secs 0.0`），流程按设计停在 lift。
+
+**排查**：
+- 相机没问题：日志里的"重启"是 **grasp 阶段主动切 fast 档**（`[camera] 切到 fast 档 成功`），
+  以及驱动每 5 s 的 `Frame rate: 25 FPS` 心跳；
+- 不是几何干涉：attached 盒世界 AABB 底 **z=0.0717**，本次台面顶 **−0.0343**，相距 106 mm；
+- 不是夹持：`|F| ≈ 76.7 N` 说明工件仍在台面支撑，夹爪本身正常（所有者目视确认无间隙）；
+- **真因**：`scene_attach_workpiece.py` 只给了 `touch_links=['tool0']`，而工件实际贴着
+  `ft_sensor` 与左右手指 → MoveIt 判"当前状态自碰撞"→ 笛卡尔规划**瞬间返回空**
+  （`compute_cartesian_path` 对起始状态做有效性检查）。
+
+**修复**：`TOUCH_LINKS = (tool0, ft_sensor, upper_adapter_link, flange,
+gripper_left_finger_link, gripper_right_finger_link, wrist_3_link)`，摘挂重挂后验证：
+`当前状态碰撞判定 ok=True`；抬升 150 mm 规划 **exit=0**。

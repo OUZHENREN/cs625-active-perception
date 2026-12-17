@@ -24,6 +24,10 @@ STL = REPO / "src/cs625_simulation/assets/cs625_task/shielding_module/meshes/shi
 COMMON = REPO / "config/tasks/common.yaml"
 LINK = "tool0"
 ID = "workpiece"
+# 工件实际接触的连杆：只写 tool0 会让 MoveIt 把"工件擦到 ft_sensor/手指"判成自碰撞，
+# 当前状态一进入碰撞，笛卡尔规划就瞬间返回空（2026-12-17 实测：lift 三次 0.05 s 失败）。
+TOUCH_LINKS = ("tool0", "ft_sensor", "upper_adapter_link", "flange",
+               "gripper_left_finger_link", "gripper_right_finger_link", "wrist_3_link")
 
 
 def mesh_bbox(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
@@ -83,7 +87,7 @@ def main() -> int:
         pose.position.x, pose.position.y, pose.position.z = [float(v) for v in centre_tcp]
         pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = [float(v) for v in q_w]
         obj.object.primitives = [box]; obj.object.primitive_poses = [pose]
-        obj.touch_links = [a.link]
+        obj.touch_links = list(TOUCH_LINKS)
     scene = PlanningScene(is_diff=True)
     # 挂载对象属于**机器人状态**（RobotState.attached_collision_objects），不是 world
     scene.robot_state.is_diff = True
