@@ -804,3 +804,19 @@ python 侧 `PS_EXE`、shell 侧 `PSH`。
 **修复**：`TOUCH_LINKS = (tool0, ft_sensor, upper_adapter_link, flange,
 gripper_left_finger_link, gripper_right_finger_link, wrist_3_link)`，摘挂重挂后验证：
 `当前状态碰撞判定 ok=True`；抬升 150 mm 规划 **exit=0**。
+
+## 2026-12-17 17:16 相机"反复重启"的真实情况 + 增加换档审计
+
+**为什么看起来在反复重启**：
+1. `camera.log` 每次启动都用 `"wb"` **截断**，历史被覆盖 → 看不到"上一次为什么重启"；
+2. 每次拉起 `percipio_camera` 会打 ~15 行设备枚举 INFO，加上驱动 **每 5 s 一条 `Frame rate: 25 FPS`**，
+   在右侧 ROS 日志里就像"停不下来"；
+3. 换档（fast ↔ modeling）本身就是**杀进程 + 重新 launch**，属于设计行为不是崩溃。
+
+**确认到的重启原因**：16:45 `[camera] 切到 fast 档 成功`（抓取阶段主动换高帧率）；
+17:16 我自己为验证审计做过一次 `modeling` 切换（如实记录，之后不再为此动相机）。
+
+**改进**：`camera_mode.py` 新增**只追加**的 `runtime/camera_switches.log`，每次启动记录
+`时间 / 模式 / 上一个 pid / 触发者命令行`。实测写入：
+`2026-12-17T17:16:29 mode=color=1280x960 depth=1280x960 point_cloud=on caller=... camera_mode.py modeling`。
+以后"为什么又重启"直接查这一行，不用猜。

@@ -67,6 +67,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_DIR = REPO_ROOT / "runtime"
 PIDFILE = RUNTIME_DIR / "camera.pid"
 LOGFILE = RUNTIME_DIR / "camera.log"
+# 只追加的换档/重启审计（camera.log 每次启动被 wb 截断，历史会丢，靠它追溯）
+SWITCH_LOG = RUNTIME_DIR / "camera_switches.log"
 DEV_ENV = REPO_ROOT / "scripts" / "source_dev_env.sh"
 
 CAMERA_WS = Path(
@@ -481,12 +483,39 @@ def build_launch_command(spec):
     )
 
 
+def _caller_hint() -> str:
+    """记录是谁触发的换档（父进程命令行），便于回答"为什么又重启了"。"""
+    try:
+        with open(f"/proc/{os.getppid()}/cmdline", "rb") as handle:
+            raw = handle.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        return raw[:160] or f"ppid={os.getppid()}"
+    except OSError:
+        return f"ppid={os.getppid()}"
+
+
+def _record_switch(spec, command: str) -> None:
+    import datetime
+    try:
+        previous = PIDFILE.read_text().strip() if PIDFILE.exists() else "-"
+    except OSError:
+        previous = "?"
+    line = (f"{datetime.datetime.now().isoformat(timespec='seconds')} "
+            f"mode={describe_spec(spec)} prev_pid={previous} caller={_caller_hint()}\n")
+    try:
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        with open(SWITCH_LOG, "a", encoding="utf-8") as handle:
+            handle.write(line)
+    except OSError:
+        pass
+
+
 def start_camera(spec, verbose=True):
     """Start the camera launch process in its own session and record its PID."""
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     command = build_launch_command(spec)
     if verbose:
         log(f"[camera] starting: {describe_spec(spec)}")
+    _record_switch(spec, command)
     with open(LOGFILE, "wb") as log_handle:
         process = subprocess.Popen(
             ["/bin/bash", "-c", command],
