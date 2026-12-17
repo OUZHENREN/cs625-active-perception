@@ -2618,6 +2618,25 @@ grep setcap /var/log/auth.log | tail -3     # 谁在何时加的（时间点对�
 2. 任何"给系统解释器/系统库加 capability 或改 LD 相关环境"的操作，做完当天就要跑一次
    `python3 -c "import rclpy"` 自检；
 3. 记住这条链：**file capability → secure exec → LD_LIBRARY_PATH 失效 → rclpy 崩**。
+**补充：CAN/灵巧手与 ROS 互斥，能力只能装在独立副本上（2026-12-17）**
+同一台机器上还有 CAN 灵巧手工程（`~/omnihand-o10-bench`），它需要 `CAP_NET_RAW`。
+**系统解释器 `/usr/bin/python3.12` 绝不能带这个能力**（一带上 ROS python 立刻全崩），
+正确做法是把能力放在该工程自己的 venv 副本上：
+
+```bash
+cp /usr/bin/python3.12 ~/omnihand-o10-bench/.venv/bin/python3-cap
+sudo setcap cap_net_raw+ep ~/omnihand-o10-bench/.venv/bin/python3-cap
+ln -sfn python3-cap ~/omnihand-o10-bench/.venv/bin/python3   # venv 的 python3 指向副本
+```
+
+这样那边"一键任务"（`source .venv/bin/activate && python3 ...`）照常工作，ROS 这边也不受影响。
+两边的自检命令：
+```bash
+getcap /usr/bin/python3.12                                     # 必须无输出（ROS 侧）
+getcap ~/omnihand-o10-bench/.venv/bin/python3-cap              # 应为 cap_net_raw=ep（CAN 侧）
+python3 -c "import rclpy; print('ROS OK')"                     # ROS 侧
+```
+
 
 ## 通用开工检查清单（每次上真机前）
 

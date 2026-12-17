@@ -718,3 +718,11 @@ glibc 剥离 `LD_*` → rclpy 找不到 ROS 库。
 
 **加固**：`start_real_stack.sh` 新增 `python_capability_check`（`readlink -f` 解析真实路径后 `getcap`），
 开工/`--check-only` 都会先检查，命中即打印修复命令并 exit 4。手册新增 §93。
+
+## 2026-12-17 15:45 CAN 灵巧手与 ROS 的能力互斥（已写入手册 §93 补充）
+
+- 系统 python **不能**带 `cap_net_raw`（会让 rclpy 全崩）；能力只装在
+  `~/omnihand-o10-bench/.venv/bin/python3-cap`（独立副本），venv 的 python3 指向它。
+- 该工程新增 `canpy`（无能力时直接警告+给修复命令）与 `scripts/fix_can_capability.sh`（重建 venv 后一条复原）。
+- 实测：`getcap` 显示 `cap_net_raw=ep`、`canpy -c "import omnihand"` → OK；
+  `bringup_can.sh` 仍报"usbipd 看不到 CAN 适配器"——那是**适配器没 attach 进 WSL**，与本次改动无关。
