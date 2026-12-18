@@ -49,7 +49,9 @@ def countdown(seconds: int, out=print) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--delay", type=int, default=20, help="倒计时秒数（默认 20）")
-    ap.add_argument("--width", type=float, default=52.0, help="闭合目标宽度 mm（默认 52）")
+    ap.add_argument("--width", type=float, default=0.0,
+                    help="闭合目标宽度 mm（默认 0=全闭，夹住卡住的工件就用它；"
+                         "填 >0 只闭合到该宽度）")
     ap.add_argument("--unlock", action="store_true", help="解除'工件在位'锁定（必须显式给出）")
     ap.add_argument("--yes", action="store_true", help="跳过第二次确认")
     a = ap.parse_args()

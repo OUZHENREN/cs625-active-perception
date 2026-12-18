@@ -176,9 +176,9 @@
     },
     {
       "label": "⑱ 夹爪 · 延迟20秒闭合（取卡住的工件）",
-      "detail": "一个人操作时用：先摆好夹爪→启动→倒计时期间离开→到点自动闭合到 52 mm。取消：Ctrl-C 或 touch runtime/gripper_close_cancel。用 pos 闭合（不是 init/close，那两个会全闭）。",
+      "detail": "一个人操作时用：先摆好夹爪→启动→倒计时期间离开→到点**全闭到 0 mm**夹住卡住的工件。取消：Ctrl-C 或 touch runtime/gripper_close_cancel。用 pos 闭合（不是 init/close）。",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/gripper_delayed_close.py --delay 20 --width 52 --unlock",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/gripper_delayed_close.py --delay 20 --width 0 --unlock",
       "problemMatcher": []
     }
   ]
