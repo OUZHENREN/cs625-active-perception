@@ -23,12 +23,22 @@
         Note: STL mesh <collision> is used by MoveIt/FCL; Gazebo Harmonic dartsim
         currently skips mesh collision from URDF->SDF (uses DetachableJoint for carry).
   -->
-  <xacro:macro name="cs625_parallel_gripper" params="parent prefix sim_gazebo sim_ignition">
+  <xacro:macro name="cs625_parallel_gripper" params="parent prefix sim_gazebo sim_ignition gripper_actuated:=false">
     <!-- 2026-12-05 更新：使用 SolidWorks 导出的真实左右手指刚体（PTFE 支撑臂 + 滑块连接件，
          closed 基准外侧跨距 240.0 mm，单侧质量 0.5524 kg，惯量按实重缩放）。
          真机模式采用 fixed 关节固定在闭合基准（无缺关节报警且保留真实碰撞），
          仿真模式采用 prismatic 关节（行程 0..0.03 m）并挂接 ros2_control。 -->
     <xacro:property name="is_sim" value="${(sim_gazebo == True) or (str(sim_gazebo).lower() == 'true') or (sim_ignition == True) or (str(sim_ignition).lower() == 'true')}"/>
+    <!-- 2026-12-19 修 ROS 日志报错：**默认不再生成第二个 ros2_control 系统**。
+         原因：URDF 里同时存在 `cs`（机械臂，vendor 宏生成）与本文件的
+         `cs625_parallel_gripper`，gz_ros2_control 会为每个 <ros2_control> 起一个
+         独立的 /controller_manager 节点 → 两个同名节点 → spawner 连错对象，
+         joint_state_broadcaster / joint_trajectory_controller / gripper_controller 全部
+         加载失败（实测日志 4 条 ERROR/FATAL）。
+         默认 gripper_actuated=false ⇒ 双指用 fixed 关节固定在闭合基准（240 mm），
+         不产生第二个控制系统，也不需要 gripper_controller。要做"外撑可动"时再打开，
+         并且届时必须把双指关节并进**同一个**控制系统（见 TODO）。 -->
+    <xacro:property name="grip_movable" value="${is_sim and (str(gripper_actuated).lower() in ('true','1'))}"/>
 
     <link name="${prefix}gripper_left_finger_link">
       <inertial>
@@ -51,7 +61,7 @@
         </geometry>
       </collision>
     </link>
-    <xacro:if value="${is_sim}">
+    <xacro:if value="${grip_movable}">
       <joint name="${prefix}gripper_left_finger_joint" type="prismatic">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_left_finger_link"/>
@@ -60,7 +70,7 @@
         <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
-    <xacro:unless value="${is_sim}">
+    <xacro:unless value="${grip_movable}">
       <joint name="${prefix}gripper_left_finger_joint" type="fixed">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_left_finger_link"/>
@@ -89,7 +99,7 @@
         </geometry>
       </collision>
     </link>
-    <xacro:if value="${is_sim}">
+    <xacro:if value="${grip_movable}">
       <joint name="${prefix}gripper_right_finger_joint" type="prismatic">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_right_finger_link"/>
@@ -98,7 +108,7 @@
         <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
-    <xacro:unless value="${is_sim}">
+    <xacro:unless value="${grip_movable}">
       <joint name="${prefix}gripper_right_finger_joint" type="fixed">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_right_finger_link"/>
@@ -106,7 +116,7 @@
       </joint>
     </xacro:unless>
 
-    <xacro:if value="${is_sim}">
+    <xacro:if value="${grip_movable}">
     <ros2_control name="${prefix}cs625_parallel_gripper" type="system">
       <hardware><plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>
       <joint name="${prefix}gripper_right_finger_joint">

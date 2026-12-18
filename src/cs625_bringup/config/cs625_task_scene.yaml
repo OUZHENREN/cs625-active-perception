@@ -39,12 +39,8 @@ cs625_task_scene:
     # --- module -----------------------------------------------------------
     module:
       model_uri: "model://cs625_task/shielding_module"
-      # 2026-12-19：质量改为 2026-12-05 实测定案 9.85 kg。
-      # 下面的 SolidWorks 张量是 **19.0 kg 时**导出的原始值，因此契约检查按
-      # mass_kg / mass_kg_at_tensor 的比例缩放后再比对——这样既保留原始导出值，
-      # 又不会因为改质量就把符号/数值契约废掉。
+      # 2026-12-19：质量改为 2026-12-05 实测定案 **9.85 kg**（唯一质量真值）。
       mass_kg: 9.85
-      mass_kg_at_tensor: 19.0
       # Mesh-frame bounding box and centre of mass, for cross-checks.
       bbox_min_m: [-0.4358, -0.0220, -0.2400]
       bbox_max_m: [ 0.0188,  0.1090,  0.2250]
@@ -62,11 +58,17 @@ cs625_task_scene:
       # notation", Lxy = integral(x*y) dm, so the SDF inertia off-diagonal is
       # MINUS this value.  Units g*mm^2, so the scale to kg*m^2 is 1e-9.
       # Verified twice against the parallel-axis theorem; see the work log.
+      # 下面这组已**换算到 9.85 kg 口径**（原始 SolidWorks 导出是 19.0 kg 时做的，
+      # 按 9.85/19.0 = 0.518421 等比缩放；缩放前原值见本节末注释）。
+      # 这样做是因为"质量"只能有一个真值，配置里不该再留一个已过期的 19.0 kg 字段。
       solidworks_positive_tensor: {
         unit: "g*mm^2", scale: 1.0e-9,
-        Lxx: 399360242.75, Lxy: -20923.40,    Lxz: -10993.17,
-        Lyy: 789151666.61, Lyz: -4086532.08,  Lzz: 434974118.21,
+        Lxx: 207036757.43, Lxy: -10847.13,    Lxz: -5699.09,
+        Lyy: 409112837.69, Lyz: -2118544.26,  Lzz: 225499740.23,
       }
+      # 原始导出（19.0 kg 口径，仅溯源用，不参与计算）：
+      #   Lxx 399360242.75  Lxy -20923.40  Lxz -10993.17
+      #   Lyy 789151666.61  Lyz -4086532.08  Lzz 434974118.21
       # Initial pose: upright on the work surface, clear of the fixture.
       home_pose_world: [-0.510000000, -0.810000000, 0.225173000, -3.140000000, 0.000000000, -0.940000000]
 
@@ -99,21 +101,20 @@ cs625_task_scene:
       seated_pose_world: [-0.801030651, 0.238771844, 0.282362431, 2.956832883, -0.031491578, -1.998270775]
 
     # --- payload budget ----------------------------------------------------
-    # CS625 rated payload is 25 kg.  With the real tool mass the end effector
-    # chain reaches 23.64 kg, i.e. 94.6% of rating.  That is a hard constraint:
-    # the rating is a static figure at a specified centre-of-mass offset, and
-    # the force available falls away sharply near it.  Recheck before enabling
-    # real execution.
+    # 2026-12-19 更正：工件质量 19.0 → **9.85 kg**（2026-12-05 实测定案）。
+    # 旧块按 19.0 kg 把末端链算成 23.64 kg / 94.6%，**严重高估**；
+    # 现按 9.85 kg 重算：工具 4.609（tool0 4.7921 的一部分口径见下方说明）+ 工件 9.85
+    # ⇒ 合计约 14.49 kg / 58.0%，余量充足。CS625 额定 25 kg 仍是静态值，真机前复核。
+    # 注：本块的 gripper_kg 4.580 属旧"夹持机构0228"口径；当前工具质量以 URDF 为准
+    #     （tool0 4.7921 + 双指 1.1048 = 5.8969 kg，2026-12-05 实测 5.897）。
     payload:
       rated_kg: 25.0
-      module_kg: 19.0
-      # "夹持机构0228" as measured in SolidWorks: 4.580 kg, 1710866.064 mm^3
-      # (density 2.677 g/cm^3, consistent with aluminium).
-      gripper_kg: 4.580
-      gripper_model: "夹持机构0228"
+      module_kg: 9.85
+      gripper_kg: 4.580          # 旧件口径，仅溯源；实际以 URDF 5.8969 kg 为准
+      gripper_model: "夹持机构0228（旧件，溯源用）"
       camera_kg_placeholder: 0.06
-      total_kg: 23.64
-      fraction_of_rating: 0.946
+      total_kg: 14.49
+      fraction_of_rating: 0.5796
 
     # --- grasp ------------------------------------------------------------
     # The tool is an expanding brace, not an external parallel grip: the two

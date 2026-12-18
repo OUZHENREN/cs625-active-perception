@@ -791,7 +791,7 @@ tool0 专用分支不再命中 → 假失败。已改为从 `injector.DEFAULT_PR
 **下一步（已登记 TODO）**：把承托面（+z 面）作为碰撞体建进去 + 修 `gripper_controller` 接口，
 验收 = **抬升 50 mm 工件仍坐在臂上不滑落**，再向下加载测脱座力。
 
-## 02:15 严重更正：我引用的是**师兄旧工具口径**（353 mm），早已被 12-05/12-14 取代
+## 02:05 严重更正：我引用的是**师兄旧工具口径**（353 mm），早已被 12-05/12-14 取代
 
 所有者指出我还在说"法兰→TCP 353 mm"。查证：**他说得对，这是 2026-10 的旧口径**。
 
@@ -809,3 +809,57 @@ tool0 专用分支不再命中 → 假失败。已改为从 `injector.DEFAULT_PR
 **已改**：`sim_robot_description.py` 的 GRIPPER_MOUNT_Z 段加"过期"警示并列出当前值；
 `simulation.md` 的 353 mm 段落标注过期；TODO 新增"按当前工具链重做仿真夹爪几何"。
 全量 591 passed。
+
+## 02:10 修 ROS 日志报错：两个 ros2_control 系统 → 两个同名 controller_manager
+
+**现象（所有者："ROS 日志还一直在报错"）**，`/tmp/sim_el.log` 里 4 条 ERROR/FATAL：
+```
+[FATAL] spawner_joint_state_broadcaster: Failed loading controller joint_state_broadcaster
+[FATAL] spawner_gripper_controller:     Failed loading controller gripper_controller
+[ERROR] spawner_joint_trajectory_controller: Failed to configure controller
+[ERROR] controller_manager: Could not configure 'joint_trajectory_controller' … no controller with this name exists
+```
+
+**根因**：URDF 里有**两个 `<ros2_control>` 系统**——机械臂 `cs`（vendor `cs_macro.xacro` 生成）
++ `cs625_parallel_gripper`（我们的夹爪宏）。gz_ros2_control 为每个系统各起一个
+**同名 `/controller_manager`**（实测 `ros2 node list` 里出现两个），spawner 连错对象 → 全部失败。
+
+**修法（两处）**
+1. `cs625_parallel_gripper.xacro`：新增 `gripper_actuated`（**默认 false**）。默认下双指用
+   **fixed 关节**固定在 240 mm 闭合基准，**不再生成第二个 ros2_control 系统**
+   （`is_sim` 的 fixed 分支条件同步改成 `grip_movable`，否则默认会连 joint 都没有）。
+2. `sim_control.launch.py`：新增 `spawn_gripper_controller`（**默认 false**），不再 spawn 夹爪控制器。
+
+**验证（重新启动仿真）**
+| 项 | 结果 |
+|---|---|
+| ERROR/FATAL 条数 | **0**（修前 4） |
+| `/controller_manager` 节点数 | **1**（修前 2） |
+| 控制器状态 | `joint_state_broadcaster` **active**、`joint_trajectory_controller` **active** |
+| `/ft_sensor/wrench` | **843.8 Hz**，正常 |
+
+**同时清掉 2 个孤儿进程**（`rgbd_sensor_adapter` 跑了 3h12m / 2h40m，导致节点名重复），
+`/cs625_sensor_adapter` 重复已消失。
+
+**顺带修掉的隐患**（审计发现，我引入的）：`inject_gripper()` 里我加的 `print()` 会污染 stdout，
+而 `prepare_gazebo_model.py` 用 `ElementTree.fromstring(stdout)` 解析 → 一旦 `CS625_SIM_GRIPPER=1`
+就 XML ParseError。已改为**完全静默早退**。
+
+## 02:20 三个并行审计（描述层/仿真层/配置文档层）结论
+
+**描述层（`src/cs625_ap_description`）：0 处过期数值**，与 12-05/12-14 口径完全一致；
+`353` 只出现在已标注"原…"的历史注释里。
+
+**仿真层**：默认路径已走"xacro 真手指 + tool0 本体代理盒 + DetachableJoint"，`inject_gripper` 默认关闭。
+⚠️ 两条实质问题：①**dartsim 丢 URDF 网格碰撞**，Gazebo 里双指**没有碰撞**，工具物理宽度只有
+tool0 本体 205 mm < 真实闭合 240 mm（"该碰没碰"的危险方向）；②`CS625_SIM_GRIPPER=1` 会因 stdout 污染
+让 URDF 生成失败（已修）。
+
+**配置/文档层：发现并已修**
+| 文件 | 旧值 | 改为 |
+|---|---|---|
+| `cs625_task_scene.yaml` payload | module 19.0 / total 23.64 / 94.6% | **9.85 / 14.49 / 58.0%** |
+| `docs/agent_memory.md` §⑥ | 法兰→TCP 353、工具前端 207、差 146 | **104.1 / 229.5 / ≈125** |
+| `docs/reference/pose_conventions.md:80` | 0.356 m ≈ 353 mm | **≈0.104 m（104.1 mm）** |
+| `docs/reference/simulation.md:115` | 模块质量 19.0 kg | **9.85 kg** |
+| `docs/reference/simulation.md:299` | `effort=725 N/侧`（摩擦反算）| **300 N/侧，标注占位/UNKNOWN** |

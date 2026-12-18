@@ -20,6 +20,7 @@ from launch.actions import (
     RegisterEventHandler,
     TimerAction,
 )
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
@@ -244,10 +245,17 @@ def _compose(context):
         ],
         output="screen",
     )
+    # 2026-12-19：默认**不再 spawn gripper_controller**。
+    # 原因：双指现在默认用 fixed 关节固定在闭合基准（gripper_actuated:=false），
+    # URDF 里只有**一个** ros2_control 系统（机械臂 cs），没有夹爪命令接口；
+    # 继续 spawn 会得到 "Failed loading controller gripper_controller" 的 FATAL。
+    # 要做外撑可动时：xacro 传 gripper_actuated:=true，并把双指关节并入同一控制系统，
+    # 再把这个 LaunchConfiguration 设为 true。
     gripper_spawner = Node(
         package="controller_manager",
         executable="spawner",
         name="spawner_gripper_controller",
+        condition=IfCondition(LaunchConfiguration("spawn_gripper_controller")),
         arguments=[
             "gripper_controller",
             "-c",
@@ -391,6 +399,9 @@ def generate_launch_description():
             DeclareLaunchArgument("safety_k_position", default_value="20"),
             DeclareLaunchArgument("runtime_config_package", default_value="cs625_bringup"),
             DeclareLaunchArgument("controllers_file", default_value="sim_controllers.yaml"),
+            DeclareLaunchArgument(
+                "spawn_gripper_controller", default_value="false",
+                description="双指默认 fixed 闭合，不需要夹爪控制器；改可动夹爪时设 true"),
             DeclareLaunchArgument("description_package", default_value="cs625_ap_description"),
             DeclareLaunchArgument("description_file", default_value="cs625_active_perception.urdf.xacro"),
             DeclareLaunchArgument(

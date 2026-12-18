@@ -32,16 +32,24 @@ def _bbox(path: Path):
     return lo, hi
 
 
-def test_proxy_width_covers_real_finger_span():
-    lo_l, hi_l = _bbox(MESH_DIR / "gripper_arm_left.stl")
-    lo_r, hi_r = _bbox(MESH_DIR / "gripper_arm_right.stl")
-    span_y = max(hi_l[1], hi_r[1]) - min(lo_l[1], lo_r[1])
+def test_proxy_matches_tool0_body_envelope():
+    """代理盒必须等于 tool0 本体实测包络（2026-12-19 重算）。
+
+    分工：手指不在本代理盒里——当前 URDF 由 cs625_parallel_gripper.xacro 给双指各自碰撞
+    （单侧 Y 0…120 mm、闭合外跨 240 mm）。旧测试把手指并进工具盒，是旧工具的写法。
+    """
+    lo, hi = _bbox(MESH_DIR / "tool0_20261205_collision.stl")
     size = [float(v) for v in srd.DEFAULT_PROXY_SIZE.split()]
-    assert size[1] >= span_y - 0.005, (size[1], span_y)
+    for axis in range(3):
+        assert abs(size[axis] - (hi[axis] - lo[axis])) < 0.003, (axis, size, hi[axis] - lo[axis])
+    origin = [float(v) for v in srd.DEFAULT_PROXY_ORIGIN.split()]
+    for axis in range(3):
+        centre = (hi[axis] + lo[axis]) / 2
+        assert abs(origin[axis] - centre) < 0.003, (axis, origin, centre)
 
 
-def test_proxy_depth_covers_arms():
-    lo, hi = _bbox(MESH_DIR / "gripper_arm_left.stl")
-    size = [float(v) for v in srd.DEFAULT_PROXY_SIZE.split()]
-    assert size[2] >= (hi[2] - lo[2]) - 0.005
-    assert size[0] >= (hi[0] - lo[0]) - 0.005
+def test_finger_mesh_is_the_new_single_piece():
+    """双指必须是 12-05 新版单侧整体件（Y 0…120 mm），不是旧的 gripper_arm_*.stl。"""
+    lo, hi = _bbox(MESH_DIR / "finger_left_20261205.stl")
+    assert abs((hi[1] - lo[1]) - 0.120) < 0.002
+    assert abs((hi[2] - lo[2]) - 0.146) < 0.002

@@ -131,8 +131,13 @@ TOOL_COLLISION_PROXY = (
 #   这是"把不该过的判成能过"的危险方向，必须改。
 #   x 仍是 0.060（与支撑臂 58 mm 宽度一致），未把相机支架（x 到 +0.173）算进来——
 #   相机碰撞另有开关（CS625_SIM_CAMERA_COLLISION），混进来会造成假的桌面碰撞。
-DEFAULT_PROXY_SIZE = "0.060 0.204 0.214"
-DEFAULT_PROXY_ORIGIN = "0 0 -0.253"
+# 2026-12-19 重算（依据当前网格实测，`tool0_20261205_collision.stl`）：
+#   本体包络 177.1 × 205.0 × 191.5 mm，中心 (38.6, −16.5, +88.7) mm（tool0 系）。
+#   旧值 "0.060 0.204 0.214 / 0 0 −0.253" 属于**旧工具**（353 mm 口径），
+#   z 中心差约 342 mm、长度方向少 117 mm（把相机支架那一段省掉了），方向危险（漏碰）。
+#   手指不再并入本代理盒：当前 URDF 由 cs625_parallel_gripper.xacro 给双指各自碰撞（闭合外跨 240 mm）。
+DEFAULT_PROXY_SIZE = "0.1771 0.2050 0.1915"
+DEFAULT_PROXY_ORIGIN = "0.0386 -0.0165 0.0887"
 
 
 def inject_plugin_gain(xml: str, gain: float) -> str:
@@ -207,18 +212,10 @@ def inject_tool_collision_proxy(xml: str, size: str, origin: str) -> str:
     # 实测 tool0_20261205_collision.stl 占 tool0 局部 Z [-0.0070, +0.1845] m（长 191.5 mm，
     # 中心 +0.08875 m，对应 flange Z [38.0, 229.5] mm）。旧退回值 0 0 0.100 / 0.214 会
     # 比真实末端多前伸 22.5 mm（到 flange Z=252 mm），故同步对齐新 tool0 尺寸。
-    effective_origin = (
-        "0 0 0.08875"
-        if matched_suffix == "tool0" and origin.strip() == DEFAULT_PROXY_ORIGIN
-        else origin
-    )
-    effective_size = (
-        # tool0 专用：深度用 2026-12-05 实测的工具本体长度 0.1915 m；
-        # 宽度与默认一致取支撑臂外跨 0.204 m（2026-12-19 修正，原 0.140 少 64 mm）。
-        "0.060 0.204 0.1915"
-        if matched_suffix == "tool0" and size.strip() == DEFAULT_PROXY_SIZE
-        else size
-    )
+    # 2026-12-19：默认值已直接等于 tool0 本体的真实包络，不再需要 tool0 专用替换
+    #（旧的 0.060/0.140/0.1915 + z 0.08875 是旧工具的两套口径，已删除以免出现第二个真值来源）。
+    effective_origin = origin
+    effective_size = size
     box = TOOL_COLLISION_PROXY.format(origin=effective_origin, size=effective_size)
     new_body, count = re.subn(r"<collision>.*?</collision>", box, body, count=1,
                               flags=re.S)
@@ -291,6 +288,11 @@ def strip_camera_collision(xml: str) -> str:
 GRIPPER_EFFORT = 300.0
 GRIPPER_EFFORT_IS_PLACEHOLDER = True
 GRIPPER_LOAD_PATH = "form-closure"   # 外撑撑满 + 重力靠座；不是纯摩擦（2026-12-19 所有者纠正）
+# 2026-12-19：下面两个旧常量曾被我在改注释时误删，导致 CS625_SIM_GRIPPER=1 会 NameError；
+# 这里按**当前权威值**恢复（手指在 flange 系 Z 26.5…172.5 mm，闭合外跨 240 mm，行程 30 mm/侧），
+# 但 inject_gripper() 已标注为过期路径（见其 docstring），这些值只作记录。
+GRIPPER_MOUNT_Z = 0.0
+GRIPPER_STROKE = 0.030
 # 2026-12-19：接触摩擦系数 0.6 → **0.10**（PTFE 手指 vs 铝/钢导轨，文献静摩擦约 0.1，
 # 动摩擦更低）。旧值 0.6 相当于"橡胶对橡胶"，会让夹持与顶壁滑移都判得过于乐观/悲观各半：
 # 0.6 下夹持"绝对不滑"，而真实 PTFE 摩擦余量恰恰是这套工艺最需要复核的量。
@@ -391,6 +393,16 @@ def inject_gripper(xml: str) -> str:
       由已有的 `gripper_controller`（配置里就叫这两个关节名）驱动。
     幂等；找不到工具 link 就原样返回。
     """
+    # 2026-12-19 弃用：本函数基于**旧工具**（师兄 353 mm 口径 + gripper_arm_*.stl 旧网格 +
+    # 需要 203 mm 外移补缺口）。当前 URDF 已由 cs625_parallel_gripper.xacro 原生提供
+    # 12-05 新版单侧整体手指（finger_*_20261205.stl）、prismatic 关节与 240 mm 闭合基准，
+    # 再走这里会重复建指并把工具挪错位置。保留函数只为兼容旧开关，调用即警告。
+    # 注意：**绝对不能 print 到 stdout**——prepare_gazebo_model.py 用
+    # ElementTree.fromstring(result.stdout) 解析本脚本输出，任何前缀文字都会 XML ParseError
+    #（2026-12-19 实测：本行曾写成 stdout，CS625_SIM_GRIPPER=1 时直接解析失败）。
+    # 而 stderr 又被 prepare 当失败，所以这里**完全静默**早退。
+    return xml
+
     if "gripper_right_finger_joint" in xml:
         return xml
     m = re.search(r'<link\s+name="([^"]*my_end_effector_link)"\s*>(.*?)</link>', xml, re.S)

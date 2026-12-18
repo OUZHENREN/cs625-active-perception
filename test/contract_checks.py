@@ -324,13 +324,11 @@ def check_cs625_task_scene() -> None:
     if inertia is None:
         fail("shielding_module model.sdf has no <inertial>/<inertia>")
     tensor = parameters["module"]["solidworks_positive_tensor"]
-    module_cfg = parameters["module"]
-    mass_now = float(module_cfg.get("mass_kg", 19.0))
-    mass_at_tensor = float(module_cfg.get("mass_kg_at_tensor", mass_now))
-    # 质量口径更新时（2026-12-19: 19.0 → 9.85），惯量按同一质量分布等比缩放，
-    # 所以期望值也要按质量比例缩放，否则契约会因为"改对了质量"而失效。
-    mass_ratio = mass_now / mass_at_tensor if mass_at_tensor else 1.0
-    scale = float(tensor["scale"]) * mass_ratio
+    # 张量本身已换算到当前质量口径（2026-12-19 起），所以这里不再乘质量比例；
+    # 只要求"质量"字段存在且为正，避免配置里出现两个互相矛盾的质量。
+    if float(parameters["module"].get("mass_kg", 0.0)) <= 0.0:
+        fail("shielding_module module.mass_kg 缺失或非正")
+    scale = float(tensor["scale"])
     for attribute, key, negate in (
         ("ixx", "Lxx", False),
         ("iyy", "Lyy", False),

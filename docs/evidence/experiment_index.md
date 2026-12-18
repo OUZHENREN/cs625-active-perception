@@ -44,3 +44,4 @@
 | 20261218_120418_real_load_efficient | 2026-12-18 | real | load | efficient | 661.13 | ok | /home/oy/cs625_experiment_archive/20261218_120418_real_load_efficient |
 | 20261218_130923_real_load_efficient | 2026-12-18 | real | load | efficient | 154.15 | ok | /home/oy/cs625_experiment_archive/20261218_130923_real_load_efficient |
 | 20261218_132020_real_load_efficient | 2026-12-18 | real | load | efficient | 78.35 | ok | /home/oy/cs625_experiment_archive/20261218_132020_real_load_efficient |
+| 20261218_141150_real_load_efficient | 2026-12-18 | real | load | efficient | 379.80 | ok | /home/oy/cs625_experiment_archive/20261218_141150_real_load_efficient |

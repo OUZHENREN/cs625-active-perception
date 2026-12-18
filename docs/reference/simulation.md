@@ -112,7 +112,7 @@ baseline      = 1.044, -0.011, 0.740        ← 插槽观测基准位
 关节顺序：不能按数组下标当 standard 顺序；IK seed 曾因此整段错位，必须按 name 映射
 夹爪硬件：HITBOT EFG80，COM9，115200，从机 1；Modbus 位置/速度/电流 寄存器 2/4/6，状态 64/65/66；
           Windows TCP 桥 127.0.0.1:7500，ROS 服务 /cs625/gripper/{status,open,close}；HITBOT Studio 与桥不能同占 COM9
-模块质量 19.0 kg；插槽架 12.965 kg；楔形槽倾角 5.004° / 12.62°；精密配合 0.04 mm（insert_seated 曾卡死）
+模块质量 **9.85 kg**（2026-12-05 定案；旧 19.0 是 2026-09 按 SolidWorks 体积算的，已作废）；插槽架 12.965 kg；楔形槽倾角 5.004° / 12.62°；精密配合 0.04 mm（insert_seated 曾卡死）
 工件顶面 ≈0.30 m、几何中心 ≈0.199 m（以机械臂台面为基准）
 S0 插槽精拍摄位 648.004, 855.880, 70.552 (mm)  rpy 96.156, 178.308, 89.594
 S2 工件精拍摄位 717.457, 575.399, 577.137 (mm) rpy 13.004, 124.455, 63.714
@@ -296,7 +296,8 @@ T_tcp_cam = inv(T_flange_tcp) @ T_tool0_cam_color                  |t| = 0.29576
 | 质量（夹爪本体） | **4.580 kg 实测**（夹持机构0920 STL，SolidWorks） | `my_end_effector_link` 4.580 kg（未改）+ 手指/基座 0.140 kg | PARTIAL（重复记账 3.1%） |
 | 质量（相机） | 无 datasheet | 0.010 + 0.050 = 0.060 kg（ESTIMATED） | UNKNOWN |
 | 质心/惯量 | 本体实测 CoM (−0.10, 14.08, 109.56) mm；手指/相机未测；本体为 SolidWorks 真张量 | 手指/基座/相机用实心长方体估算（ESTIMATED） | PARTIAL / UNKNOWN |
-| 夹持力/闭合速度 | 0.1 A 限流（未标定 N）；速度未测 | `effort` 现为 **725 N/侧**，是 2026-12-19 重新标注的**仿真占位**（按 9.85 kg、μ=0.1 算需 483 N/侧 + 1.5 倍余量）；`velocity="0.02" m/s` | UNKNOWN（**两边都未验证**） |
+| 夹持力/闭合速度 | 0.1 A 限流（未标定 N）；速度未测 | `effort=300 N/侧`（xacro 里声明的**占位**，无实测依据）；`velocity="0.02" m/s` | UNKNOWN（**两边都未验证**） |
+| 夹持承力方式 | 外撑撑满扶手 + **重力靠座（form closure）**，摩擦只提供抗滑余量 | 仿真默认**运动学附着**（无接触）；`gripper_actuated:=false` 时双指 fixed 在 240 mm 闭合基准 | 见 `sim_fidelity_audit.md` |
 | 控制接口 | PowerShell `init/open/close/grip(width,current)` | `position` 关节 + `/gripper_controller/commands` | PARTIAL（语义不同） |
 | 两指同步 | 单驱动、机械同步（**未单独验证**） | URDF `<mimic>`，gz_ros2_control 实测两侧同步 | PASS（仿真侧） |
 
