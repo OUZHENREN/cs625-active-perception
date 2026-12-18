@@ -489,3 +489,28 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
 - 4 项单测（每分钟口径、突增告警、零增量不告警、span=0 不炸）。
 **关于"一直插着会不会伤传感器"**：节点退出时（finally）会发 `stop_cmd`（0x43 AA 0D 0A）停流再关串口
 （已有行为）；所以"不用时停节点"就等于停采。每天拔插拓展坞比拔插传感器端 USB 口更保护接头——这个思路没问题。
+
+## 22:20 停机核查（所有者：真机与驱动均已关闭）
+
+**结论：机械臂与驱动确实全停，但留下了 6 个孤儿进程，已清理。**
+
+| 检查 | 结果 |
+|---|---|
+| 驱动端口 30001–30004 | **全部关闭**（0 个监听）✅ |
+| `eli_ros2_control` / `ros2 launch cs625*` 进程 | **0 个** ✅ |
+| `/dev/ttyUSB*` | **不存在**（usbipd 已 detach 或传感器断电）✅ |
+| `/ft_sensor/wrench` 发布者 | 0（ft 节点已随停机停止）✅ |
+| 四项门 | sockets/controller/joint_states 全 **False**（符合停机）|
+
+**清理的孤儿（父进程都是 systemd 用户实例 381，启动它的 launch 已退出）**
+1. `camera_container` pid 1072534（47 min，仍占着 /camera/*）
+2. `controller_stopper` ×4（9 h，属于早期驱动 launch）
+3. `cs625_sensor_adapter` pid 1042909（2 h17，属于那次仿真 launch）
+4. `robot_state_publisher` ×3、`move_group` ×1（9 h / 2 h28，同上）
+5. `/tmp/rosout_watch.py` pid 709302（11 h，早前会话的看门狗）
+
+**一点说明**：`control_health` 里 `robot_program: True` 是**误导**——该函数在话题不可用时返回
+`None`，而汇总把 `None` 当作"未知→不判失败"，所以停机时它也显示 True。看
+`sockets/controller/joint_states` 三项全 False 才是准确的停机判据。
+
+**未清理**：`ft_page.py`（1 天 6 h 的六维力网页 UI，属所有者工具，不是驱动残留）。
