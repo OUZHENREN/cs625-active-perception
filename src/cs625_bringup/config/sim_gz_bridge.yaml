@@ -31,9 +31,10 @@
   frame_id: "camera_color_optical_frame"
 
 # 2026-12-18：仿真六维力（关节上的 force_torque 传感器）。实体名 cs、世界 cs625_real_cell。
+# 注意 gz 侧话题名是 **forcetorque**（无下划线），写成 force_torque 会桥接成功但一直无数据——实测确认。
 # 本仿真对机器人 link 关了重力，所以这里读到的是**纯接触力**。
 - ros_topic_name: "/ft_sensor/wrench"
-  gz_topic_name: "/world/cs625_real_cell/model/cs/joint/upper_to_ft_joint/sensor/ft_sensor_wrench/force_torque"
+  gz_topic_name: "/world/cs625_real_cell/model/cs/joint/upper_to_ft_joint/sensor/ft_sensor_wrench/forcetorque"
   ros_type_name: "geometry_msgs/msg/WrenchStamped"
   gz_type_name: "gz.msgs.Wrench"
   direction: GZ_TO_ROS

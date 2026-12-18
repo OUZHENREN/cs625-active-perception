@@ -514,3 +514,24 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
 `sockets/controller/joint_states` 三项全 False 才是准确的停机判据。
 
 **未清理**：`ft_page.py`（1 天 6 h 的六维力网页 UI，属所有者工具，不是驱动残留）。
+
+## 23:10 仿真力传感器打通（两个坑，均已修）
+
+**① gz 话题名是 `forcetorque`（无下划线）**
+`gz topic -l` 同时列出 `.../sensor/ft_sensor_wrench/forcetorque` 和 `.../force_torque`，
+但**只有 `forcetorque` 有数据**；桥接写成 `force_torque` 会"创建成功但永远收不到"。
+实测 `gz topic -e` 在 forcetorque 上拿到 force/torque 全字段。已改 `sim_gz_bridge.yaml` 并注释说明。
+
+**② 单独重启桥接必须带 `GZ_PARTITION`**
+`sim_cell.launch.py` 会给自己的所有进程注入 `GZ_PARTITION=cs625_<epoch>`；我单独起
+`sim_sensor_bridge.launch.py` 时没带，桥接连的是**另一个 GZ 分区**，于是 gz 有数据、ROS 没有。
+带上同一分区重启后立刻通。
+
+**验收结果（规格第 3 节）**
+| 项 | 结果 |
+|---|---|
+| SDF 有 joint + sensor | ✅ `upper_to_ft_joint` 固定关节内含 `force_torque` |
+| gz 话题 | ✅ `.../sensor/ft_sensor_wrench/forcetorque` |
+| ROS 收到 | ✅ `/ft_sensor/wrench`，`frame_id=ft_sensor` |
+| 速率 | ✅ **979 Hz**（10000 消息窗口，max 间隔 39 ms）|
+| 静态读数 | **≈0 N**（1e-12 量级）← 因为机器人 link 全关了重力（见下）|
