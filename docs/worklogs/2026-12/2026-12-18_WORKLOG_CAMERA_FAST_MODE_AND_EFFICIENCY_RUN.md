@@ -48,3 +48,39 @@ chunk executor failed (rc=20): EFFORT_LIMIT: 连续 3 次采样 Σ|effort| [25.2
 
 结论：25 fps 不假，但**只有彩色单流才有**；测量链路带深度就只有 ≈1 fps。流程大部分时间在
 modeling（粗/精观测、模型重建），所以主观感受是"帧率很低"。
+
+## 12:16 效率模式第三次停在 lift：笛卡尔起点用了"滞后状态"
+
+**现象**：`grasp True 84.2s` / `grip True 19.3s` / **`lift False 45.4s`**，
+`plan_secs 0.05`、`exec_secs 0.0` → 规划阶段就返回空（不是力矩、不是 touch_links）。
+
+**定位实验**（同一位姿，只改 `start_state`）：
+
+| 实验 | 结果 |
+|---|---|
+| A：`start_state` 留空（代码原状）| `fraction 0.0`，1 个点 ❌ |
+| B：`start_state` = 当前实测关节 | `fraction 1.0`，7 个点 ✅ |
+| 当前状态碰撞校验 | `valid=True`，接触对 `[]` |
+| `plan_pose_ik` 到抬升点（同姿态）| `code 1`，25 点 / 6 s ✅ |
+
+**真因**：`plan_cartesian` 为防"跳回旧位置"故意不填起点，MoveIt 用它自己的监控状态；
+该位姿下监控状态滞后，笛卡尔第一步就失败（与 2026-12-18 首次 lift 同一签名）。
+
+**修复**：`plan_cartesian` 失败后，用**刚读到的**实测关节（`arm_positions()`，现读不缓存）
+作为 `start_state` **重试一次**，成功则打一条 WARN 说明。不改变成功路径的行为。
+
+**另修**：`execute_assembly_chunks` 的 `--payload-profile` 默认不再写死 `empty`，
+改为按控制器实际负载自动判定（≥10 kg 判带件）；测试同步更新（492 通过）。
+
+## 12:29 面板"视觉流程"新增"更新"列（所有者要求）
+
+六列：`步骤 / 状态 / 输入 / 输出 / 更新 / 耗时`，更新列显示该行最后一次刷新的
+`HH:MM:SS`；超过 **120 s** 未刷新自动标成 `（旧）` 并转橙色——这样上一次运行的残留
+数据不会再被误看成实时（所有者看到"卡在这里/耗时涨到 2383 s"就是残留数据）。
+窄窗口改为按需横向滚动 + 省略号 + tooltip，不再把列悄悄裁掉。
+
+## 12:32 重新复核"25 帧"
+
+`camera_mode.py fast`：候选 1/2 直接通过，`color_fps=25.093`，
+`runtime/camera_switches.log` **只增 1 行**（换档 1 次）；随后已恢复 `modeling`
+（0.997 fps，深度流 ≈1 fps 属该机型特性）。**当前相机在 modeling 档，未在运行。**

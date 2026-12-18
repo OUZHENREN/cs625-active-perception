@@ -107,6 +107,19 @@ EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占�
 EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 35.0}
 
 
+def detect_payload_profile() -> str:
+    """按控制器实际负载质量判定力矩档位（empty 6.409 kg / workpiece 16.259 kg）。"""
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from set_payload import dashboard_payload
+        text = dashboard_payload() or ""
+        mass = float(str(text).split(":")[-1].strip())
+        return "workpiece" if mass >= 10.0 else "empty"
+    except Exception:  # noqa: BLE001
+        return "empty"
+
+
 def effort_absolute_cap(profile: str) -> float:
     """按负载工况返回绝对力矩上限；未知工况按空载（更严）。"""
     return EFFORT_ABS_LIMIT_NM.get((profile or "empty").lower(), EFFORT_ABS_LIMIT_NM["empty"])
@@ -482,11 +495,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-effort", type=float, default=None,
         help="力矩看门狗：6 轴 |effort| 之和超过该值并连续确认即取消轨迹。"
-             "不给时按 --payload-profile 取 25（空载）/ 30（带件）；"
+             "不给时按 --payload-profile 取 25（空载）/ 35（带件）；"
              "显式给值则以显式值为准（正常换位约 10–20，2026-12-01 卡死时为 46）")
     parser.add_argument(
-        "--payload-profile", default="empty", choices=["empty", "workpiece"],
-        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=30 N·m）")
+        "--payload-profile", default=None, choices=["empty", "workpiece"],
+        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=35 N·m）。"
+             "不给时按控制器实际 payload 自动判定（≥10 kg 视为带件）")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
@@ -508,6 +522,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # 2026-12-15：绝对力矩上限按负载工况分档；不给 --max-effort 时在这里落成数值。
     # （第一版把这段放在了 main() 里，锚点没匹配上 -> args.max_effort 一路是 None，
     #   阶段 1 里 `if max_effort > 0` 抛 TypeError，轨迹跑到第一段就崩停。）
+    # 2026-12-18：以前默认 "empty"，于是"工件还在爪上"时执行器也用 25 N·m 的上限，
+    # 抬升/退出必被 EFFORT_LIMIT 拦下（真机两次就是这样失败的）。改为不显式指定时
+    # 读控制器实际负载：≥10 kg（empty 6.4 / workpiece 16.26）判为带件。
+    if args.payload_profile is None:
+        args.payload_profile = detect_payload_profile()
     if args.max_effort is None:
         args.max_effort = effort_absolute_cap(args.payload_profile)
     print(f"[力矩上限] {args.max_effort:.1f} N·m（payload profile = {args.payload_profile}）")

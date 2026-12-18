@@ -1202,13 +1202,18 @@ class VisionPipelineView(QtWidgets.QWidget):
         self.stage_received.connect(self.on_stage)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.table = QtWidgets.QTableWidget(len(self.STAGES), 5)
-        self.table.setHorizontalHeaderLabels(["步骤", "状态", "输入", "输出", "耗时"])
+        # 2026-12-18（所有者要求）：在"输出"和"耗时"之间加"更新时间"，
+        # 这样每行指标最后一次刷新是什么时候一目了然（旧数据不会伪装成实时）。
+        self.table = QtWidgets.QTableWidget(len(self.STAGES), 6)
+        self.table.setHorizontalHeaderLabels(["步骤", "状态", "输入", "输出", "更新", "耗时"])
         self.table.setWordWrap(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
-        self.table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        # 2026-12-18：六列在窄窗口下会超出宽度，改为按需横向滚动 + 省略号，
+        # 不再像以前那样把"耗时/更新"悄悄裁掉（看起来像少了一列）。
+        self.table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self.table.setTextElideMode(QtCore.Qt.ElideRight)
         self.table.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         header = self.table.horizontalHeader()
         header.setStretchLastSection(False)
@@ -1217,30 +1222,44 @@ class VisionPipelineView(QtWidgets.QWidget):
         fm = self.table.fontMetrics()
         status_width = max(fm.horizontalAdvance(text) for text in
                            ("待执行", "运行中", "通过", "拒绝", "退化", "可疑")) + 24
-        for column, width in ((0, 100), (1, status_width), (2, 170)):
+        # 2026-12-18：加了"更新时间"后总宽超出分组宽度，"耗时"被挤没了。
+        # 收窄固定列，把剩余宽度留给"输出"（Stretch），六列都可见。
+        header.setMinimumSectionSize(34)
+        status_width = min(status_width, 74)
+        for column, width in ((0, 88), (1, status_width), (2, 106)):
             header.setSectionResizeMode(column, QtWidgets.QHeaderView.Fixed)
             self.table.setColumnWidth(column, width)
-        header.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
-        header.setSectionResizeMode(4, QtWidgets.QHeaderView.Fixed)
-        self.table.setColumnWidth(4, 80)
+        header.setSectionResizeMode(3, QtWidgets.QHeaderView.Interactive)
+        self.table.setColumnWidth(3, 210)
+        for fixed_column, width in ((4, 66), (5, 58)):
+            header.setSectionResizeMode(fixed_column, QtWidgets.QHeaderView.Fixed)
+            self.table.setColumnWidth(fixed_column, width)
         # 表头与单元格用同一套对齐，避免"表头居中、数值靠左"看起来错位。
         for column, align in ((0, QtCore.Qt.AlignLeft), (1, QtCore.Qt.AlignLeft),
                               (2, QtCore.Qt.AlignLeft), (3, QtCore.Qt.AlignLeft),
-                              (4, QtCore.Qt.AlignRight)):
+                              (4, QtCore.Qt.AlignRight), (5, QtCore.Qt.AlignRight)):
             item = self.table.horizontalHeaderItem(column)
             if item is not None:
                 item.setTextAlignment(align | QtCore.Qt.AlignVCenter)
         self._started: dict[str, float] = {}
+        self._last_update: dict[int, float] = {}
         self._cell_align = {0: QtCore.Qt.AlignLeft, 1: QtCore.Qt.AlignLeft,
                             2: QtCore.Qt.AlignLeft, 3: QtCore.Qt.AlignLeft,
-                            4: QtCore.Qt.AlignRight}
+                            4: QtCore.Qt.AlignRight, 5: QtCore.Qt.AlignRight}
         for row, (key, label, _in, _out) in enumerate(self.STAGES):
-            for column, text in ((0, label), (1, "待执行"), (2, "—"), (3, "—"), (4, "—")):
+            for column, text in ((0, label), (1, "待执行"), (2, "—"), (3, "—"),
+                                 (4, "—"), (5, "—")):
                 item = QtWidgets.QTableWidgetItem(text)
                 item.setTextAlignment(self._cell_align[column] | QtCore.Qt.AlignVCenter)
                 self.table.setItem(row, column, item)
         self._viewport_width = 0
+        self._fixed_cols = {0: 88, 1: status_width, 4: 62, 5: 58}
         self._autosize_rows()
+        # 每 10 s 把超过 120 s 没刷新的行标成"（旧）"，避免旧数据看着像实时
+        self._stale_timer = QtCore.QTimer(self)
+        self._stale_timer.timeout.connect(self._mark_stale)
+        self._stale_timer.start(10000)
+        QtCore.QTimer.singleShot(0, lambda: self._fit_columns(self.table.viewport().width()))
         layout.addWidget(self.table, 1)
         # 只有真正带 ROS 的实例才起订阅线程：--no-probe / 截图模式不连 ROS，
         # 否则退出时会因为没有 rclpy 上下文而崩溃。
@@ -1298,12 +1317,43 @@ class VisionPipelineView(QtWidgets.QWidget):
             table.setFixedHeight(height)
             self.updateGeometry()
 
+    def _fit_columns(self, viewport: int) -> None:
+        """把可用宽度分给"输入/输出"两列：窗口宽就都撑开，窄就各留最少 70 px。
+
+        以前"输出"用 Stretch，六列在窄窗口下会把"更新/耗时"挤出可视区（看起来
+        像少了一列）。现在按实际视口分配，必要时才出现横向滚动条。
+        """
+        header = self.table.horizontalHeader()
+        fixed_total = sum(self._fixed_cols.values())
+        remaining = max(0, viewport - fixed_total - 6)
+        first = max(70, int(remaining * 0.42))
+        second = max(70, remaining - first)
+        for column, width in ((2, first), (3, second)):
+            header.setSectionResizeMode(column, QtWidgets.QHeaderView.Fixed)
+            self.table.setColumnWidth(column, width)
+
+    def _mark_stale(self) -> None:
+        """把长期未更新的行标成"（旧）"，提醒这是上一次运行的残留数据。"""
+        now = time.time()
+        for index, stamp in list(self._last_update.items()):
+            if now - stamp <= 120.0:
+                continue
+            item = self.table.item(index, 4)
+            if item is None:
+                continue
+            text = time.strftime("%H:%M:%S", time.localtime(stamp))
+            if "旧" not in item.text():
+                item.setText(text + "（旧）")
+                item.setForeground(QtGui.QColor(C_WARN))
+
     def resizeEvent(self, event) -> None:            # noqa: N802
         super().resizeEvent(event)
         width = self.table.viewport().width()
         if width != self._viewport_width:
             self._viewport_width = width
-            # Stretch 列宽在布局完成后才确定，下一轮事件循环再算行高。
+            self._fit_columns(width)
+            # 列宽/行高都要等布局完成后再算，否则拿到的还是 sizeHint 宽度。
+            QtCore.QTimer.singleShot(0, lambda: self._fit_columns(self.table.viewport().width()))
             QtCore.QTimer.singleShot(0, self._autosize_rows)
 
     def reset(self) -> None:
@@ -1312,7 +1362,9 @@ class VisionPipelineView(QtWidgets.QWidget):
             self.table.item(row, 2).setText("—")
             self.table.item(row, 3).setText("—")
             self.table.item(row, 4).setText("—")
+            self.table.item(row, 5).setText("—")
         self._started.clear()
+        self._last_update.clear()
         self._autosize_rows()
 
     def on_stage(self, payload: dict) -> None:
@@ -1352,9 +1404,17 @@ class VisionPipelineView(QtWidgets.QWidget):
                   "拒绝": C_BAD}.get(status, C_TEXT)
         self.table.item(index, 1).setText(status)
         self.table.item(index, 1).setForeground(QtGui.QColor(colour))
-        self.table.item(index, 2).setText(" / ".join(detail_in) or input_hint)
-        self.table.item(index, 3).setText(" / ".join(detail_out) or output_hint)
-        self.table.item(index, 4).setText(f"{elapsed:.1f} s")
+        text_in = " / ".join(detail_in) or input_hint
+        text_out = " / ".join(detail_out) or output_hint
+        self.table.item(index, 2).setText(text_in)
+        self.table.item(index, 2).setToolTip(text_in)
+        self.table.item(index, 3).setText(text_out)
+        self.table.item(index, 3).setToolTip(text_out)
+        self._last_update[index] = now
+        item_ts = self.table.item(index, 4)
+        item_ts.setText(time.strftime("%H:%M:%S", time.localtime(now)))
+        item_ts.setForeground(QtGui.QColor(C_TEXT))      # 刷新过 = 正常色
+        self.table.item(index, 5).setText(f"{elapsed:.1f} s")
         self._autosize_rows()
 
 

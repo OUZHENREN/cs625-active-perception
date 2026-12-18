@@ -1089,9 +1089,41 @@ class Runner(Node):
         req.avoid_collisions = bool(avoid_collisions)
         req.max_velocity_scaling_factor = speed
         req.max_acceleration_scaling_factor = speed
-        future = self._cart.call_async(req)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=25)
-        result = future.result()
+        def _send(request):
+            fut = self._cart.call_async(request)
+            rclpy.spin_until_future_complete(self, fut, timeout_sec=25)
+            return fut.result()
+
+        result = _send(req)
+        # 2026-12-18：实测某位姿下 MoveIt 的"监控状态"滞后，笛卡尔路径第一步就失败
+        # （fraction 0.0、1 个点）；同一位姿若显式给起点则 fraction 1.0、7 个点。
+        # 因此失败时用**刚读到的**实测关节重试一次（现读，不缓存，避免跳回旧位置）。
+        if (result is None or result.fraction < 0.98) and start_positions is None:
+            try:
+                fresh = self.arm_positions()
+            except RuntimeError:
+                fresh = None
+            if fresh:
+                retry = GetCartesianPath.Request()
+                retry.header.frame_id = req.header.frame_id
+                retry.group_name = req.group_name
+                retry.link_name = req.link_name
+                retry.waypoints = req.waypoints
+                retry.max_step = req.max_step
+                retry.jump_threshold = req.jump_threshold
+                retry.avoid_collisions = req.avoid_collisions
+                retry.max_velocity_scaling_factor = req.max_velocity_scaling_factor
+                retry.max_acceleration_scaling_factor = req.max_acceleration_scaling_factor
+                retry.start_state = RobotState()
+                retry.start_state.joint_state = JointState(
+                    name=list(JOINTS), position=[float(v) for v in fresh])
+                retry.start_state.is_diff = False
+                retried = _send(retry)
+                if retried is not None and retried.fraction >= 0.98:
+                    self.get_logger().warn(
+                        "[plan_cartesian] 用实测起点重试后成功（fraction=%.2f）；"
+                        "上一次失败可能是监控状态滞后" % retried.fraction)
+                    result = retried
         if result is None or result.fraction < 0.98:
             return None
         traj = result.solution.joint_trajectory
