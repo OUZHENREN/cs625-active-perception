@@ -30,6 +30,11 @@
   <xacro:arg name="fake_sensor_commands" default="false"/>
   <xacro:arg name="sim_gazebo" default="false"/>
   <xacro:arg name="sim_ignition" default="false"/>
+  <!-- 2026-12-18：力精度模式开关。默认 false = 工具侧也关重力（静态力≈0）；
+       设 true 时**只给 ft_sensor 与双指**开重力（臂身仍无重力），
+       静态读数≈(5.152+1.105)×9.81≈61.4 N，接近真机 62.8 N，可用来验证
+       重力投影、零点漂移与绝对力阈值。 -->
+  <xacro:arg name="tool_gravity" default="false"/>
   <!-- Keep the senior sensor's Gazebo topic contract as the compatibility
        default. The ROS-facing name is assigned by the bridge profile. -->
   <xacro:arg name="camera_sensor_topic" default="/camera"/>
@@ -197,13 +202,19 @@
     <gazebo reference="$(arg prefix)wrist_2_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)wrist_3_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)upper_adapter_link"><gravity>false</gravity></gazebo>
-    <gazebo reference="$(arg prefix)ft_sensor"><gravity>false</gravity></gazebo>
+
     <!-- 2026-12-18：仿真力传感器。放在 upper_to_ft_joint 上（gz 的 force_torque 属于**关节**）。
          注意两点，缺一不可：
          ① 必须 disableFixedJointLumping + preserveFixedJoint，否则 URDF→SDF 会把这个固定
             关节合并掉（实测会变成 <frame>），传感器就无处可挂；
          ② 它量的是**下游全部**（tool0 工具体 + 双指 + 工件），与真实 KWR75 一致。
          由于本仿真对所有机器人 link 关了重力，这里读到的是**纯接触力**（无 62.8 N 重力偏置）。 -->
+    <!-- 2026-12-18：gz-sim 的力/力矩传感器由**独立系统插件**处理，默认不加载
+         （Harmonic 只默认加载 physics/sensors/user-commands/scene-broadcaster 等）。
+         没有这一行，SDF 里的 force_torque 传感器不会产出任何话题——实测桥接建了但一直无数据。 -->
+    <gazebo>
+      <plugin filename="gz-sim-forcetorque-system" name="gz::sim::systems::ForceTorque"/>
+    </gazebo>
     <gazebo reference="$(arg prefix)upper_to_ft_joint">
       <disableFixedJointLumping>true</disableFixedJointLumping>
       <preserveFixedJoint>true</preserveFixedJoint>
@@ -217,9 +228,14 @@
         </force_torque>
       </sensor>
     </gazebo>
-    <gazebo reference="$(arg prefix)tool0"><gravity>false</gravity></gazebo>
-    <gazebo reference="$(arg prefix)gripper_left_finger_link"><gravity>false</gravity></gazebo>
-    <gazebo reference="$(arg prefix)gripper_right_finger_link"><gravity>false</gravity></gazebo>
+    <!-- 力精度模式：tool_gravity:=true 时这段不生效 → 工具侧恢复重力（臂身仍无重力）-->
+    <xacro:unless value="$(arg tool_gravity)">
+      <gazebo reference="$(arg prefix)ft_sensor"><gravity>false</gravity></gazebo>
+      <!-- tool0 是工具体 4.79 kg，必须和传感器一起恢复重力，否则静态力少 47 N（实测 10.8 vs 期望 61.4）-->
+      <gazebo reference="$(arg prefix)tool0"><gravity>false</gravity></gazebo>
+      <gazebo reference="$(arg prefix)gripper_left_finger_link"><gravity>false</gravity></gazebo>
+      <gazebo reference="$(arg prefix)gripper_right_finger_link"><gravity>false</gravity></gazebo>
+    </xacro:unless>
   </xacro:if>
 
   <!-- 2026-12-05 末端升级：flange → upper_adapter_link → ft_sensor → tool0（夹爪固定主体+下法兰+相机）→ 左右 PTFE 支撑臂。

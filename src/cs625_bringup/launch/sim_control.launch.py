@@ -199,6 +199,8 @@ def _compose(context):
         "safety_k_position:=",
         LaunchConfiguration("safety_k_position"),
         "sim_ignition:=true",
+        "tool_gravity:=",
+        LaunchConfiguration("tool_gravity"),
         "simulation_controllers:=",
         controllers_path,
         "initial_positions_file:=",
@@ -423,6 +425,14 @@ def generate_launch_description():
                 "camera_image_height",
                 default_value="960",
                 description="Eye-in-hand RGB-D image height (real camera: 1280x960).",
+            ),
+            DeclareLaunchArgument(
+                "tool_gravity",
+                default_value="false",
+                description=(
+                    "Force-accurate mode: leave gravity on the tool-side links "
+                    "(ft_sensor + both fingers) so the simulated wrench reads the "
+                    "tool weight (~61 N). Default false = all robot links gravity-free."),
             ),
             DeclareLaunchArgument(
                 "camera_rate_hz",
