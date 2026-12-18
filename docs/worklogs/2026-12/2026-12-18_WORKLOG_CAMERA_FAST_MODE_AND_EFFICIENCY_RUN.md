@@ -84,3 +84,31 @@ modeling（粗/精观测、模型重建），所以主观感受是"帧率很低"
 `camera_mode.py fast`：候选 1/2 直接通过，`color_fps=25.093`，
 `runtime/camera_switches.log` **只增 1 行**（换档 1 次）；随后已恢复 `modeling`
 （0.997 fps，深度流 ≈1 fps 属该机型特性）。**当前相机在 modeling 档，未在运行。**
+
+## 12:45 面板列宽微调（所有者要求）
+
+"更新"列左移：给"输入/输出"设上限（132 / 182 px），不再吃满整行，
+`更新`紧贴`输出`之后，`耗时`不再被挤；窄窗口才出横向滚动条。
+
+## 12:48 抬升失败的最终真因：世界工件与 attached 工件同时存在
+
+`get_planning_scene` 读回：世界碰撞体 23 个，**含 `workpiece`**；同时 attached 也有
+`workpiece` → 当前状态 `valid=False`，接触对是
+`forearm_link / ft_sensor / 两指 / tool0 ↔ workpiece`（夹爪确实夹着它，所以判"碰撞"）。
+对照实验：`avoid_collisions=True → fraction 0.0`；`avoid_collisions=False → 1.0（55 点）`。
+
+**修复**：`scene_attach_workpiece.py --attach` 先删世界同名对象再挂载（两次服务分别送），
+`TOUCH_LINKS` 扩到 10 个（含 `forearm_link`、`wrist_1/2_link`），并加**读回校验**。
+修复后：`valid=True`、接触 `[]`、避碰笛卡尔抬升 **fraction 1.0 / 55 点**。
+（注：MoveIt 对含删除项的 diff 场景偶尔回 `success=False` 但实际已应用，故以读回为准。）
+
+## 12:50 相机 fast 档帧率复验（三次独立测量）
+
+| 方法 | 结果 |
+|---|---|
+| `camera_mode.py fast` 自测 | `color_fps = 25.091` |
+| 独立 10 s 订阅计数 | **206 帧 / 8.20 s = 25.12 fps** |
+| 帧间隔 | 中位 **40.0 ms**、最大 40 ms、>80 ms 丢帧 **0** |
+
+结论：**25 fps 是真的**（40 ms 严格等间隔、零丢帧）；只有彩色单流如此，
+带深度链路恒 ≈1 fps。已恢复 modeling。

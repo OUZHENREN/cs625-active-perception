@@ -106,6 +106,7 @@
 | 93 | 系统 python 加了 file capability → secure-exec 忽略 LD_LIBRARY_PATH → rclpy 报 librcl_action.so 找不到 | `getcap -r /usr/bin`+`ldconfig -p \| grep -c rcl`；处置 `sudo setcap -r /usr/bin/python3.12`；开工脚本已加自检 |
 | 94 | 相机换档连开 3 次：fast 候选把带 depth 的排第一（depth 链路恒 ≈1 fps，低于 10 fps 阈值），320x240 设备不支持；重排为彩色单流优先后只需 1 次启动 | `python3 scripts/camera_mode.py fast` 看 candidate 序号；`ros2 topic hz /camera/color/image_raw` ≈25 fps |
 | 95 | 带件抬升被 25 N·m 力矩上限拦下（rc=20）：`set_payload` 响应超时导致载荷档仍为 empty；已加 3 次重试并在失败时明确告警 | `python3 scripts/set_payload.py --show`；`grep set_payload runtime/rosout_watch_*.log` |
+| 96 | 抬升规划瞬间失败 fraction 0.0：世界里还留着同名 `workpiece`（与 attached 重叠，当前状态判碰撞）；attach 时先删世界对象并读回校验，touch_links 扩到 10 个 | 查 `get_planning_scene` 里世界与 attached 是否都有 `workpiece`；修复后 valid=True、fraction 1.0 |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2694,6 +2695,47 @@ ros2 topic echo /task_log --once                               # 阶段日志
 **预防**：1) 抬升前先 `set_payload.py --show` 确认是 `workpiece`；
 2) 力矩绝对值 25/35 N·m 是保护值，**不允许为了通过而放宽**（所有者 2026-12-15 批准的永久值）；
 3) 换档类服务偶发超时源于控制器周期抖动（同批日志有 Overrun 12–16 ms），重试足够。
+
+## 96. 抬升规划瞬间失败（fraction 0.0）：世界里还留着一份"同名工件"
+
+**症状**：抓取/夹持都 OK，`lift` 在 0.05 s 内失败、`exec_secs 0.0`；
+MoveIt 日志 `Computed Cartesian path with 1 points (followed 0.000000%)`。
+`plan_pose_ik` 到同一个抬升点却能解（code 1）。
+
+**真因**：`apply_environment_collision.py` 会把**实测工件**作为世界碰撞体 `workpiece`
+发布一次；抓取后又用 `scene_attach_workpiece.py --attach` 把同一个工件挂到 `tool0`。
+**世界里那份没有删** → 当前状态变成"机械臂/夹爪 与 世界工件 接触"（实测接触对：
+`forearm_link / ft_sensor / gripper_left_finger_link / gripper_right_finger_link / tool0 ↔ workpiece`）
+→ 任何 `avoid_collisions=True` 的笛卡尔规划第一步就返回 0%。
+
+**确认命令**：
+```bash
+python3 - <<'PY'
+import rclpy; from rclpy.node import Node
+from moveit_msgs.srv import GetPlanningScene
+from moveit_msgs.msg import PlanningSceneComponents
+rclpy.init(); n=Node("q")
+c=n.create_client(GetPlanningScene,"/get_planning_scene"); c.wait_for_service(timeout_sec=8)
+r=GetPlanningScene.Request()
+r.components.components=PlanningSceneComponents.WORLD_OBJECT_NAMES|PlanningSceneComponents.ROBOT_STATE_ATTACHED_OBJECTS
+f=c.call_async(r); rclpy.spin_until_future_complete(n,f,timeout_sec=15)
+s=f.result().scene
+print("世界:",[o.id for o in s.world.collision_objects if "workpiece" in o.id])
+print("attached:",[a.object.id for a in s.robot_state.attached_collision_objects])
+PY
+```
+判据：**世界里有 workpiece 且 attached 也有 workpiece = 必然抬不起来**。
+
+**处置**（2026-12-18）：`scene_attach_workpiece.py --attach` 现在会
+①先把世界里同名的 `workpiece` 删掉（与挂载分成两次 ApplyPlanningScene 送），
+②再挂 attached；③**读回校验**（attached 有、世界无）。`TOUCH_LINKS` 同时扩到 10 个
+（含 `forearm_link`、`wrist_1/2_link`）：465 mm 长的工件被夹住时确实贴着前臂。
+
+**验证**：修复后当前状态 `valid=True`、接触对 `[]`；避碰笛卡尔抬升
+`fraction 1.0，55 点`。
+
+**预防**：抓取后"世界工件→attached 工件"是**互斥**的，二选一；任何"抬升莫名 0%"
+先查世界与 attached 是否同时存在同名对象。
 
 ## 通用开工检查清单（每次上真机前）
 

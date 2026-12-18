@@ -1326,8 +1326,10 @@ class VisionPipelineView(QtWidgets.QWidget):
         header = self.table.horizontalHeader()
         fixed_total = sum(self._fixed_cols.values())
         remaining = max(0, viewport - fixed_total - 6)
-        first = max(70, int(remaining * 0.42))
-        second = max(70, remaining - first)
+        # 2026-12-18（所有者）：把"更新"往左挪——不给"输入/输出"吃满整行，
+        # 各设上限，避免"输出 ↔ 更新"之间留一大段空白、更新和耗时挤在一起。
+        first = max(70, min(132, int(remaining * 0.40)))
+        second = max(70, min(182, remaining - first))
         for column, width in ((2, first), (3, second)):
             header.setSectionResizeMode(column, QtWidgets.QHeaderView.Fixed)
             self.table.setColumnWidth(column, width)
