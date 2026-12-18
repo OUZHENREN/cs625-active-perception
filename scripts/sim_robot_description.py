@@ -288,6 +288,10 @@ def strip_camera_collision(xml: str) -> str:
 GRIPPER_MOUNT_Z = 0.203
 GRIPPER_STROKE = 0.021285
 GRIPPER_EFFORT = 300.0
+# 2026-12-19：接触摩擦系数 0.6 → **0.10**（PTFE 手指 vs 铝/钢导轨，文献静摩擦约 0.1，
+# 动摩擦更低）。旧值 0.6 相当于"橡胶对橡胶"，会让夹持与顶壁滑移都判得过于乐观/悲观各半：
+# 0.6 下夹持"绝对不滑"，而真实 PTFE 摩擦余量恰恰是这套工艺最需要复核的量。
+GRIPPER_FRICTION = "0.10"
 
 GRIPPER_BLOCK = """  <link name="{prefix}gripper_right_finger_link">
     <visual><geometry><mesh filename="file://{mesh_dir}/gripper_arm_right.stl"/></geometry>
@@ -302,22 +306,22 @@ GRIPPER_BLOCK = """  <link name="{prefix}gripper_right_finger_link">
          dartsim 不支持 SDF 网格碰撞，所以只能这样逼近。 -->
     <collision><pose>0.0217 0.0730 -0.3368 0 0 0</pose>
       <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0373 0.0850 -0.3125 0 0 0</pose>
       <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0310 0.0730 -0.2882 0 0 0</pose>
       <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0310 0.0730 -0.2638 0 0 0</pose>
       <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0373 0.0850 -0.2395 0 0 0</pose>
       <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0217 0.0730 -0.2152 0 0 0</pose>
       <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <inertial><mass value="0.35"/>
       <inertia ixx="2.0e-4" ixy="0" ixz="0" iyy="1.2e-3" iyz="0" izz="1.2e-3"/></inertial>
   </link>
@@ -329,22 +333,22 @@ GRIPPER_BLOCK = """  <link name="{prefix}gripper_right_finger_link">
          "The geometry element of collision ... couldn't be created"）。 -->
     <collision><pose>0.0217 -0.0730 -0.3368 0 0 0</pose>
       <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0373 -0.0850 -0.3125 0 0 0</pose>
       <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0310 -0.0730 -0.2882 0 0 0</pose>
       <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0310 -0.0730 -0.2638 0 0 0</pose>
       <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0373 -0.0850 -0.2395 0 0 0</pose>
       <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <collision><pose>0.0217 -0.0730 -0.2152 0 0 0</pose>
       <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
-      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+      <surface><friction><ode><mu>0.10</mu><mu2>0.10</mu2></ode></friction></surface></collision>
     <inertial><mass value="0.35"/>
       <inertia ixx="2.0e-4" ixy="0" ixz="0" iyy="1.2e-3" iyz="0" izz="1.2e-3"/></inertial>
   </link>

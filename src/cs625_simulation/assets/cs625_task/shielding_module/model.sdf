@@ -95,9 +95,12 @@
         <geometry>
           <box><size>0.2258 0.1310 0.4502</size></box>
         </geometry>
+        <!-- 2026-12-19：μ 0.6 → 0.10。夹持副是 **PTFE 手指 vs 铝/钢导轨**，
+             文献静摩擦约 0.1（动摩擦更低）。这个值直接决定"夹得住吗"的判据，
+             旧值 0.6 属橡胶对橡胶，与本工艺不符。 -->
         <surface>
           <friction>
-            <ode><mu>0.6</mu><mu2>0.6</mu2></ode>
+            <ode><mu>0.10</mu><mu2>0.10</mu2></ode>
           </friction>
         </surface>
       </collision>
@@ -110,7 +113,7 @@
         </geometry>
         <surface>
           <friction>
-            <ode><mu>0.6</mu><mu2>0.6</mu2></ode>
+            <ode><mu>0.10</mu><mu2>0.10</mu2></ode>
           </friction>
         </surface>
       </collision>
