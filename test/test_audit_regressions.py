@@ -94,8 +94,10 @@ def test_executor_watchdog_limits_match_planner_approval():
             math.degrees(limits["shoulder_lift_joint"][1]))
     elbow = (math.degrees(limits["elbow_joint"][0]),
              math.degrees(limits["elbow_joint"][1]))
-    assert lift == (-130.0, 10.0), "看门狗肩部区间必须与规划器一致"
-    assert math.isclose(elbow[0], -160.0) and math.isclose(elbow[1], -60.0), \
+    # 2026-12-18 所有者批准，区间按"转运 + 插入"重新标定（转运 IK 解 elbow=-59.3°）。
+    assert math.isclose(lift[0], -135.0) and math.isclose(lift[1], 15.0), \
+        "看门狗肩部区间必须与规划器一致"
+    assert math.isclose(elbow[0], -160.0) and math.isclose(elbow[1], -45.0), \
         "看门狗肘部区间必须与规划器一致"
 
 
@@ -124,4 +126,4 @@ def test_safe_joint_limit_map_has_all_six_joints():
     limits = executor.safe_joint_limit_map()
     assert len(limits) == 6
     low, high = limits["shoulder_lift_joint"]
-    assert math.isclose(math.degrees(low), -130.0) and math.isclose(math.degrees(high), 10.0)
+    assert math.isclose(math.degrees(low), -135.0) and math.isclose(math.degrees(high), 15.0)

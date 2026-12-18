@@ -143,15 +143,19 @@ def compute_effort_ceiling(
 
 # 绝对安全关节区间（弧度）。超出即认为"不该在这里"，执行中立即取消。
 SAFE_JOINT_LIMITS = (
-    ("shoulder_pan_joint", math.radians(-100.0), math.radians(100.0)),
+    # 2026-12-18 所有者批准（依据：转运位实测 IK 解 pan=+33.3 / lift=-110.0 /
+    # elbow=-59.3 / w1=-100.4 / w2=+90.8 / w3=+65.4；旧 elbow 上限 -60 把转运卡在
+    # 差 0.7° 处，连续 REFUSED_OUT_OF_RANGE_PLAN）。这一版区间按"转运 + 插入"重新定，
+    # 不再只为视觉观察位服务。plan_pose_ik.ABSOLUTE_LIMITS 必须与此完全一致。
+    ("shoulder_pan_joint", math.radians(-110.0), math.radians(110.0)),
     # 2026-11-24 与 plan_pose_ik 的 ABSOLUTE_LIMITS 对齐（所有者当天批准）：
     # 肩部 -130、肘部 -60。旧值（-110/-100）比规划器严，已验证的抓取位姿
     # （lift=-124.5°、elbow=-69~-102°）会在执行中被看门狗误判 JOINT_OUT_OF_RANGE。
-    ("shoulder_lift_joint", math.radians(-130.0), math.radians(10.0)),
-    ("elbow_joint", math.radians(-160.0), math.radians(-60.0)),
-    ("wrist_1_joint", math.radians(-150.0), math.radians(150.0)),
-    ("wrist_2_joint", math.radians(-150.0), math.radians(150.0)),
-    ("wrist_3_joint", math.radians(-150.0), math.radians(150.0)),
+    ("shoulder_lift_joint", math.radians(-135.0), math.radians(15.0)),
+    ("elbow_joint", math.radians(-160.0), math.radians(-45.0)),
+    ("wrist_1_joint", math.radians(-160.0), math.radians(160.0)),
+    ("wrist_2_joint", math.radians(-160.0), math.radians(160.0)),
+    ("wrist_3_joint", math.radians(-160.0), math.radians(160.0)),
 )
 MIN_SEGMENT_SEC = 0.25           # 每段最短时间，避免时间戳过密导致控制器插值抖动
 REPO = pathlib.Path(__file__).resolve().parents[1]

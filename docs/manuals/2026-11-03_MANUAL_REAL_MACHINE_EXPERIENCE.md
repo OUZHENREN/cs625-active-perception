@@ -108,6 +108,7 @@
 | 95 | 带件抬升被 25 N·m 力矩上限拦下（rc=20）：`set_payload` 响应超时导致载荷档仍为 empty；已加 3 次重试并在失败时明确告警 | `python3 scripts/set_payload.py --show`；`grep set_payload runtime/rosout_watch_*.log` |
 | 96 | 抬升规划瞬间失败 fraction 0.0：世界里还留着同名 `workpiece`（与 attached 重叠，当前状态判碰撞）；attach 时先删世界对象并读回校验，touch_links 扩到 10 个 | 查 `get_planning_scene` 里世界与 attached 是否都有 `workpiece`；修复后 valid=True、fraction 1.0 |
 | 97 | 带件力矩上限 35→**45** N·m（2026-12-18 所有者临时放宽）；真机 lift 实测 Σ\|effort\| 达 35.0+，非碰撞；机器人自身保护 46，余量仅 1 | `grep EFFORT_ABS_LIMIT_NM scripts/execute_assembly_chunks.py` |
+| 98 | 安全关节区间按转运/插入重新标定（2026-12-18 所有者批准）：底座 ±110、肩 −135..+15、肘 −160..−45、腕 ±160；依据转运 IK 解 elbow=-59.3 差 0.7° 被挡 | 两表须一致：`grep -n ABSOLUTE_LIMITS -A14 scripts/plan_pose_ik.py` |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2754,6 +2755,29 @@ PY
 
 **确认**：`grep -n "EFFORT_ABS_LIMIT_NM" scripts/execute_assembly_chunks.py`；
 执行器日志首行 `[力矩上限] 45.0 N·m（payload profile = workpiece）`。
+
+## 98. 安全关节区间按"转运 + 插入"重新标定（2026-12-18 所有者批准）
+
+**背景**：`transit` 被 `REFUSED_OUT_OF_RANGE_PLAN` 拦下——
+`计划第 7 点 elbow_joint=-59.6° 超出安全区间`。旧区间（肩 −130..+10、肘 −160..−60、
+腕 ±150、底座 ±100）是**为视觉观察位**定的，没有覆盖转运/插入。
+
+**依据**（同一位姿用 40 个随机种子枚举 IK，实测解）：
+`pan=+33.3°  lift=-110.0°  elbow=-59.3°  w1=-100.4°  w2=+90.8°  w3=+65.4°`
+→ 只差 **0.7°** 就全在旧区间内，却卡死整条转运。
+
+**新区间**（`execute_assembly_chunks.SAFE_JOINT_LIMITS` 与
+`plan_pose_ik.ABSOLUTE_LIMITS` **两处必须完全一致**）：
+
+| 关节 | 旧 | 新 |
+|---|---|---|
+| shoulder_pan | ±100 | **±110** |
+| shoulder_lift | −130 .. +10 | **−135 .. +15** |
+| elbow | −160 .. −60 | **−160 .. −45** |
+| wrist_1/2/3 | ±150 | **±160** |
+
+**注意**：这类"放宽"是安全边界变更，必须有所有者明确批准，并且**代码 + 测试 + 手册 +
+agent_memory 同一次提交**；放宽后若再出现越界，说明位姿本身不合适，应改位姿而不是继续放宽。
 
 ## 通用开工检查清单（每次上真机前）
 

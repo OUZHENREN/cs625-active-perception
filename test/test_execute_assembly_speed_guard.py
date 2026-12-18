@@ -119,8 +119,9 @@ def test_safe_joint_limits_cover_all_six_joints():
     for name, low, high in limits:
         assert low < high, name
     wrist3 = [item for item in limits if item[0] == "wrist_3_joint"][0]
-    # 2026-11-20：臂实际走到 J6=157°，越过 ±150° 区间；这条守住上限不被放宽
-    assert math.degrees(wrist3[2]) == pytest.approx(150.0)
+    # 2026-11-20 臂实际走到 J6=157°；2026-12-18 所有者批准把腕部区间放宽到 ±160°
+    # （配合转运/插入重新标定），这里钉住新上限，防止再被无声放宽。
+    assert math.degrees(wrist3[2]) == pytest.approx(160.0)
 
 
 def test_executor_no_longer_rearms_the_robot_on_its_own():
@@ -155,6 +156,6 @@ def test_online_joint_limit_watchdog_helper_catches_out_of_range():
     }
     assert executor.check_joint_limits_violation(ok) is None
     bad = dict(ok)
-    bad["wrist_3_joint"] = math.radians(157.0)
+    bad["wrist_3_joint"] = math.radians(170.0)   # 2026-12-18 腕部上限已放宽到 160°
     violation = executor.check_joint_limits_violation(bad)
     assert violation is not None and violation[0] == "wrist_3_joint"
