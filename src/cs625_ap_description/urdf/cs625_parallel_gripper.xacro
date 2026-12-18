@@ -54,11 +54,34 @@
         </geometry>
         <material name="gripper_arm_left"><color rgba="0.69804 0.69804 0.69804 1.0"/></material>
       </visual>
+      <!-- 2026-12-19：碰撞体由**网格**改为 6 段盒（scripts/fit_collision_boxes.py 生成，
+           每段取该段中平面真实横截面）。原因：Gazebo/dartsim **丢弃 URDF 网格碰撞**，
+           于是物理里双指根本没有碰撞、工具宽度只有 tool0 本体 205 mm，而真实闭合外跨 240 mm
+           —— 差 35 mm 属"该碰没碰"的危险方向。6 段盒合计 384.4 cm³ vs 网格 229.1 cm³。
+           视觉仍是原网格，只有碰撞被代理。 -->
       <collision>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_left_20261205.stl"/>
-        </geometry>
+        <origin xyz="-0.02432 0.09100 -0.00633" rpy="0 0 0"/>
+        <geometry><box size="0.04937 0.01000 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02200 0.10300 0.01800" rpy="0 0 0"/>
+        <geometry><box size="0.05400 0.03400 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02000 0.04800 0.04233" rpy="0 0 0"/>
+        <geometry><box size="0.05800 0.09600 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02000 0.04800 0.06667" rpy="0 0 0"/>
+        <geometry><box size="0.05800 0.09600 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02200 0.10300 0.09100" rpy="0 0 0"/>
+        <geometry><box size="0.05400 0.03400 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02432 0.09100 0.11533" rpy="0 0 0"/>
+        <geometry><box size="0.04937 0.01000 0.02433"/></geometry>
       </collision>
     </link>
     <xacro:if value="${grip_movable}">
@@ -93,10 +116,28 @@
         <material name="gripper_arm"><color rgba="0.69804 0.69804 0.69804 1.0"/></material>
       </visual>
       <collision>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="file://$(find cs625_ap_description)/meshes/tool/finger_right_20261205.stl"/>
-        </geometry>
+        <origin xyz="-0.02432 -0.09100 -0.00633" rpy="0 0 0"/>
+        <geometry><box size="0.04937 0.01000 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02200 -0.10300 0.01800" rpy="0 0 0"/>
+        <geometry><box size="0.05400 0.03400 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02000 -0.04800 0.04233" rpy="0 0 0"/>
+        <geometry><box size="0.05800 0.09600 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02000 -0.04800 0.06667" rpy="0 0 0"/>
+        <geometry><box size="0.05800 0.09600 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02200 -0.10300 0.09100" rpy="0 0 0"/>
+        <geometry><box size="0.05400 0.03400 0.02433"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="-0.02432 -0.09100 0.11533" rpy="0 0 0"/>
+        <geometry><box size="0.04937 0.01000 0.02433"/></geometry>
       </collision>
     </link>
     <xacro:if value="${grip_movable}">
