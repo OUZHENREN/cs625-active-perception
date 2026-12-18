@@ -101,6 +101,18 @@ class SafetyLimits:
             self.joint_abs_nm.update({k: float(v) for k, v in joint_abs_nm.items()})
 
     @classmethod
+    def from_rules(cls, rules: dict) -> "SafetyLimits":
+        """从 `force_control_rules.load_rules()` 的包络段构造（单一权威）。"""
+        env = rules.get("envelope") or {}
+        return cls(sum_tau_nm=float(rules.get("sum_tau_nm", 45.0)),
+                   joint_frac=float(rules.get("joint_frac", 0.70)),
+                   max_force_n=float(env.get("force_n", 25.0)),
+                   max_moment_nm=float(env.get("moment_nm", 5.0)),
+                   wrench_stale_ms=float(env.get("wrench_stale_ms", 50.0)),
+                   max_depth_mm=float(env.get("depth_mm", 30.0)),
+                   max_off_mm=float(rules.get("slide", {}).get("off_mm", 1.5)))
+
+    @classmethod
     def from_config(cls, data: dict | None) -> "SafetyLimits":
         d = data or {}
         return cls(sum_tau_nm=float(d.get("sum_tau_nm", 45.0)),
@@ -446,7 +458,12 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
     from std_msgs.msg import Float64MultiArray
     from geometry_msgs.msg import WrenchStamped
 
-    limits = limits or SafetyLimits()
+    if limits is None:
+        try:
+            import force_control_rules
+            limits = SafetyLimits.from_rules(force_control_rules.load_rules())
+        except Exception:  # noqa: BLE001
+            limits = SafetyLimits()
     rclpy.init(args=None)
     node = Node("admittance_hold")
     latest: dict = {}

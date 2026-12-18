@@ -334,3 +334,18 @@ agent_memory 仍写"临时"的地方同步改为"永久"。§98 的关节区间�
 `--hold-test` 现在每周期同时广播真实状态（state=HOLD（零位移）、F/M、effort），
 所以"机器人不上电也能先看界面"。
 新增 5 项面板逻辑单测（灯色按比值、缺数据显示 na 而非 0、字段缺省不崩）。
+
+## 17:25 阈值表单一化（B1/B4）
+
+新增 `scripts/force_control_rules.py` + `config/tasks/common.yaml:force_control`：
+- **所有** 目标/通过/回退/ABORT 阈值只在这一个 config 段里定义，代码不许再写魔法数字；
+- 判据一律 **接触门控 + 相对阈值（带噪声地板 2.0 N）**：
+  ALIGN 必须同时满足 视觉残差 ≤0.5 mm、ΔFz≥3 N（确有接触）、`|Fx|,|Fy| ≤ max(0.35·ΔFz, 2 N)`、
+  X/Y 累计修正 ≤5 mm；预算将尽仍无接触 → 上抬 3 mm 重搜；超预算 → ABORT。
+- SLIDE 用 `dFz/dz ≤20 N/mm`（平台化）+ `|ΔMy|>1.0 N·m` 回退 + 槽内横向 >1.5 mm ABORT。
+- BOTTOM 用 `ΔFz≥8 N` 且 `|dFz/dz|≤10 N/mm` 连续 3 次 + `θ_max` 与 **1.5°±0.5°** 比对。
+- 流式包络 `SafetyLimits.from_rules()` 也从这张表构造（力/力矩/深度/横向/力龄一个来源）。
+- `python3 scripts/force_control_rules.py --check` 打印人看的阈值表 + 自检
+  （噪声地板、ratio×contact 是否被地板吃掉、包络力是否低于找正压力）。
+新增 9 项单测：**"悬空 F=0 不许判对中"**、**"ΔFz=3 N 时阈值用 2 N 地板而不是 1.05 N"**、
+SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界。
