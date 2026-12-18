@@ -442,3 +442,23 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
 **已落库**：`cs625_active_perception.urdf.xacro`（关节豁免 + 传感器，在 `sim_ignition` 分支内）、
 `sim_gz_bridge.yaml`（`/world/cs625_real_cell/model/cs/joint/upper_to_ft_joint/sensor/ft_sensor_wrench/force_torque`
 → `/ft_sensor/wrench`，`WrenchStamped`，frame `ft_sensor`）。尚未启动 Gazebo 验证活数据。
+
+## 21:15 开工失败真因：camera_mode.py NameError + 拓展坞换了 COM 口
+
+**开工在相机步骤崩**：`scripts/camera_mode.py:521` 调 `pathlib.Path("/proc")`，但文件只
+`from pathlib import Path` → `NameError: name 'pathlib' is not defined` → 开工 exit 5
+（驱动/四项门/effort 流都正常，机械臂无关）。已改用 `Path`，全量 567 测试通过；
+`camera_mode.py modeling` 复跑成功起相机（1280×960，已出帧）。
+
+**拓展坞导致端口号变化（usbipd list）**：`2-1 1a86:7523 CH340 (COM12)` = 夹爪；
+`2-2 0403:6001 FTDI` = KWR75 力传感器（COM7）。
+- 夹爪：现在 **COM12** 不在 COM9 → 脚本里 COM9 硬编码（gripper_link.sh / gripper_page.py /
+  cs625_ui.py / start_real_stack.sh / gripper_delayed_close.py / stop_all_drivers.sh）；
+  用临时副本改 COM12 读 status 成功（`ok:true, position_mm:0`）→ 硬件正常。
+- 六维力：COM7 能读，`/ft_sensor/wrench` 有数据 F=[4.91, 24.98, 60.75] N（空载 ~62.8 N 合理）。
+
+**性能下降（关键）**：/ft_sensor/wrench **交付 32 Hz**（中位周期 31.1 ms，均匀），而节点
+`/ft_sensor/diagnostics` 报采样 `rate_hz=1002.4` → 慢在 **Windows PowerShell 流**：
+`--source auto` 找不到 `/dev/ttyUSB*` 就回落 windows 路径（此前 996.8 Hz 是 WSL 串口路径）。
+恢复 1 kHz：管理员 `usbipd bind/attach --busid 2-2` + `latency_timer=1` + 重启 ft node。
+32 Hz 对 125 Hz 力控不够（8 ms 周期要新力，31 ms 才来一条）。

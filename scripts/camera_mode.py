@@ -518,7 +518,7 @@ def _stray_camera_containers(keep_pid: int | None) -> list[int]:
     component_container 与 camera_container），不误杀别的进程。
     """
     strays: list[int] = []
-    for entry in pathlib.Path("/proc").iterdir():
+    for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
