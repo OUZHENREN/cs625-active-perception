@@ -77,20 +77,26 @@
 | 1 | SDF 里关节与传感器存在 | `gz sdf -p` 输出含 `<joint name='upper_to_ft_joint'` 与 `type="force_torque"` |
 | 2 | gz 话题存在 | `gz topic -l \| grep force_torque` 有 1 条 |
 | 3 | ROS 侧收到 | `ros2 topic echo /ft_sensor/wrench --once` 有数据，`frame_id=ft_sensor` |
-| 4 | **静态重力校验** | 空载静止 `\|F\| = 6.409 kg × 9.80665 ≈ 62.8 N`，误差 ≤3 N；方向随姿态变化符合重力投影 |
+| 4 | 静态零位（**仿真版**） | 静止 `\|F\| ≤ 0.5 N`（**本仿真对所有机器人 link 关了重力，不会有 62.8 N**；62.8 N 只在真机成立，见 §4.2） |
 | 5 | 零偏与噪声 | 静止 10 s 的 RMS ≤0.5 N（仿真应远好于真实 1.5 N 漂移） |
 | 6 | 速率 | `ros2 topic hz /ft_sensor/wrench` ≥200 Hz |
 | 7 | 闭环联调 | `force_admittance_stream.py --sim-gz` 走完 ALIGN→SLIDE→BOTTOM→DONE，残余横偏 ≤0.6 mm |
 
 ## 4. 风险与边界（先说清，避免误判）
 
-1. **固定关节合并**是本方案最大风险 → 第 2 节 A.1 / B 就是为了解决它，必须先用第 3 节第 1 条验收。
-2. **仿真验证不了真实传感器的噪声与漂移**（仿真理想、真实 40 min 漂 1.5 N）→ 阈值在仿真里通过，
+1. **固定关节合并**：已实测解决 —— 单独 `preserveFixedJoint` **无效**，必须
+   `<disableFixedJointLumping>true</disableFixedJointLumping>` + `<preserveFixedJoint>true</preserveFixedJoint>`
+   放在**关节**上；之后 SDF 里 `<joint name='upper_to_ft_joint' type='fixed'>` 与其内的
+   `<sensor type='force_torque'>` 都存在（2026-12-18 实测，已落到 `cs625_active_perception.urdf.xacro`）。
+2. **本仿真是无重力的**：`cs625_active_perception.urdf.xacro` 对所有机器人 link 写了
+   `<gravity>false</gravity>`，注释说明"仿真只验证几何与控制器一致性，不验证力精度"。
+   所以仿真里力传感器静态读数是 **0**，不是 62.8 N；62.8 N 的静态校验只能对**真机**做。
+3. **仿真验证不了真实传感器的噪声与漂移**（仿真理想、真实 40 min 漂 1.5 N）→ 阈值在仿真里通过，
    不代表真机通过；真机仍以 `ft_sensor/wrench` 实测为准。
-3. **不能替代真机延时**：仿真里传输/伺服延迟与真机不同，阻尼仍须用
+4. **不能替代真机延时**：仿真里传输/伺服延迟与真机不同，阻尼仍须用
    `scripts/analyze_ft_latency.py` 对真机数据定值。
-4. 传感器坐标系符号（`child_to_parent`）必须先过第 4 条重力校验，否则力控符号全反。
-5. 仿真步长与 `update_rate` 不匹配会丢样本：物理步长默认 1 ms，传感器 1000 Hz 合适。
+5. 传感器坐标系符号（`child_to_parent`）必须先过第 4 条重力校验，否则力控符号全反。
+6. 仿真步长与 `update_rate` 不匹配会丢样本：物理步长默认 1 ms，传感器 1000 Hz 合适。
 
 ## 5. 明确不做
 

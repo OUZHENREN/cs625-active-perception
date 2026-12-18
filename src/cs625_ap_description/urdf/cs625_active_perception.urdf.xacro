@@ -198,6 +198,25 @@
     <gazebo reference="$(arg prefix)wrist_3_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)upper_adapter_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)ft_sensor"><gravity>false</gravity></gazebo>
+    <!-- 2026-12-18：仿真力传感器。放在 upper_to_ft_joint 上（gz 的 force_torque 属于**关节**）。
+         注意两点，缺一不可：
+         ① 必须 disableFixedJointLumping + preserveFixedJoint，否则 URDF→SDF 会把这个固定
+            关节合并掉（实测会变成 <frame>），传感器就无处可挂；
+         ② 它量的是**下游全部**（tool0 工具体 + 双指 + 工件），与真实 KWR75 一致。
+         由于本仿真对所有机器人 link 关了重力，这里读到的是**纯接触力**（无 62.8 N 重力偏置）。 -->
+    <gazebo reference="$(arg prefix)upper_to_ft_joint">
+      <disableFixedJointLumping>true</disableFixedJointLumping>
+      <preserveFixedJoint>true</preserveFixedJoint>
+      <sensor name="ft_sensor_wrench" type="force_torque">
+        <always_on>1</always_on>
+        <update_rate>1000</update_rate>
+        <visualize>false</visualize>
+        <force_torque>
+          <frame>child</frame>
+          <measure_direction>child_to_parent</measure_direction>
+        </force_torque>
+      </sensor>
+    </gazebo>
     <gazebo reference="$(arg prefix)tool0"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)gripper_left_finger_link"><gravity>false</gravity></gazebo>
     <gazebo reference="$(arg prefix)gripper_right_finger_link"><gravity>false</gravity></gazebo>

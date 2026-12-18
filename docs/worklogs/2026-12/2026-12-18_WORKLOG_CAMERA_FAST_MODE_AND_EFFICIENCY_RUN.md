@@ -418,3 +418,27 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
 
 实测（25 s）：**125.1 Hz**，周期中位 **8.0 ms**、最大 **9.1 ms**、**>12 ms 占比 0.0%**；
 状态序列 `ALIGN → SLIDE → BOTTOM → DONE`；末态 深度 24.07 mm、残余横偏 **0.49 mm**、θ **+0.00°**。
+
+## 19:40 仿真力传感器：第 0 步通过并落库（两个关键发现）
+
+**发现 1（决定可行性）**：单独 `<preserveFixedJoint>true</preserveFixedJoint>` **无效**，关节仍被合并成 `<frame>`。
+必须**同时**在**关节**上写：
+```xml
+<gazebo reference="upper_to_ft_joint">
+  <disableFixedJointLumping>true</disableFixedJointLumping>
+  <preserveFixedJoint>true</preserveFixedJoint>
+  <sensor name="ft_sensor_wrench" type="force_torque">…</sensor>
+</gazebo>
+```
+实测转换后 SDF 里：`<joint name='upper_to_ft_joint' type='fixed'>`（第 489 行）内含
+`<sensor name='ft_sensor_wrench' type='force_torque'>`（512 行），`<link name='ft_sensor'>` 保留。
+
+**发现 2（会改变验收判据）**：本仿真对**所有机器人 link** 写了 `<gravity>false</gravity>`
+（源码注释原文："仿真只验证几何与控制器一致性，不验证力精度"）。
+→ 仿真力传感器静态读数应 ≈**0 N**，**不会有 62.8 N**；62.8 N 的重力校验只对真机成立。
+规格第 4 条已改。另：`ft_sensor` link 质量被合并成 **5.152 kg**（= 0.360 传感器 + 4.7921 工具体），
+说明它和真实 KWR75 一样**量的是下游全部**（工具体 + 双指 + 工件）。
+
+**已落库**：`cs625_active_perception.urdf.xacro`（关节豁免 + 传感器，在 `sim_ignition` 分支内）、
+`sim_gz_bridge.yaml`（`/world/cs625_real_cell/model/cs/joint/upper_to_ft_joint/sensor/ft_sensor_wrench/force_torque`
+→ `/ft_sensor/wrench`，`WrenchStamped`，frame `ft_sensor`）。尚未启动 Gazebo 验证活数据。
