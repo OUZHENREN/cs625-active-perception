@@ -21,8 +21,10 @@ SPEC = importlib.util.spec_from_file_location(
 injector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(injector)
 
-PROXY = "0.060 0.140 0.214"
-TOOL0_PROXY = "0.060 0.140 0.1915"
+# 直接取模块里的默认值，避免像 2026-12-19 那样"改了默认值、测试还写死旧值"导致假失败
+PROXY = injector.DEFAULT_PROXY_SIZE
+# 2026-12-19：y 0.140 → 0.204（实测支撑臂外跨；旧值让仿真工具比真实窄 64 mm）
+TOOL0_PROXY = "0.060 0.204 0.1915"
 
 
 def tool_xml(link_name: str, *, self_closing: bool = False) -> str:
@@ -45,7 +47,7 @@ def tool_xml(link_name: str, *, self_closing: bool = False) -> str:
 
 def test_proxy_replaces_the_collision_on_the_link_that_has_one():
     xml = tool_xml("tool0")
-    out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
+    out = injector.inject_tool_collision_proxy(xml, PROXY, "0 0 -0.253")
     assert TOOL0_PROXY in out
     # 只替换碰撞体：collision 只剩一个且不再引用原 mesh，visual 必须原样保留
     assert out.count("<collision>") == 1
@@ -60,7 +62,7 @@ def test_proxy_falls_back_to_tool0_when_tcp_frame_has_no_geometry():
         '  <link name="my_end_effector_link"/>\n'
         + tool_xml("tool0").split("\n", 1)[1]  # 复用带 collision 的 tool0 定义
     )
-    out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
+    out = injector.inject_tool_collision_proxy(xml, PROXY, "0 0 -0.253")
     assert TOOL0_PROXY in out, "TCP 框架没有几何时必须退回 tool0 并匹配 2026-12-05 tool0 长度"
     assert out.count("<collision>") == 1
     assert 'xyz="0 0 0.08875"' in out, "落回新 tool0 时中心应为 0 0 0.08875（对应 flange Z 38..229.5 mm）"
@@ -68,13 +70,13 @@ def test_proxy_falls_back_to_tool0_when_tcp_frame_has_no_geometry():
 
 def test_proxy_keeps_tcp_origin_when_matched_on_my_end_effector_link():
     xml = tool_xml("my_end_effector_link")
-    out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
+    out = injector.inject_tool_collision_proxy(xml, PROXY, "0 0 -0.253")
     assert 'xyz="0 0 -0.253"' in out
 
 
 def test_proxy_is_a_no_op_when_no_candidate_carries_a_collision():
     xml = '<robot name="cs">\n  <link name="my_end_effector_link"/>\n  <link name="tool0"/>\n</robot>\n'
-    out = injector.inject_tool_collision_proxy(xml, "0.060 0.140 0.214", "0 0 -0.253")
+    out = injector.inject_tool_collision_proxy(xml, PROXY, "0 0 -0.253")
     assert out == xml
     assert PROXY not in out
 

@@ -125,7 +125,13 @@ TOOL_COLLISION_PROXY = (
 # (±71 mm)**，也就是真机上不随夹爪收拢的那部分；按 140 mm 重算，pre_grasp 与
 # grasp 两个位姿都与工件不接触。支撑臂本身在真机是收拢后进入 233 mm 槽口的，
 # 静态 URDF 无法表达，所以这里只建"不动的核心体"。
-DEFAULT_PROXY_SIZE = "0.060 0.140 0.214"
+# 2026-12-19：y 由 0.140 改为 **0.204**。实测两条支撑臂在 y 上的外跨：
+#   左臂 y[-0.102, -0.068]，右臂 y[+0.068, +0.102] → 外跨 0.204 m。
+#   旧值 0.140 少 64 mm，意味着仿真里工具比真实**窄**，能钻过真实钻不过去的缝；
+#   这是"把不该过的判成能过"的危险方向，必须改。
+#   x 仍是 0.060（与支撑臂 58 mm 宽度一致），未把相机支架（x 到 +0.173）算进来——
+#   相机碰撞另有开关（CS625_SIM_CAMERA_COLLISION），混进来会造成假的桌面碰撞。
+DEFAULT_PROXY_SIZE = "0.060 0.204 0.214"
 DEFAULT_PROXY_ORIGIN = "0 0 -0.253"
 
 
@@ -207,7 +213,9 @@ def inject_tool_collision_proxy(xml: str, size: str, origin: str) -> str:
         else origin
     )
     effective_size = (
-        "0.060 0.140 0.1915"
+        # tool0 专用：深度用 2026-12-05 实测的工具本体长度 0.1915 m；
+        # 宽度与默认一致取支撑臂外跨 0.204 m（2026-12-19 修正，原 0.140 少 64 mm）。
+        "0.060 0.204 0.1915"
         if matched_suffix == "tool0" and size.strip() == DEFAULT_PROXY_SIZE
         else size
     )
@@ -287,7 +295,28 @@ GRIPPER_BLOCK = """  <link name="{prefix}gripper_right_finger_link">
     <!-- 碰撞体用不可见盒子代理（58×34×146 mm，与真实支撑臂同尺寸同位置）；
          视觉仍是真实 CAD 手臂。mesh 碰撞在 dartsim 里建不出来（日志实见
          "The geometry element of collision ... couldn't be created"）。 -->
-    <collision><origin xyz="0.026 0.085 -0.276"/><geometry><box size="0.058 0.034 0.146"/></geometry>
+    <!-- 2026-12-19：碰撞体由"单个包围盒"改为**6 段拟合盒**（scripts/fit_collision_boxes.py
+         生成，沿 z 每 24.3 mm 一段、取该段中平面的真实横截面）。原因：该支撑臂
+         中部只有 10 mm 厚、两端 34 mm，单盒（58×34×146）把中部放大了 3.4 倍，
+         体积 287.9 cm³ vs 真实 82.9 cm³；6 段盒合计 92.6 cm³（误差 12%）。
+         dartsim 不支持 SDF 网格碰撞，所以只能这样逼近。 -->
+    <collision><pose>0.0217 0.0730 -0.3368 0 0 0</pose>
+      <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0373 0.0850 -0.3125 0 0 0</pose>
+      <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0310 0.0730 -0.2882 0 0 0</pose>
+      <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0310 0.0730 -0.2638 0 0 0</pose>
+      <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0373 0.0850 -0.2395 0 0 0</pose>
+      <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0217 0.0730 -0.2152 0 0 0</pose>
+      <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
       <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
     <inertial><mass value="0.35"/>
       <inertia ixx="2.0e-4" ixy="0" ixz="0" iyy="1.2e-3" iyz="0" izz="1.2e-3"/></inertial>
@@ -298,7 +327,23 @@ GRIPPER_BLOCK = """  <link name="{prefix}gripper_right_finger_link">
     <!-- 碰撞体用不可见盒子代理（58×34×146 mm，与真实支撑臂同尺寸同位置）；
          视觉仍是真实 CAD 手臂。mesh 碰撞在 dartsim 里建不出来（日志实见
          "The geometry element of collision ... couldn't be created"）。 -->
-    <collision><origin xyz="0.026 -0.085 -0.276"/><geometry><box size="0.058 0.034 0.146"/></geometry>
+    <collision><pose>0.0217 -0.0730 -0.3368 0 0 0</pose>
+      <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0373 -0.0850 -0.3125 0 0 0</pose>
+      <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0310 -0.0730 -0.2882 0 0 0</pose>
+      <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0310 -0.0730 -0.2638 0 0 0</pose>
+      <geometry><box><size>0.0480 0.0100 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0373 -0.0850 -0.2395 0 0 0</pose>
+      <geometry><box><size>0.0273 0.0340 0.0243</size></box></geometry>
+      <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
+    <collision><pose>0.0217 -0.0730 -0.2152 0 0 0</pose>
+      <geometry><box><size>0.0494 0.0100 0.0243</size></box></geometry>
       <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
     <inertial><mass value="0.35"/>
       <inertia ixx="2.0e-4" ixy="0" ixz="0" iyy="1.2e-3" iyz="0" izz="1.2e-3"/></inertial>
