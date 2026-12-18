@@ -52,7 +52,6 @@
       接触卫士执行，若 straighten 被拒就停下报告）。
 - [ ] 夹爪位置/电流（Windows COM9，20 Hz）——接触的间接证据
 - [ ] **给 Gazebo 加力传感器插件（规格已出：`docs/plans/2026-12-18_SPEC_GAZEBO_FT_SENSOR.md`，待批准）**：`cs625_ap_description` 目前只对 `ft_sensor` 关了重力，**没有 `sensor type="force_torque"`**，也没有 gz→ROS 的 wrench 桥；所以 Gazebo 无法验证力控。需要：加 sensor + `ros_gz_bridge` 桥 `/ft_sensor/wrench`，再用 `force_admittance_stream.py --sim` 同款代码在 Gazebo 里跑
-- [ ] **仿真保真度 P0（2026-12-19 审计，`docs/reference/sim_fidelity_audit.md`）**：工件质量 19.0→**9.85 kg**、碰撞体由两个盒子改为**真实外形 454.6×131×465**；未完成前禁止称"复刻"
 - [ ] **仿真保真度 P1–P3**：夹爪碰撞代理改薄板/凸包；夹具补倒角与滚轮；摩擦系数按 PTFE/铝标定（μ≈0.1–0.2）
 - [ ] **力控 L1 辨识协议实跑**：`ft_contact_test.py --profile identify`（0.1 mm/步、3 mm、停 1 s、扣基线、双腿）→ 一键出 k；已知 12-15 只有 1 条可用（k≈92.9 N/mm）
 - [ ] **流式力控安全包络（A2/A4/A5，2026-12-18）**：位置流无避碰/无限速 → 加槽系包络 + 看门狗；端到端延迟先测 `scripts/ft_latency_probe.py` 再定阻尼；`J⁻¹` 改阻尼最小二乘 + 奇异即停
@@ -117,3 +116,4 @@
       ③ 换 **3 个横向位置**（相距 20 mm）重复；脚本已就绪：`scripts/ft_contact_test.py`（默认只演算）
       验收：力-位移线性 **R²>0.99**、上下行程**迟滞 <5%**、同位置 3 次重复性 **σ<0.5 N**；数据存 `runtime/ft_contact_test.csv`
 - [x] **4. 抓取/释放接负载切换**：抓后 `set_payload --profile workpiece`、释放后 `--profile empty`（脚本已就绪，待接入流程）
+- [x] **仿真保真度 P0（2026-12-19）**：工件质量 19.0→**9.85 kg**（惯量等比 ×0.5184）已完成；碰撞体**不改**——两盒是夹持槽模型，外轮廓已等于真实包围盒 0.4546 m。未完成前禁止称"复刻"

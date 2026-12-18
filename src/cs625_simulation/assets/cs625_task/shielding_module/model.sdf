@@ -7,10 +7,11 @@
   -0.2400) to (0.0188, 0.1090, 0.2250) m, and the centre of mass sits at
   (-0.2085, 0.0634, -0.0184) m.
 
-  Mass properties: mass, centre of mass and inertia are the SolidWorks values.
-  The mass is user-overridden to 19.0 kg, so the density is a derived figure
-  rather than a material property: 19.0 kg over 3.41209164e-3 m^3 is 5568 kg/m^3,
-  well above aluminium, consistent with the shielding material inside.
+  Mass properties: centre of mass and the inertia *ratios* are the SolidWorks
+  values.  The mass is 9.85 kg per the 2026-12-05 measured figure (the 2026-09
+  SolidWorks volume gave 19.0 kg from a 6.16 g/cm^3 density, superseded); the
+  inertia tensor below is the SolidWorks tensor scaled by 9.85/19.0, which keeps
+  the mass distribution and only corrects the quantity.
 
   Only the centre-of-mass position is needed from the geometry, and the measured
   value differs from the mesh's geometric centroid by at most 1.0 mm
@@ -30,14 +31,19 @@
     <link name="shielding_module_link">
       <inertial>
         <pose>-0.20849 0.06355 -0.01944 0 0 0</pose>
-        <mass>19.0</mass>
+        <!-- 2026-12-19：质量 19.0 → **9.85 kg**。19.0 是 2026-09 按 SolidWorks 实体积
+             （3084 cm³、密度 6.16 g/cm³）算的旧值；2026-12-05 已定案实测口径
+             **9.85 kg**（docs/reference/post_upgrade_inputs.md），配置与载荷也按它算。
+             惯量按同一质量分布等比缩放 ×0.518421（保持张量比例；实机几何未变，
+             只是质量口径更新）。 -->
+        <mass>9.85</mass>
         <inertia>
-          <ixx>3.993602428e-01</ixx>
-          <ixy>2.092340000e-05</ixy>
-          <ixz>1.099317000e-05</ixz>
-          <iyy>7.891516666e-01</iyy>
-          <iyz>4.086532080e-03</iyz>
-          <izz>4.349741182e-01</izz>
+          <ixx>2.070367575e-01</ixx>
+          <ixy>1.084713105e-05</ixy>
+          <ixz>5.699090763e-06</ixz>
+          <iyy>4.091128377e-01</iyy>
+          <iyz>2.118544263e-03</iyz>
+          <izz>2.254997402e-01</izz>
         </inertia>
       </inertial>
 

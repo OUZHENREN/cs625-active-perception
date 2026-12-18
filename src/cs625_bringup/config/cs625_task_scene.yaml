@@ -39,7 +39,12 @@ cs625_task_scene:
     # --- module -----------------------------------------------------------
     module:
       model_uri: "model://cs625_task/shielding_module"
-      mass_kg: 19.0
+      # 2026-12-19：质量改为 2026-12-05 实测定案 9.85 kg。
+      # 下面的 SolidWorks 张量是 **19.0 kg 时**导出的原始值，因此契约检查按
+      # mass_kg / mass_kg_at_tensor 的比例缩放后再比对——这样既保留原始导出值，
+      # 又不会因为改质量就把符号/数值契约废掉。
+      mass_kg: 9.85
+      mass_kg_at_tensor: 19.0
       # Mesh-frame bounding box and centre of mass, for cross-checks.
       bbox_min_m: [-0.4358, -0.0220, -0.2400]
       bbox_max_m: [ 0.0188,  0.1090,  0.2250]
