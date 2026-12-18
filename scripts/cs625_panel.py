@@ -1909,13 +1909,20 @@ class EfficiencyTab(QtWidgets.QWidget):
         self._joint_latest: dict[str, float] | None = None
         torque_row = QtWidgets.QHBoxLayout()
         torque_row.setSpacing(4)
-        torque_row.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 2)
+        self.ft_diag_label = QtWidgets.QLabel("力传感器诊断：等待 /ft_sensor/diagnostics")
+        self.ft_diag_label.setStyleSheet("color:#8b949e;font-size:11px;")
+        ft_box = make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart)
+        ft_box.layout().addWidget(self.ft_diag_label)
+        torque_row.addWidget(ft_box, 2)
         torque_row.addWidget(make_group("关节力矩 · 六轴各自监测（红=额上限，黄=70%）",
                                         self.joint_grid), 3)
         right_layout.addLayout(torque_row, 2)
         self._joint_timer = QtCore.QTimer(self)
         self._joint_timer.timeout.connect(self._push_joints)
         self._joint_timer.start(100)
+        self._diag_timer = QtCore.QTimer(self)
+        self._diag_timer.timeout.connect(self._push_ft_diag)
+        self._diag_timer.start(500)
 
         self.results = QtWidgets.QTableWidget(0, 6)
         self.results.setHorizontalHeaderLabels(["时间", "成功", "时长 s", "卡滞", "力峰值", "备注"])
@@ -2093,6 +2100,22 @@ class EfficiencyTab(QtWidgets.QWidget):
             with SPIN_LOCK:
                 rclpy.spin_once(node, timeout_sec=0.1)
 
+    def _push_ft_diag(self) -> None:
+        data = getattr(self, "_ft_diag", None)
+        if not data:
+            return
+        warn = bool(data.get("warn"))
+        colour = "#e05252" if warn else "#3fb950"
+        rate = data.get("rate_hz", 0.0)
+        bad = data.get("bad_frames", 0)
+        resync = data.get("resyncs", 0)
+        text = (f"力传感器 {rate:.0f} Hz ｜ 坏帧 {bad}"
+                f"（{data.get('bad_per_min', 0.0):.1f}/min）｜ 重同步 {resync}"
+                f"（{data.get('resync_per_min', 0.0):.1f}/min）"
+                + ("  ⚠ 偏高，查拓展坞/线路/usbip" if warn else ""))
+        self.ft_diag_label.setText(text)
+        self.ft_diag_label.setStyleSheet(f"color:{colour};font-size:11px;")
+
     def _push_joints(self) -> None:
         with self._effort_lock:
             values = self._joint_latest
@@ -2127,6 +2150,14 @@ class EfficiencyTab(QtWidgets.QWidget):
                         "Mx": w.torque.x, "My": w.torque.y, "Mz": w.torque.z}
 
         node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, 50)
+
+        def on_ft_diag(m):
+            try:
+                self._ft_diag = json.loads(str(m.data))
+            except Exception:  # noqa: BLE001
+                return
+
+        node.create_subscription(String, "/ft_sensor/diagnostics", on_ft_diag, 10)
 
         def on_log(m):
             with self._ft_lock:

@@ -171,6 +171,18 @@ def windows_frames(port: str = "COM7", baud: int = 460800):
         proc.terminate()
 
 
+BAD_EVENTS_WARN_PER_MIN = 30.0    # 坏帧+重同步 合计超过它 → 告警（约 0.05% 帧；正常 3–6/min）
+
+
+def event_rates(bad_now: int, resync_now: int, bad_prev: int, resync_prev: int,
+                span_s: float) -> tuple[float, float, bool]:
+    """(坏帧/分, 重同步/分, 是否告警)。纯函数，便于测试。"""
+    span = max(1e-6, float(span_s))
+    bad = (int(bad_now) - int(bad_prev)) / span * 60.0
+    resync = (int(resync_now) - int(resync_prev)) / span * 60.0
+    return bad, resync, (bad + resync) > BAD_EVENTS_WARN_PER_MIN
+
+
 def self_test() -> int:
     """用手册样例帧做离线自检（不需要硬件）。"""
     sample = bytes.fromhex(
@@ -282,6 +294,13 @@ def main() -> int:
     started = time.time()
     last_report = started
     last_poll = 0.0
+    # 2026-12-18：坏帧/重同步的变化率（每分钟），而不是只看累计值。
+    # 累计值会随运行时间线性增长，"看起来变多"其实只是跑得久；
+    # 代理/拓展坞/线路问题时它才会变快。
+    prev_bad = stream.bad_frames
+    prev_resync = stream.resyncs
+    prev_mark = started
+    bad_per_min = resync_per_min = 0.0
     try:
         while rclpy.ok():
             if args.poll and time.time() - last_poll >= period:
@@ -304,12 +323,27 @@ def main() -> int:
             now = time.time()
             if now - last_report >= 2.0:
                 rate = frames / max(1e-6, now - started)
+                span = max(1e-6, now - prev_mark)
+                bad_per_min = (stream.bad_frames - prev_bad) / span * 60.0
+                resync_per_min = (stream.resyncs - prev_resync) / span * 60.0
+                prev_bad, prev_resync, prev_mark = (
+                    stream.bad_frames, stream.resyncs, now)
+                warn = (bad_per_min + resync_per_min) > BAD_EVENTS_WARN_PER_MIN
                 payload = {"frames": frames, "rate_hz": round(rate, 1),
                            "bad_frames": stream.bad_frames, "resyncs": stream.resyncs,
+                           "bad_per_min": round(bad_per_min, 1),
+                           "resync_per_min": round(resync_per_min, 1),
+                           "warn": bool(warn),
                            "port": port, "baud": baud}
                 diag.publish(String(data=json.dumps(payload, ensure_ascii=False)))
-                node.get_logger().info(
-                    f"帧 {frames}｜{rate:.1f} Hz｜坏帧 {stream.bad_frames}｜重同步 {stream.resyncs}")
+                message = (f"帧 {frames}｜{rate:.1f} Hz｜坏帧 {stream.bad_frames}"
+                           f"（{bad_per_min:.1f}/min）｜重同步 {stream.resyncs}"
+                           f"（{resync_per_min:.1f}/min）")
+                if warn:
+                    node.get_logger().warning(
+                        message + f"｜**超过 {BAD_EVENTS_WARN_PER_MIN:.0f} 次/分**：查拓展坞/线路/usbip")
+                else:
+                    node.get_logger().info(message)
                 last_report = now
             rclpy.spin_once(node, timeout_sec=0.0)
             if args.duration and now - started >= args.duration:
