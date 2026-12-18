@@ -54,6 +54,7 @@
 - [ ] **给 Gazebo 加力传感器插件（规格已出：`docs/plans/2026-12-18_SPEC_GAZEBO_FT_SENSOR.md`，待批准）**：`cs625_ap_description` 目前只对 `ft_sensor` 关了重力，**没有 `sensor type="force_torque"`**，也没有 gz→ROS 的 wrench 桥；所以 Gazebo 无法验证力控。需要：加 sensor + `ros_gz_bridge` 桥 `/ft_sensor/wrench`，再用 `force_admittance_stream.py --sim` 同款代码在 Gazebo 里跑
 - [ ] **把 `/world/<世界>/set_pose` 桥接成 ROS 服务（2026-12-19 实测缺口）**
 - [ ] **实测真机夹持能力（2026-12-19 纠正：承力靠 form closure，不是纯摩擦）**：①记录"撑满"时的指令行程与实际间隙（撑到无间隙需要多少行程）；②夹住工件后**向下缓慢加载**，测脱座/滑脱载荷。仿真 `GRIPPER_EFFORT=300 N/侧` 仅占位；此前按 `m·g/(2μ)` 推出的 725 N **已作废**
+- [ ] **按 form closure 重建仿真夹持（2026-12-19，CAD 已量）**：①碰撞体要含**臂上端 +z 面（33.2 cm²，z −0.322…−0.203）**作承托面；②`gripper_controller` 在仿真里**加载失败**（`Failed loading controller`），先修控制器接口；③验收：抬升 50 mm 后工件仍坐在臂上（不滑落），向下加载记录脱座力
 - [ ] **物理摩擦夹爪模式 `CS625_SIM_GRIPPER=1`（散布+滑脱的正路，2026-12-19）**：打开后工件由**摩擦**夹住，可产生自然散布与滑脱；代价是工具↔法兰间 146 mm 未建模支架的视觉空隙。需要先确认夹爪关节闭合逻辑；注意承力是 form closure，不能用摩擦公式反算所需夹持力：`ros_gz_bridge` 目前只配话题，柔顺附着只能走 gz 命令行 → **1.5 Hz**；桥接后才能到 ≥50 Hz，才谈得上复现 15 ms 柔顺
 - [ ] **仿真保真度 P1–P3**：夹爪碰撞代理改薄板/凸包；夹具补倒角与滚轮；摩擦系数按 PTFE/铝标定（μ≈0.1–0.2）
 - [ ] **力控 L1 辨识协议实跑**：`ft_contact_test.py --profile identify`（0.1 mm/步、3 mm、停 1 s、扣基线、双腿）→ 一键出 k；已知 12-15 只有 1 条可用（k≈92.9 N/mm）
