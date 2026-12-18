@@ -105,6 +105,7 @@
 | 92 | 位姿读数有缓存：判断有没有动要用新节点实测 | 位移目标从当前位姿算；执行前后各读一次独立位姿对比；rc=0 不等于到达 |
 | 93 | 系统 python 加了 file capability → secure-exec 忽略 LD_LIBRARY_PATH → rclpy 报 librcl_action.so 找不到 | `getcap -r /usr/bin`+`ldconfig -p \| grep -c rcl`；处置 `sudo setcap -r /usr/bin/python3.12`；开工脚本已加自检 |
 | 94 | 相机换档连开 3 次：fast 候选把带 depth 的排第一（depth 链路恒 ≈1 fps，低于 10 fps 阈值），320x240 设备不支持；重排为彩色单流优先后只需 1 次启动 | `python3 scripts/camera_mode.py fast` 看 candidate 序号；`ros2 topic hz /camera/color/image_raw` ≈25 fps |
+| 95 | 带件抬升被 25 N·m 力矩上限拦下（rc=20）：`set_payload` 响应超时导致载荷档仍为 empty；已加 3 次重试并在失败时明确告警 | `python3 scripts/set_payload.py --show`；`grep set_payload runtime/rosout_watch_*.log` |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2665,6 +2666,34 @@ cat runtime/camera_switches.log                # 每次启动一行（谁触发/
 **预防**：1) 判断"高帧率档"必须按**彩色流**测，不能按分辨率猜；
 2) 任何"设备不支持的分辨率"不要留在候选里，它会稳定浪费一次重启；
 3) 换档后查 `runtime/camera_switches.log`，一次一行即正常。
+
+## 95. 带件抬升被力矩上限拦下（EFFORT_LIMIT 25 N·m）：载荷档位没切过去
+
+**症状**：`grasp`/`grip` 都 OK（52 mm），`lift` 失败，执行器日志：
+```
+chunk executor failed (rc=20): EFFORT_LIMIT: 连续 3 次采样 Σ|effort| [25.2, 25.2, 25.4]
+超过阈值 25.0（absolute 25.0 / 基线 …）
+```
+注意 `rc=20 = EFFORT_LIMIT_EXIT_CODE`，**不是规划失败**（本次 `plan_secs 0.05`、`exec_secs ≈24 s`）。
+
+**真因**：`set_payload` 切"带件"档时控制器**响应超时**——日志里同时有
+`failed to send response to /io_and_status_controller/set_payload (timeout)`，
+于是负载档仍停在 `empty`（绝对力矩上限 **25.0 N·m**）。带 16.26 kg 工件抬升时
+Σ|effort| ≈ 25.2–25.4，刚好越线 → 被保护拦下。`workpiece` 档上限是 35.0 N·m。
+
+**确认命令**：
+```bash
+grep -n "set_payload" runtime/rosout_watch_*.log | tail -3     # 是否 timeout
+python3 scripts/set_payload.py --show                          # 当前档位与 mass
+ros2 topic echo /task_log --once                               # 阶段日志
+```
+
+**处置**（2026-12-18）：`switch_payload()` 现在**失败自动重试 3 次**（间隔 2 s），
+仍失败会明确打印"负载档未切换成功，继续抬升会被 25 N·m 拦下"，不再静默往下走。
+
+**预防**：1) 抬升前先 `set_payload.py --show` 确认是 `workpiece`；
+2) 力矩绝对值 25/35 N·m 是保护值，**不允许为了通过而放宽**（所有者 2026-12-15 批准的永久值）；
+3) 换档类服务偶发超时源于控制器周期抖动（同批日志有 Overrun 12–16 ms），重试足够。
 
 ## 通用开工检查清单（每次上真机前）
 

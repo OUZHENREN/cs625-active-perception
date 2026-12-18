@@ -109,13 +109,27 @@ def switch_payload(profile: str) -> bool:
     """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
     if _PAYLOAD["profile"] == profile:
         return True
+    import time as _time
     run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
                           "--profile", profile], capture_output=True, text=True, timeout=120)
     ok = run.returncode == 0
-    print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-120:]}")
+    attempts = 1
+    # 2026-12-18：控制器忙时 set_payload 响应会超时（日志里
+    # "failed to send response to /io_and_status_controller/set_payload (timeout)"），
+    # 负载档没切过去，抬升就会撞 empty 档 25 N·m 的力矩上限。这里重试。
+    while not ok and attempts < 3:
+        attempts += 1
+        print(f"[payload] → {profile} 重试 {attempts}/3（上一次: {(run.stdout or '').strip()[-100:]}）")
+        _time.sleep(2.0)
+        run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
+                              "--profile", profile], capture_output=True, text=True, timeout=120)
+        ok = run.returncode == 0
+    print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-160:]}")
     if ok:
         _PAYLOAD["profile"] = profile
         sync_attached_workpiece(profile)
+    else:
+        print("[payload] ✗ 负载档未切换成功：继续抬升会因 empty 档力矩上限被拦，本阶段按失败处理")
     return ok
 VERIFY_PY = str(SCRIPTS_DIR / "verify_pose.py")
 # Goals are sent to a controller that may be inactive even though the driver and
@@ -1006,6 +1020,19 @@ class Runner(Node):
         req = GetMotionPlan.Request()
         motion = req.motion_plan_request
         motion.group_name = "cs625_arm"
+        # 2026-12-18：之前没填规划体积，MoveIt 每次打印
+        # "planning volume was not specified. Using default values" 并使用默认立方体，
+        # 与我们的安全作业空间（config/tasks/common.yaml → workspace_bounds）不一致。
+        # 这里把同一套边界交给规划器，告警消失且规划体积与安全边界统一。
+        bounds = _workspace_bounds()
+        if bounds:
+            motion.workspace_parameters.header.frame_id = "base_link"
+            motion.workspace_parameters.min_corner.x = bounds["x"][0]
+            motion.workspace_parameters.min_corner.y = bounds["y"][0]
+            motion.workspace_parameters.min_corner.z = bounds["z"][0]
+            motion.workspace_parameters.max_corner.x = bounds["x"][1]
+            motion.workspace_parameters.max_corner.y = bounds["y"][1]
+            motion.workspace_parameters.max_corner.z = bounds["z"][1]
         # leave start_state empty for the same staleness reason as above
         if start_positions is not None:
             motion.start_state = RobotState()
@@ -2454,6 +2481,27 @@ def approach_pose(grasp_xyz) -> np.ndarray:
     point = np.asarray(grasp_xyz, dtype=float).copy()
     point[2] += APPROACH_HEIGHT_M
     return point
+
+
+_WS_CACHE: dict = {}
+
+
+def _workspace_bounds() -> dict | None:
+    """从 config/tasks/common.yaml 读 workspace_bounds（x/y/z 各 [low, high]）。"""
+    if "v" in _WS_CACHE:
+        return _WS_CACHE["v"]
+    value = None
+    try:
+        import yaml as _yaml
+        data = _yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+        box = data.get("workspace_bounds") or {}
+        if all(isinstance(box.get(a), (list, tuple)) and len(box[a]) == 2
+               for a in ("x", "y", "z")):
+            value = {a: (float(box[a][0]), float(box[a][1])) for a in ("x", "y", "z")}
+    except Exception:  # noqa: BLE001
+        value = None
+    _WS_CACHE["v"] = value
+    return value
 
 
 COMMON_CONFIG = REPO / "config" / "tasks" / "common.yaml"
