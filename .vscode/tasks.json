@@ -180,6 +180,17 @@
       "type": "shell",
       "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/gripper_delayed_close.py --delay 20 --width 0 --unlock",
       "problemMatcher": []
+    },
+    {
+      "label": "⑲ 力控 · 状态机监视（只读）",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/force_control_panel.py",
+      "detail": "只读窗口：订阅 /force_control/state，显示七态状态机、深度/θ vs θ_max、X/Y 偏移、六维力力矩、判据灯（含“保护在生效”）、事件日志、循环性能。不发任何指令。想先看界面可加 --demo。",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     }
   ]
 }

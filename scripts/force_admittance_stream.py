@@ -227,6 +227,69 @@ def simulate(k_surface_n_per_mm: float, cfg: StreamConfig, seconds: float = 3.0)
     }
 
 
+class ForceStateBroadcaster:
+    """把力控状态发到 `/force_control/state`（JSON，供只读监视窗显示）。
+
+    只发状态，不发指令；窗口侧不订阅任何命令话题。
+    """
+
+    def __init__(self, node, topic: str = "/force_control/state", history: int = 60) -> None:
+        from std_msgs.msg import String
+        self._pub = node.create_publisher(String, topic, 10)
+        self._events: list[list] = []
+        self._history = history
+        self._state = "—"
+        self._since = time.time()
+
+    def event(self, text: str) -> None:
+        self._events.append([time.time(), str(text)])
+        del self._events[:-self._history]
+
+    def publish(self, *, state: str | None = None, limits: "SafetyLimits | None" = None,
+                depths: tuple | None = None, theta: tuple | None = None,
+                offset: tuple | None = None, force=None, moment=None,
+                efforts: dict | None = None, rate_hz: float | None = None,
+                jac_age_ms: float | None = None, latency_ms: float | None = None,
+                protect_alive: bool | None = None, flags=None) -> None:
+        import json as _json
+        from std_msgs.msg import String
+        if state and state != self._state:
+            self._state = state
+            self._since = time.time()
+            self.event(f"进入 {state}")
+        sum_tau = None
+        joint_pct = {}
+        if efforts:
+            sum_tau = sum(abs(float(v)) for v in efforts.values())
+            for name, value in efforts.items():
+                rating = JOINT_EFFORT_LIMIT_NM.get(name)
+                if rating:
+                    joint_pct[name] = abs(float(value)) / rating * 100.0
+        payload = {
+            "stamp": time.time(), "state": self._state, "state_since": self._since,
+            "depth_mm": None if not depths else float(depths[0]),
+            "depth_target": None if not depths else float(depths[1]),
+            "theta_deg": None if not theta else float(theta[0]),
+            "theta_max_deg": None if not theta else float(theta[1]),
+            "off_x_mm": None if not offset else float(offset[0]),
+            "off_y_mm": None if not offset else float(offset[1]),
+            "F": [float(v) for v in (force or [])] or None,
+            "M": [float(v) for v in (moment or [])] or None,
+            "limits": ({"sum_tau": limits.sum_tau_nm, "F": limits.max_force_n,
+                        "M": limits.max_moment_nm, "depth": limits.max_depth_mm,
+                        "off_in_slot": limits.max_off_mm,
+                        "wrench_age_ms": limits.wrench_stale_ms}
+                       if limits else None),
+            "sum_tau": sum_tau, "joint_pct": joint_pct,
+            "rate_hz": rate_hz, "jac_age_ms": jac_age_ms, "latency_ms": latency_ms,
+            "protect_alive": bool(protect_alive), "flags": list(flags or []),
+            "events": list(self._events),
+        }
+        msg = String()
+        msg.data = _json.dumps(payload, ensure_ascii=False)
+        self._pub.publish(msg)
+
+
 def switch_controllers_safe(node, activate, deactivate, timeout_s: float = 20.0) -> tuple[bool, str]:
     """切换控制器：要么全成，要么回滚（2026-12-18 事故驱动）。
 
@@ -407,6 +470,7 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
     node.create_subscription(JointState, "/joint_states", on_js, 20)
     node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_wrench, 50)
     pub = node.create_publisher(Float64MultiArray, "/forward_position_controller/commands", 10)
+    broadcaster = ForceStateBroadcaster(node)
     deadline = time.time() + 6
     while "q" not in latest and time.time() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -451,6 +515,11 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
             msg = Float64MultiArray()
             msg.data = [float(v) for v in target]
             pub.publish(msg)
+            broadcaster.publish(state="HOLD（零位移）", limits=limits,
+                                depths=(0.0, 0.0), theta=(0.0, 0.0), offset=(0.0, 0.0),
+                                force=latest.get("F"), moment=latest.get("M"),
+                                efforts=latest.get("tau"), rate_hz=None,
+                                jac_age_ms=None, latency_ms=None, protect_alive=True)
             prev = target
             marks.append(time.perf_counter())
             next_tick += period
