@@ -18,7 +18,7 @@
 
 用法
 ----
-    python3 scripts/zotero_import_notes.py --db "/mnt/g/我的云端硬盘/Zotero/zotero.sqlite"
+    python3 scripts/zotero_import_notes.py --db "/mnt/e/Desktop/Recent/Zotero/zotero.sqlite"
     python3 scripts/zotero_import_notes.py --db ... --apply
 退出码：0 成功/无需写入；2 参数/文件问题；3 Zotero 正在运行；4 写入校验失败。
 """
@@ -88,7 +88,7 @@ def collect() -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", required=True,
-                        help='Zotero 库路径，例如 "/mnt/g/我的云端硬盘/Zotero/zotero.sqlite"')
+                        help='Zotero 库路径，例如 "/mnt/e/Desktop/Recent/Zotero/zotero.sqlite"')
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--emit-manifest", action="store_true",
                         help="生成 Zotero JS 运行器用的清单（Zotero 开启时用这条路），"

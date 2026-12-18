@@ -570,10 +570,43 @@ class LogView(QtWidgets.QPlainTextEdit):
         self.appendHtml(f'<span style="color:{color}">{line}</span>')
 
 
+def _effort_limit() -> tuple[float, str]:
+    """当前生效的力矩上限：优先按控制器实际负载判定（与执行器同一口径）。"""
+    try:
+        from set_payload import dashboard_payload
+        mass = float(str(dashboard_payload()).split(":")[-1])
+        profile = "workpiece" if mass >= 10.0 else "empty"
+    except Exception:  # noqa: BLE001
+        profile = "workpiece"
+    try:
+        from execute_assembly_chunks import EFFORT_ABS_LIMIT_NM
+        return float(EFFORT_ABS_LIMIT_NM[profile]), profile
+    except Exception:  # noqa: BLE001
+        return (45.0 if profile == "workpiece" else 25.0), profile
+
+
 class EffortChart(QtWidgets.QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._rows: list[tuple[float, float]] = []
+        # 2026-12-18（所有者）：实时模式——视觉流程下方显示 Σ|关节力矩| 曲线，
+        # 画出上限线并给出"还剩多少余量"，便于盯着 45 N·m 的边界。
+        self._live: list[float] = []
+        self._limit = 45.0
+        self._profile = "workpiece"
+        self._peak = 0.0
+
+    def push(self, total: float | None, limit: float = 45.0,
+             profile: str = "workpiece") -> None:
+        """实时推一个 Σ|effort| 采样（N·m）。"""
+        self._limit = float(limit)
+        self._profile = profile
+        if total is None:
+            self.update(); return
+        self._live.append(float(total))
+        del self._live[:-900]
+        self._peak = max(self._peak, float(total))
+        self.update()
 
     def load(self, csv_path: pathlib.Path) -> None:
         rows: list[tuple[float, float]] = []
@@ -594,6 +627,12 @@ class EffortChart(QtWidgets.QWidget):
         painter = QtGui.QPainter(self)
         painter.fillRect(self.rect(), QtGui.QColor("#0a0f14"))
         font = painter.font()
+        font.setPointSizeF(8.0)
+        painter.setFont(font)
+        if self._live:
+            self._paint_live(painter)
+            painter.end()
+            return
         font.setPointSizeF(7.5)
         painter.setFont(font)
         if not self._rows:
@@ -619,6 +658,49 @@ class EffortChart(QtWidgets.QWidget):
         painter.setPen(QtGui.QColor("#5d7284"))
         painter.drawText(6, self.height() - 3, f"{lo:.1f} … {hi:.1f}")
         painter.end()
+
+
+    def _paint_live(self, painter: QtGui.QPainter) -> None:
+        """实时曲线：y 轴 0..max(上限*1.15, 峰值*1.1)，红虚线=上限，右侧余量文字。"""
+        width, height = self.width(), self.height()
+        left, right, top, bottom = 46, width - 8, 22, height - 16
+        current = self._live[-1]
+        limit = max(1.0, self._limit)
+        span = max(limit * 1.15, self._peak * 1.1)
+        # 网格 + 刻度
+        painter.setPen(QtGui.QPen(QtGui.QColor("#1f2c39"), 1))
+        for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+            y = int(round(bottom - (bottom - top) * frac))
+            painter.drawLine(left, y, right, y)
+            painter.setPen(QtGui.QColor("#5d7284"))
+            painter.drawText(2, int(y) + 4, f"{span * frac:.0f}")
+            painter.setPen(QtGui.QPen(QtGui.QColor("#1f2c39"), 1))
+        # 上限线
+        y_limit = int(round(bottom - (bottom - top) * min(1.0, limit / span)))
+        pen = QtGui.QPen(QtGui.QColor("#e05252"), 1.2)
+        pen.setStyle(QtCore.Qt.DashLine)
+        painter.setPen(pen)
+        painter.drawLine(left, y_limit, right, y_limit)
+        painter.setPen(QtGui.QColor("#e05252"))
+        painter.drawText(left + 4, y_limit - 4, f"上限 {limit:.0f} N·m（{self._profile}）")
+        # 曲线
+        path = QtGui.QPainterPath()
+        n = len(self._live)
+        for index, value in enumerate(self._live):
+            x = left + (right - left) * (index / max(1, n - 1))
+            y = bottom - (bottom - top) * min(1.0, float(value) / span)
+            path.moveTo(x, y) if index == 0 else path.lineTo(x, y)
+        colour = "#4ec27a" if current < limit * 0.8 else ("#d6a52f" if current < limit else "#e05252")
+        painter.setPen(QtGui.QPen(QtGui.QColor(colour), 1.6))
+        painter.drawPath(path)
+        # 顶部读数：当前 / 余量 / 峰值
+        margin = limit - current
+        painter.setPen(QtGui.QColor(colour))
+        font = painter.font(); font.setPointSizeF(9.0); font.setBold(True); painter.setFont(font)
+        painter.drawText(left, 14,
+                         f"Σ|τ| = {current:.1f} N·m"
+                         f"    余量 {margin:+.1f} N·m"
+                         f"    （峰值 {self._peak:.1f}）")
 
 
 def make_group(title: str, widget: QtWidgets.QWidget) -> QtWidgets.QGroupBox:
@@ -1699,8 +1781,23 @@ class EfficiencyTab(QtWidgets.QWidget):
         tail_layout.setSpacing(4)
         tail_layout.addWidget(pipeline_group, 0)
         tail_layout.addWidget(self.vision_data, 0)
-        # 原第三列（实验数据）的宽度并入这里；底部剩余高度就是“动态伸缩区域”。
-        tail_layout.addStretch(1)
+        # 2026-12-18（所有者）：视觉流程下方的空白放"关节力矩实时曲线"，
+        # 能直接看到 Σ|τ| 距离 45 N·m 还剩多少。
+        self.effort_live = EffortChart()
+        self.effort_live.setMinimumHeight(150)
+        effort_group = make_group("关节力矩 Σ|τ| 实时（上限线 = 当前负载档）", self.effort_live)
+        effort_group.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                                   QtWidgets.QSizePolicy.Expanding)
+        tail_layout.addWidget(effort_group, 1)
+        self._effort_latest: float | None = None
+        self._effort_lock = threading.Lock()
+        self._effort_stop = False
+        if self._probe:
+            self._effort_thread = threading.Thread(target=self._effort_loop, daemon=True)
+            self._effort_thread.start()
+        self._effort_timer = QtCore.QTimer(self)
+        self._effort_timer.timeout.connect(self._push_effort)
+        self._effort_timer.start(100)
         camera_row_layout.addWidget(tail, 1)
 
         # 4:1:1 的竖向权重：相机行 ~1065 px（1280×960 按原生像素显示），
@@ -1866,6 +1963,41 @@ class EfficiencyTab(QtWidgets.QWidget):
             os.kill(int(self._process.processId()), signal.SIGINT)
         except OSError:
             pass
+
+    def _effort_loop(self) -> None:
+        """订阅 /joint_states，算六轴 Σ|effort|（N·m）。只读，不发指令。"""
+        try:
+            import rclpy
+            from rclpy.node import Node
+            from sensor_msgs.msg import JointState
+            from panel_status import SPIN_LOCK
+        except Exception:  # noqa: BLE001
+            return
+        owns = not rclpy.ok()
+        if owns:
+            rclpy.init(args=None)
+        node = Node("efficiency_effort")
+        arm = {"shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+               "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"}
+
+        def on_js(msg):
+            if not msg.effort:
+                return
+            total = sum(abs(float(v)) for name, v in zip(msg.name, msg.effort)
+                        if name in arm)
+            with self._effort_lock:
+                self._effort_latest = total
+
+        node.create_subscription(JointState, "/joint_states", on_js, 50)
+        while not self._effort_stop and rclpy.ok():
+            with SPIN_LOCK:
+                rclpy.spin_once(node, timeout_sec=0.1)
+
+    def _push_effort(self) -> None:
+        with self._effort_lock:
+            value = self._effort_latest
+        limit, profile = _effort_limit()
+        self.effort_live.push(value, limit=limit, profile=profile)
 
     def _ft_loop(self) -> None:
         """效率模式专用：订阅 /ft_sensor/wrench，把最新值交给 GUI 线程推送。

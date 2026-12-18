@@ -50,12 +50,33 @@ def workpiece_in_tcp() -> tuple[np.ndarray, np.ndarray]:
     return -(rot.inv().as_matrix() @ t), rot.inv().as_quat()   # inv(T)
 
 
+def load_stl_mesh(path: pathlib.Path) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
+    """读二进制 STL → (顶点表, 三角索引)。用于把工件作为**网格**碰撞体（插入段必需）。"""
+    data = pathlib.Path(path).read_bytes()
+    count = struct.unpack("<I", data[80:84])[0]
+    verts: list[tuple[float, float, float]] = []
+    tris: list[tuple[int, int, int]] = []
+    offset = 84
+    for _ in range(count):
+        values = struct.unpack("<12fH", data[offset:offset + 50])
+        offset += 50
+        base = len(verts)
+        for i in range(3):
+            verts.append((values[3 + i * 3], values[4 + i * 3], values[5 + i * 3]))
+        tris.append((base, base + 1, base + 2))
+    return verts, tris
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--attach", action="store_true")
     ap.add_argument("--detach", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--link", default=LINK)
+    # 2026-12-18：插入段用真实网格做碰撞体（盒子会把 465 mm 的包围体全算实心，
+    # 插入时对槽壁产生大量假碰撞，straighten 直接被拒）。
+    ap.add_argument("--mesh", action="store_true",
+                    help="用 STL 网格作碰撞体（更准，12644 面），默认盒子")
     a = ap.parse_args()
     lo, hi = mesh_bbox(STL)
     size = hi - lo
@@ -89,7 +110,21 @@ def main() -> int:
         pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = [float(v) for v in centre_tcp]
         pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = [float(v) for v in q_w]
-        obj.object.primitives = [box]; obj.object.primitive_poses = [pose]
+        if a.mesh:
+            from shape_msgs.msg import Mesh, MeshTriangle
+            from geometry_msgs.msg import Point
+            mesh = Mesh()
+            verts, tris = load_stl_mesh(STL)
+            mesh.vertices = [Point(x=float(v[0]), y=float(v[1]), z=float(v[2])) for v in verts]
+            mesh.triangles = [MeshTriangle(vertex_indices=[int(i) for i in tri]) for tri in tris]
+            pose_mesh = Pose()
+            pose_mesh.position.x, pose_mesh.position.y, pose_mesh.position.z = [float(v) for v in t_w]
+            (pose_mesh.orientation.x, pose_mesh.orientation.y,
+             pose_mesh.orientation.z, pose_mesh.orientation.w) = [float(v) for v in q_w]
+            obj.object.meshes = [mesh]
+            obj.object.mesh_poses = [pose_mesh]
+        else:
+            obj.object.primitives = [box]; obj.object.primitive_poses = [pose]
         obj.touch_links = list(TOUCH_LINKS)
     scene = PlanningScene(is_diff=True)
     # 2026-12-18：抓起来以后，世界里那份同名工件（apply_environment_collision 发布的）

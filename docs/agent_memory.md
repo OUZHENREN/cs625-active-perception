@@ -128,7 +128,7 @@
 | 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（2026-11-10 验明链路；**2026-12-14 多姿态最小二乘重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
 | 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`，面板只在 `cs625_panel.py` `EfficiencyTab` 改动）；**示教模式（`scripts/teaching/*`、`SafeTab`）与六模式（`cs625_ui.py`、`cs625_rviz_panel`）均已冻结** | ADR-006、手册第 82 条 |
 | 工件粗观测基准点 | (0.62380, 0.37375, 0.50762)，效率模式起点，2026-11-13 所有者确认 | `config/tasks/common.yaml` 的 `observe.workpiece_coarse_efficient`、原 §139⑤ |
-| 力矩绝对上限（分档） | 空载 **25** / 带件 **45** N·m（`--payload-profile empty|workpiece`；带件 35→45 为 **2026-12-18 所有者临时放宽**，机器人自身保护 46，余量仅 1 N·m）；带件 16.26 kg 抬升实测 Σ|τ| 达 35.0+ | `scripts/execute_assembly_chunks.py`、`scripts/set_payload.py` |
+| 力矩绝对上限（分档） | 空载 **25** / 带件 **45** N·m（`--payload-profile empty|workpiece`；带件 35→45 为 **2026-12-18 所有者批准（永久）**，机器人自身保护 46，余量仅 1 N·m）；带件 16.26 kg 抬升实测 Σ|τ| 达 35.0+ | `scripts/execute_assembly_chunks.py`、`scripts/set_payload.py` |
 | 粗观测阈值（从宽） | 覆盖率 ≥**0.50**、中心重复性 ≤**40 mm**、姿态重复性 ≤**40°**、**1 组**出位姿即可（2026-12-15 所有者：粗观测只做先验，不卡细节）；精观测保持 0.90/0.95 覆盖与 1 mm/1° 级 | `scripts/measure_object.py`、`config/tasks/load_efficient.yaml` |
 | 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（5.7°/s，2026-11-20 由 0.05 提高；2.86°/s 落在伺服死区，导致抖动与终点容差中止） | `scripts/execute_assembly_chunks.py:67`、手册第 34 条 |
 | 非自然构型规则 | 腕部**奇异不拒绝**（垂直抓取天然 w2≈90°，已验证 pre_grasp 就是 90.8°）；拒绝的是腕部翻转（wrist_1/wrist_3 行程 >90°，需 `--allow-flip`）与离已验证姿态 >60° 的解 | `scripts/plan_pose_ik.py`、手册第 42 条 |

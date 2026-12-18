@@ -98,6 +98,42 @@ SAFE_TRANSIT_PHASES = (
 
 
 EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占用）
+FORCE_GUARD_EXIT_CODE = 21   # 六维力接触卫士触发（2026-12-18）
+
+
+class ForceGuardParams:
+    """插入段接触卫士参数（普通类，不用 dataclass：本模块会被测试用 importlib
+    以合成模块名加载，dataclass 在那种加载方式下会因 sys.modules 缺项报错）。
+
+    为什么需要它：插入是紧配合（实测侧向偏差 8.6 mm），位置控制下侧向顶到槽壁时
+    关节力矩只缓慢上升，45 N·m 的看门狗要等很久；六维力对侧向接触灵敏一个量级。
+    """
+
+    def __init__(self, limit_n: float = 25.0, limit_fz_n: float = 15.0,
+                 hold: int = 2) -> None:
+        self.limit_n = float(limit_n)      # |ΔF| 向量模上限（N）
+        self.limit_fz_n = float(limit_fz_n)  # ΔFz 上限（N，世界系近似下压方向）
+        self.hold = int(hold)              # 连续 N 个采样超限才判（抗单点噪声）
+
+
+def force_violation(baseline: list[float], samples: list[list[float]],
+                    params: ForceGuardParams) -> str | None:
+    """返回触发原因（字符串）或 None。samples 为 [(fx,fy,fz), ...] 的近期采样。"""
+    if not baseline or not samples:
+        return None
+    base = [float(v) for v in baseline[:3]]
+    recent = samples[-max(1, params.hold):]
+    if len(recent) < params.hold:
+        return None
+    for sample in recent:
+        delta = [float(sample[i]) - base[i] for i in range(3)]
+        norm = math.sqrt(sum(d * d for d in delta))
+        if params.limit_n > 0 and norm > params.limit_n:
+            return (f"|ΔF|={norm:.1f} N > {params.limit_n:.1f} N "
+                    f"（Δ=({delta[0]:+.1f},{delta[1]:+.1f},{delta[2]:+.1f})）")
+        if params.limit_fz_n > 0 and abs(delta[2]) > params.limit_fz_n:
+            return f"|ΔFz|={abs(delta[2]):.1f} N > {params.limit_fz_n:.1f} N"
+    return None
 
 
 # 绝对力矩上限按负载工况分档（所有者 2026-12-15 批准 C 方案）：
@@ -505,8 +541,15 @@ def build_parser() -> argparse.ArgumentParser:
              "显式给值则以显式值为准（正常换位约 10–20，2026-12-01 卡死时为 46）")
     parser.add_argument(
         "--payload-profile", default=None, choices=["empty", "workpiece"],
-        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=35 N·m）。"
+        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=45 N·m）。"
              "不给时按控制器实际 payload 自动判定（≥10 kg 视为带件）")
+    parser.add_argument("--force-guard-n", type=float, default=0.0,
+                        help="六维力接触卫士：|ΔF|（相对动作前基线）超过该值并连续确认即取消轨迹。"
+                             "0=关闭；插入/扶正建议 20–30 N（2026-12-18）")
+    parser.add_argument("--force-guard-fz-n", type=float, default=0.0,
+                        help="六维力接触卫士：|ΔFz|（世界系，近似下压方向）超过该值即取消。0=关闭")
+    parser.add_argument("--force-guard-hold", type=int, default=2,
+                        help="六维力接触卫士连续确认采样数（默认 2）")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
@@ -687,6 +730,17 @@ def main() -> int:
         return ("alive" if peak >= 1.0 else "dead"), peak
 
     node.create_subscription(JointState, "/joint_states", _on_joints, 10)
+    # 2026-12-18：六维力接触卫士（插入/扶正用）。只读订阅，不改变控制方式。
+    wrenches: list[list[float]] = []
+    if args.force_guard_n > 0 or args.force_guard_fz_n > 0:
+        from geometry_msgs.msg import WrenchStamped
+
+        def _on_wrench(msg) -> None:
+            w = msg.wrench.force
+            wrenches.append([float(w.x), float(w.y), float(w.z)])
+            del wrenches[:-200]
+
+        node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench, 50)
     probe_deadline = time.time() + 3.0
     while not latest and time.time() < probe_deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -869,6 +923,21 @@ def main() -> int:
             return 7
         effort_state, peak = effort_alive()
         effort_baseline = float(peak)   # 动作开始前的静态负载，供 --max-effort-rise 使用
+        force_guard = ForceGuardParams(limit_n=args.force_guard_n,
+                                        limit_fz_n=args.force_guard_fz_n,
+                                        hold=max(1, args.force_guard_hold))
+        force_baseline: list[float] = []
+        if force_guard.limit_n > 0 or force_guard.limit_fz_n > 0:
+            deadline = time.time() + 2.0
+            while len(wrenches) < 8 and time.time() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.05)
+            if len(wrenches) >= 3:
+                force_baseline = [sum(col) / len(wrenches) for col in zip(*wrenches[-20:])]
+                print(f"[六维力卫士] 基线 F=({force_baseline[0]:.1f},{force_baseline[1]:.1f},"
+                      f"{force_baseline[2]:.1f}) N｜阈值 |ΔF|>{force_guard.limit_n:.0f} N / "
+                      f"|ΔFz|>{force_guard.limit_fz_n:.0f} N")
+            else:
+                print("[六维力卫士] 没有 /ft_sensor/wrench 采样 → 本段不启用（回落到力矩看门狗）")
         if effort_state != "alive":
             # 记录失败瞬间的机器人状态：只报"力矩死流"无法区分是保护停止、
             # 模式切换还是话题掉线，而这三者的处置完全不同。
@@ -983,6 +1052,19 @@ def main() -> int:
                     except OSError:
                         pass
                     return EFFORT_LIMIT_EXIT_CODE
+            if force_baseline and wrenches:
+                reason = force_violation(force_baseline, wrenches, force_guard)
+                if reason:
+                    cancel = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
+                    print(f"FORCE_GUARD: {reason}；已取消轨迹（插入/扶正接触到槽壁或工件）")
+                    try:
+                        estop_marker.write_text(json.dumps({
+                            "t": time.time(), "reason": f"force_guard {reason}",
+                            "file": str(path)}))
+                    except OSError:
+                        pass
+                    return FORCE_GUARD_EXIT_CODE
             if not motion_seen and start_positions:
                 motion_seen = max(
                     (abs(latest.get(name, value) - value)

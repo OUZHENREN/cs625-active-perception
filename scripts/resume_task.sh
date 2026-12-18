@@ -9,7 +9,9 @@
 #
 # 用法：
 #   bash scripts/resume_task.sh                 # 重挂 + 重启驱动栈 + 从失败阶段重试
-#   bash scripts/resume_task.sh --no-restart    # 只重挂 + 续跑（驱动栈已健康）
+#   bash scripts/resume_task.sh                 # 先查四项门：健康就不重启驱动栈，只续跑
+#   bash scripts/resume_task.sh --restart       # 强制重启驱动栈
+#   bash scripts/resume_task.sh --no-restart    # 明确不重启（驱动栈已健康）
 #   bash scripts/resume_task.sh --allow-no-grasp # 恢复点在 grasp 之后但夹爪没夹着件时放行
 #   bash scripts/resume_task.sh -- --until insert   # 额外参数透传给 run_task.py（在 -- 之后）
 #
@@ -18,12 +20,15 @@ set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STATE="${REPO}/runtime/run_task_resume.json"
-RESTART=1
+# 2026-12-18：默认改为"先判健康再决定"。以前无条件重启驱动栈，是今天反复
+# "挂不上控制器 / 空等 120 s"的根源（重启与已在跑的栈抢端口，机器人不回连）。
+RESTART=auto
 ALLOW_NO_GRASP=0
 EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-restart) RESTART=0; shift ;;
+    --restart) RESTART=1; shift ;;
     --allow-no-grasp) ALLOW_NO_GRASP=1; shift ;;
     --) shift; EXTRA=("$@"); break ;;
     *) EXTRA+=("$1"); shift ;;
@@ -105,13 +110,31 @@ PY
 fi
 
 # --- 安全检查 2：可选重启驱动栈，随后再重挂 ---------------------------------
+if [ "${RESTART}" = "auto" ]; then
+  if python3 scripts/control_health.py 2>/dev/null | grep -q "health: {'sockets': True, 'controller': True, 'joint_states': True, 'robot_program': True}"; then
+    echo "[resume] 四项门已健康 → 跳过驱动栈重启（要强制重启用 --restart）"
+    RESTART=0
+  else
+    echo "[resume] 四项门不健康 → 需要重启驱动栈"
+    RESTART=1
+  fi
+fi
+
 if [ "${RESTART}" -eq 1 ]; then
+  # 串行化：两个恢复同时跑会互相抢端口，机器人永远不回连（今天就是这么卡住的）
+  LOCK="${REPO}/runtime/recover_driver.lock"
+  exec 9>"${LOCK}"
+  if ! flock -n 9; then
+    echo "[resume] 另一个恢复流程正在重启驱动栈，请等它结束（锁 ${LOCK}）"
+    exit 1
+  fi
   echo "[resume] 重启驱动栈（recover_driver_stack.sh --timeout 120）"
   if ! "${REPO}/scripts/recover_driver_stack.sh" --timeout 120; then
     echo "[resume] FAILED：驱动栈没回来；不继续"
     exit 1
   fi
   python3 scripts/control_health.py --activate >/dev/null 2>&1 || true
+  exec 9>&-            # 释放锁
 else
   echo "[resume] 按要求跳过驱动栈重启"
 fi

@@ -105,6 +105,33 @@ def sync_attached_workpiece(profile: str) -> bool:
     return ok
 
 
+_INSERT_GUARD_CACHE: dict = {}
+
+
+def _insert_guard_args(phase: str) -> list[str]:
+    """插入/扶正段的六维力接触卫士参数；其他阶段返回空列表（保持原行为）。"""
+    if phase not in {"pre_insert", "insert", "straighten"}:
+        return []
+    if "v" not in _INSERT_GUARD_CACHE:
+        cfg = {}
+        try:
+            import yaml as _yaml
+            data = _yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+            cfg = data.get("insert_guard") or {}
+        except Exception:  # noqa: BLE001
+            cfg = {}
+        _INSERT_GUARD_CACHE["v"] = cfg
+    cfg = _INSERT_GUARD_CACHE["v"]
+    limit_n = float(cfg.get("force_guard_n", 0.0) or 0.0)
+    limit_fz = float(cfg.get("force_guard_fz_n", 0.0) or 0.0)
+    hold = int(cfg.get("force_guard_hold", 2) or 2)
+    if limit_n <= 0 and limit_fz <= 0:
+        return []
+    return ["--force-guard-n", str(limit_n),
+            "--force-guard-fz-n", str(limit_fz),
+            "--force-guard-hold", str(hold)]
+
+
 def switch_payload(profile: str) -> bool:
     """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
     if _PAYLOAD["profile"] == profile:
@@ -1443,6 +1470,8 @@ class Runner(Node):
         if self.action_name:
             command += ["--action", self.action_name]
         command += ["--payload-profile", _PAYLOAD["profile"]]
+        # 2026-12-18：插入/扶正段启用六维力接触卫士（阈值来自 config/tasks/common.yaml）
+        command += _insert_guard_args(phase)
         if self.world == "sim":
             # Gazebo on a CPU renderer advances slower than wall time: give the
             # trajectory the extra wall-clock budget it actually needs.
