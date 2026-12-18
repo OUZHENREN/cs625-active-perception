@@ -518,6 +518,94 @@ class WrenchChart(QtWidgets.QWidget):
         return
 
 
+JOINT_EFFORT_LIMITS = {"shoulder_pan_joint": 730.0, "shoulder_lift_joint": 730.0,
+                       "elbow_joint": 430.0, "wrist_1_joint": 100.0,
+                       "wrist_2_joint": 100.0, "wrist_3_joint": 100.0}
+JOINT_LABELS = (("shoulder_pan_joint", "J1 肩转"), ("shoulder_lift_joint", "J2 肩抬"),
+                ("elbow_joint", "J3 肘"), ("wrist_1_joint", "J4 腕1"),
+                ("wrist_2_joint", "J5 腕2"), ("wrist_3_joint", "J6 腕3"))
+
+
+class _JointMini(QtWidgets.QWidget):
+    """单关节力矩小图：曲线 + 自身额上限红线 + 当前值/百分比。
+
+    所有者 2026-12-18：Σ|τ| 会把单轴过载稀释掉（wrist_1 就这样被漏过），
+    所以六轴要**各自一张**，重点看 J4（腕 1）。
+    """
+
+    WINDOW = 240
+
+    def __init__(self, name: str, label: str, limit: float, focus: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.name = name
+        self.label = label
+        self.limit = float(limit)
+        self.focus = focus
+        self.series: list[float] = []
+        self.current = 0.0
+        self.peak = 0.0
+        self.setMinimumHeight(52)
+
+    def push(self, value: float | None) -> None:
+        if value is not None:
+            self.current = float(value)
+            self.series.append(self.current)
+            del self.series[:-self.WINDOW]
+            self.peak = max(self.peak, self.current)
+        self.update()
+
+    def paintEvent(self, event) -> None:   # noqa: N802
+        painter = QtGui.QPainter(self)
+        painter.fillRect(self.rect(), QtGui.QColor("#0a0f14"))
+        w, h = self.width(), self.height()
+        top, bottom, left, right = 16, h - 6, 4, w - 4
+        ratio = self.current / self.limit if self.limit > 0 else 0.0
+        colour = C_OK if ratio < 0.7 else (C_WARN if ratio < 1.0 else C_BAD)
+        font = painter.font(); font.setPointSizeF(7.5); font.setBold(self.focus); painter.setFont(font)
+        painter.setPen(QtGui.QColor(colour))
+        tag = "★ " if self.focus else ""
+        painter.drawText(left, 11, f"{tag}{self.label}  {self.current:5.1f} / {self.limit:.0f} N·m"
+                                  f"  ({ratio * 100:.0f}%)")
+        # 上限线（红虚线）与 70% 提醒线（黄虚线）
+        span = max(self.limit * 1.15, self.peak * 1.1, 1.0)
+        for level, color in ((self.limit, "#e05252"), (0.7 * self.limit, "#d6a52f")):
+            y = int(round(bottom - (bottom - top) * min(1.0, level / span)))
+            pen = QtGui.QPen(QtGui.QColor(color), 1.0); pen.setStyle(QtCore.Qt.DashLine)
+            painter.setPen(pen); painter.drawLine(left, y, right, y)
+        # 曲线
+        if self.series:
+            path = QtGui.QPainterPath()
+            n = len(self.series)
+            for i, value in enumerate(self.series):
+                x = left + (right - left) * (i / max(1, n - 1))
+                y = bottom - (bottom - top) * min(1.0, value / span)
+                path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
+            painter.setPen(QtGui.QPen(QtGui.QColor(colour), 1.3))
+            painter.drawPath(path)
+        painter.end()
+
+
+class JointEffortGrid(QtWidgets.QWidget):
+    """六张单关节力矩小图（2 列 × 3 行）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        layout = QtWidgets.QGridLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setHorizontalSpacing(6)
+        layout.setVerticalSpacing(2)
+        self.minis: dict[str, _JointMini] = {}
+        for index, (name, label) in enumerate(JOINT_LABELS):
+            mini = _JointMini(name, label, JOINT_EFFORT_LIMITS[name],
+                              focus=(name == "wrist_1_joint"))
+            self.minis[name] = mini
+            layout.addWidget(mini, index // 2, index % 2)
+
+    def push(self, values: dict[str, float] | None) -> None:
+        for name, mini in self.minis.items():
+            mini.push(None if values is None else values.get(name))
+
+
 class TcpGripLabel(QtWidgets.QLabel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1816,7 +1904,18 @@ class EfficiencyTab(QtWidgets.QWidget):
         if self._probe:
             self._ft_thread = threading.Thread(target=self._ft_loop, daemon=True)
             self._ft_thread.start()
-        right_layout.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 2)
+        # 2026-12-18（所有者）：六维力压缩到左侧，右侧放 6 张单关节力矩小图
+        self.joint_grid = JointEffortGrid()
+        self._joint_latest: dict[str, float] | None = None
+        torque_row = QtWidgets.QHBoxLayout()
+        torque_row.setSpacing(4)
+        torque_row.addWidget(make_group("六维力 KWR75 (N / N·m，已扣零点)", self.wrench_chart), 2)
+        torque_row.addWidget(make_group("关节力矩 · 六轴各自监测（红=额上限，黄=70%）",
+                                        self.joint_grid), 3)
+        right_layout.addLayout(torque_row, 2)
+        self._joint_timer = QtCore.QTimer(self)
+        self._joint_timer.timeout.connect(self._push_joints)
+        self._joint_timer.start(100)
 
         self.results = QtWidgets.QTableWidget(0, 6)
         self.results.setHorizontalHeaderLabels(["时间", "成功", "时长 s", "卡滞", "力峰值", "备注"])
@@ -1983,15 +2082,21 @@ class EfficiencyTab(QtWidgets.QWidget):
         def on_js(msg):
             if not msg.effort:
                 return
-            total = sum(abs(float(v)) for name, v in zip(msg.name, msg.effort)
-                        if name in arm)
+            per_joint = {name: abs(float(v)) for name, v in zip(msg.name, msg.effort)
+                         if name in arm}
             with self._effort_lock:
-                self._effort_latest = total
+                self._effort_latest = sum(per_joint.values())
+                self._joint_latest = per_joint
 
         node.create_subscription(JointState, "/joint_states", on_js, 50)
         while not self._effort_stop and rclpy.ok():
             with SPIN_LOCK:
                 rclpy.spin_once(node, timeout_sec=0.1)
+
+    def _push_joints(self) -> None:
+        with self._effort_lock:
+            values = self._joint_latest
+        self.joint_grid.push(values)
 
     def _push_effort(self) -> None:
         with self._effort_lock:

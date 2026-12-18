@@ -278,3 +278,40 @@ agent_memory 仍写"临时"的地方同步改为"永久"。§98 的关节区间�
 
 **⑤ 手册 §101**：把插入全流程（准备→抓取→搬送→**姿态前验**→力控插入→扶正→释放→退出）
 逐步骤写清，附判据速查表。
+
+## 16:35 按批准的计划做三项（全部离线，未碰真机）
+
+**A1 把三条力矩保护重写进 125 Hz 流式循环**（`force_admittance_stream.py`）
+- 新增 `SafetyLimits`（Σ|τ|45、单关节 70%、工作空间/深度/横向 1.5 mm、力 25 N、力矩 5 N·m、力龄 50 ms）
+  与纯函数 `check_cycle()`；常量 `SAFE_JOINT_LIMITS`、`JOINT_EFFORT_LIMIT_NM` 与执行器同口径。
+- 原因：这三条原本只在 `execute_assembly_chunks.py` 里，切到 `forward_position_controller`
+  的力控路径**根本不经过它**，保护等于不存在。
+- `--hold-test` 改为"零位移保持 + 全保护"：每周期跑完整包络，任一触发即 `PROTECT_ABORT`。
+
+**A3 控制器切换全成或回滚**：新增 `switch_controllers_safe()` —— 切后立即
+`list_controllers` 复核，不满足"目标 active 且原控制器 inactive"就立刻反向切回并报告；
+`--hold-test` 用 `try/finally` 保证异常/中止也切回 `arm_controller`。
+
+**C1 两个教学脚本改绕枢轴**
+- `straighten_in_slot.py` / `assembly_search.py` 原来是 `R(quat) * R_y(θ)` **右乘**（绕夹爪中心，
+  与工件枢轴差 276 mm），改为 `pose_math.rotate_around_pivot()`；因为枢轴固定 ⇒ **TCP 位置随动**，
+  两脚本的 `plan_and_run` 现在同时传位置与姿态。
+- 离线校验：枢轴世界坐标漂移 **0.000 µm**；转 1.5° 时 TCP 位移 **7.237 mm**（理论 276.4·sin1.5°=7.235 mm）。
+
+全量测试：**513 passed**（新增 7 项流式安全/枢轴单测由子代理编写）。
+
+## 16:40 子代理审计结果与同源修正（全部离线）
+
+**审计（只读）发现**：全仓"对末端/工件旋转"的代码共 3 类，
+真正的 y 轴倾斜/转正链路（`insert_from_slot` / `lock_from_insert` / `goto_slot_insert` /
+`record_slot_reference` / 两条链的调用方）**全部已绕枢轴**，无残留；
+但仍有 **2 处"原地绕工具 z 右乘"**：`teaching/fine_adjust.py:142`、`move_tcp_linear.py:207`
+（空载可用，带件在槽内会扫壁）→ 已登记 TODO 待所有者定夺。
+另发现 `ft_latency_probe.py` 仍用 **353 mm** 力臂估算（旧 TCP），已改为读 config 的 99.5。
+
+**修正（同一提交内）**
+1. `pose_math.TCP_TO_PIVOT_XYZ` 改为**读 config** `workpiece_pivot_in_tcp_mm`
+   （此前硬编码 [-15.5,0,276]，与 config 重复权威；数值不变）。
+2. 单关节力矩闸改为**绝对上限优先**：腕 35 / 肘 250 / 肩 500 N·m（均低于 Σ 45），
+   这样单轴过载**先被抓到并报出关节名**——这正是"腕 1 过载没报出来"的根因
+   （原顺序先判 Σ|τ|，而 70%×100=70 > 45，单关节分支永远不可达）。

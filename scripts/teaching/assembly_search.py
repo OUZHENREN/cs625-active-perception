@@ -56,6 +56,9 @@ import sys
 import time
 
 import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pose_math  # noqa: E402
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
@@ -218,7 +221,12 @@ def main() -> int:
         # TCP frame, so the TCP point -- the gripped end of the workpiece -- stays fixed and
         # the far end swings about it.  Right-multiplication is what makes the axis belong to
         # the tool instead of to the world.
-        quat = (attitude * R.from_euler("y", sign * amplitude, degrees=True)).as_quat()
+        # 2026-12-18：绕**工件枢轴**（旧代码右乘 = 绕夹爪中心，轴心差 276 mm）。
+        # 枢轴固定 ⇒ TCP 位置随动；这里把基准位姿定在该步的名义点上再绕枢轴转。
+        base_matrix = pose_math.to_matrix(np.asarray(point, float), np.asarray(attitude, float))
+        stepped_matrix = pose_math.rotate_around_pivot(base_matrix, sign * amplitude, axis="y")
+        point, quat = pose_math.to_pose(stepped_matrix)
+        quat = np.asarray(quat, float)
         status = plan_and_run(node, point, quat, args.velocity)
         mean = node.effort()
         # Gap-balance proxy: how far the TCP sits from the nominal insert axis in y.  The

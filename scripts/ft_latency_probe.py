@@ -42,7 +42,7 @@ sys.stdout.reconfigure(line_buffering=True)
 REPO = pathlib.Path(__file__).resolve().parents[1]
 JOINTS = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
           "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
-MAX_STEP_DEG = 0.3          # 探针幅度硬上限（约 0.5 mm @353 mm）
+MAX_STEP_DEG = 0.3          # 探针幅度硬上限（按当前 TCP 力臂折算，见 _tcp_lever_mm）
 MAX_SPEED_RAD_S = 0.10
 
 
@@ -154,7 +154,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--steps", type=int, default=10, help="切片频率测试的条数")
     args = parser.parse_args()
-    print(f"探针幅度上限 {MAX_STEP_DEG}°（约 {MAX_STEP_DEG/57.2958*353:.2f} mm @353 mm），"
+    print(f"探针幅度上限 {MAX_STEP_DEG}°（约 {MAX_STEP_DEG/57.2958*_tcp_lever_mm():.2f} mm @{_tcp_lever_mm():.1f} mm），"
           f"速度按 {MAX_SPEED_RAD_S} rad/s 治理")
     if not args.apply:
         print("dry-run：将测①goal→运动延迟 ②停止延迟 ③{S} 条微轨迹的实际达成频率".replace("{S}", str(args.steps)))

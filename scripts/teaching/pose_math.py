@@ -31,7 +31,22 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 # 2026-12-05 upgraded TCP (gripper handle-entry center) -> workpiece rotation pivot
-TCP_TO_PIVOT_XYZ = np.array([-0.0155, 0.0, 0.2760], dtype=float)
+# 2026-12-18：优先读 config/tasks/common.yaml:workpiece_pivot_in_tcp_mm（单一权威），
+# 读不到才用下面的默认值（与 config 当前完全一致）。
+def _pivot_from_config() -> np.ndarray:
+    fallback = [-15.5, 0.0, 276.0]                     # mm
+    try:
+        import yaml
+        from pathlib import Path as _P
+        cfg = yaml.safe_load((_P(__file__).resolve().parents[2]
+                              / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
+        values = cfg.get("workpiece_pivot_in_tcp_mm") or fallback
+        return np.array([float(v) for v in values], dtype=float) / 1000.0
+    except Exception:  # noqa: BLE001
+        return np.array(fallback, dtype=float) / 1000.0
+
+
+TCP_TO_PIVOT_XYZ = _pivot_from_config()
 T_TCP_PIVOT = np.eye(4)
 T_TCP_PIVOT[:3, 3] = TCP_TO_PIVOT_XYZ
 T_PIVOT_TCP = np.eye(4)

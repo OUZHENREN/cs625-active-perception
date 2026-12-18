@@ -32,6 +32,9 @@ import sys
 import time
 
 import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pose_math  # noqa: E402
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
@@ -163,21 +166,27 @@ def main() -> int:
     for index in range(1, steps + 1):
         angle = index * args.step_deg
         # Right-multiply = rotate in the TCP frame, so the TCP point stays put.
-        stepped = (R.from_quat(quat) * R.from_euler("y", args.step_deg, degrees=True)).as_quat()
-        status = plan_and_run(position, stepped, args.velocity)
+        # 2026-12-18：绕**工件枢轴**转（旧代码右乘 = 绕夹爪中心，轴心差 276 mm）。
+        # 枢轴固定 ⇒ TCP 位置必须随动，所以位置也取自旋转后的矩阵。
+        stepped_matrix = pose_math.rotate_around_pivot(pose_math.to_matrix(position, quat),
+                                                       index * args.step_deg, axis="y")
+        stepped_xyz, stepped = pose_math.to_pose(stepped_matrix)
+        status = plan_and_run(np.asarray(stepped_xyz, float), np.asarray(stepped, float),
+                              args.velocity)
         mean = node.effort()
         residual = mean - baseline
         print(f"{index:>4}{angle:>8.2f}{mean:>9.2f}{residual:>+10.2f}  {status}")
         if status != "OK":
             print(f"   stopped at {reached:.2f} deg ({status}) -- rotating back")
             if best is not None:
-                plan_and_run(position, best[0], args.velocity)
+                plan_and_run(np.asarray(best[1], float), best[0], args.velocity)
             break
         if residual - (previous - baseline) > args.effort_jump:
             print(f"   resistance jumped by {residual - (previous - baseline):+.2f} -- "
                   f"this is the slot wall; rotating back to {reached:.2f} deg")
             plan_and_run(position, np.array(best[0]), args.velocity) if best else None
             break
+        position = np.asarray(stepped_xyz, float)
         quat = np.asarray(stepped).reshape(4)
         best = (quat, residual)
         previous = mean
