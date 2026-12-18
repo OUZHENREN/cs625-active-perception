@@ -111,6 +111,7 @@
 | 98 | 安全关节区间按转运/插入重新标定（2026-12-18 所有者批准）：底座 ±110、肩 −135..+15、肘 −160..−45、腕 ±160；依据转运 IK 解 elbow=-59.3 差 0.7° 被挡 | 两表须一致：`grep -n ABSOLUTE_LIMITS -A14 scripts/plan_pose_ik.py` |
 | 99 | 插入段只规划体检：`insert` 段 11 点避碰可达；**`straighten` 被拒**（tool0 与 `real_cell_slot_fixture` 接触），平移/抬高 10–60 mm 仍拒 | `python3 scripts/check_insert_path.py` |
 | 100 | 插入段改力控（导纳，目标 ΔFz=5 N、20 µm 步长、预算 30 mm）；纯位置控制在 45.2 N·m 触发保护；力控不解决重力矩，仍近 45 就要改姿态 | `python3 scripts/force_control_admittance.py --sil`；开关 `config/tasks/common.yaml:insert_admittance` |
+| 101 | 插入段完整流程（含**插入前姿态前验**：实测 vs −10° 差 >0.8° 先纠姿再下压）+ 三层保护（力卫士/单关节 70%/Σ\|τ\| 45）+ 插入链以最新插槽精测为权威 | 见本节步骤 1–14；`python3 scripts/check_insert_path.py` |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2845,6 +2846,45 @@ z 方向抬高 +20…+60 mm 都仍被拒（说明不是简单"差几毫米"）�
 **边界**：力控解决"对中/接触/贴壁减力"，**不解决重力矩**。45 N·m 是姿态负荷；
 若力控下仍接近 45，必须改插入姿态（减小力臂/倾斜角），不能再加力。
 `INSERT_TILT_DEG` 与 `pre_insert/insert` 位姿的调整属所有者几何决策。
+
+## 101. 插入段完整流程（2026-12-18 版，含"插入前姿态前验"）
+
+**一、准备（不碰槽口）**
+1. `observe:workpiece_coarse` → `measure_object --preset workpiece --stage coarse`（阈值放宽，只要出位姿）；
+2. `measure:workpiece_fine`（覆盖 ≥0.9、重复性 ≤1 mm）；
+3. `observe:slot_coarse` → `slot_fine` → `check_slot_reference`（容差 10 mm/2°）；
+4. `model:slot`（台面/夹具体素，build gate）；
+5. **插入链几何来源（2026-12-18 改）**：优先 **最新一次插槽精测**
+   `runtime/measurements/slot_latest.json`（要求 `verdict=OK` 且 **<120 min**）；
+   不新鲜就明确打印"回退 config slot_origin（历史值）"。历史示教位姿不再当权威。
+
+**二、抓取与搬送**
+6. `pre_grasp`（上方 200 mm + 笛卡尔 200 mm）→ `grasp`（下降 150 mm，半速，间隙闸 8 mm）；
+7. `grip` 52 mm → 切负载档 `workpiece`（45 N·m）→ 场景 **attached 工件（网格）**，
+   同时**删掉世界里的同名工件**（否则当前状态永远"碰撞"，见 §96）；
+8. `lift`（+260 mm）→ `transit` → `staging`（v=0.12）；
+9. `pre_insert`：到达 **10° 倾斜**的预插姿态，`x` 比插入位小约 61 mm（§76）。
+
+**三、插入（关键）**
+10. **姿态前验（新增，必须做）**：在当前高度读实测 TCP 姿态，
+    与 `insert_q`（−10°，实测 FK = 9.98°）比较；
+    偏差 >0.8° → 用 `corrected_quat()` 反推指令角，**原地慢速纠姿**（v=0.02），
+    再读一次复核；仍 >0.8° → **停，不许下压**。
+    （2026-12-18 实测：指令 9.98° / 实际 8.4°；1.6° 下垂在 220 mm 行程上 ≈6 mm 横向偏差）
+11. `insert`：**力控（导纳）**——接触 → ΔFz 目标 5 N，每步 20 µm，硬面自动减半步长，
+    预算 30 mm；同时三层保护：
+    - **六维力接触卫士**：|ΔF|>25 N 或 |ΔFz|>15 N（连续 2 采样）→ 取消；
+    - **单关节力矩闸**：任一关节 >70% 额上限（肩730/肘430/腕100 N·m）→ 取消；
+    - **Σ|effort| 软件闸** 45 N·m → 取消。
+12. `straighten`：转正到 0.3°（近乎竖直）。**当前与槽夹具碰撞模型冲突**（§99），
+    该段分析暂停，流程到这里会被发前碰撞校验拦下并停止（不会硬闯）。
+
+**四、收尾**
+13. `release`（需 `--allow-release`）→ 负载档 `empty` → 摘 attached；
+14. `withdraw`：沿倾斜轴原路退出（§89：不能竖直直拔），步长 20 mm。
+
+**判据速查**：单关节闸 70%、Σ|τ| 45、力卫士 25/15 N、姿态前验 0.8°、
+碰前校验（tight 段关闭、其余开启）、`REFUSED_CONTACT` 即停。
 
 ## 通用开工检查清单（每次上真机前）
 

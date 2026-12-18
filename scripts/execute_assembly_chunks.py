@@ -99,6 +99,37 @@ SAFE_TRANSIT_PHASES = (
 
 EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占用）
 FORCE_GUARD_EXIT_CODE = 21   # 六维力接触卫士触发（2026-12-18）
+JOINT_EFFORT_EXIT_CODE = 22  # 单关节力矩越限（2026-12-18）
+
+# 各关节力矩上限（来自 /robot_description，2026-12-18 实测）：
+#   shoulder 730 / elbow 430 / wrist 100 N·m。
+# 为什么需要单关节闸：Σ|effort| 是"总量"指标，某一轴单独过载会被其它轴的余量稀释；
+# 2026-12-18 真机 wrist_1 过载时总量没有第一时间越过阈值，事后才发现。
+JOINT_EFFORT_LIMIT_NM = {
+    "shoulder_pan_joint": 730.0, "shoulder_lift_joint": 730.0, "elbow_joint": 430.0,
+    "wrist_1_joint": 100.0, "wrist_2_joint": 100.0, "wrist_3_joint": 100.0,
+}
+
+
+def joint_effort_violation(per_joint: dict[str, list[float]], frac: float,
+                           limits: dict[str, float] | None = None,
+                           hold: int = 2) -> str | None:
+    """任一关节 |effort| 连续 hold 次超过 frac*上限 就返回原因字符串。
+
+    per_joint: {关节名: [近期 |effort| 采样]}
+    """
+    if frac <= 0:
+        return None
+    table = limits or JOINT_EFFORT_LIMIT_NM
+    for name, samples in per_joint.items():
+        limit = table.get(name)
+        if not limit or len(samples) < hold:
+            continue
+        recent = samples[-hold:]
+        if min(recent) > frac * limit:
+            return (f"{name} |effort|={min(recent):.1f} N·m > "
+                    f"{frac * 100:.0f}% × {limit:.0f} = {frac * limit:.1f} N·m")
+    return None
 
 
 class ForceGuardParams:
@@ -550,6 +581,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="六维力接触卫士：|ΔFz|（世界系，近似下压方向）超过该值即取消。0=关闭")
     parser.add_argument("--force-guard-hold", type=int, default=2,
                         help="六维力接触卫士连续确认采样数（默认 2）")
+    parser.add_argument("--joint-effort-frac", type=float, default=0.70,
+                        help="单关节力矩闸：任一关节 |effort| 超过该比例的上限即取消"
+                             "（默认 0.70；上限 肩730/肘430/腕100 N·m）。0=关闭")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
@@ -639,6 +673,8 @@ def main() -> int:
 
     latest: dict[str, float] = {}
     efforts: list[float] = []
+    joint_efforts: dict[str, list[float]] = {k: [] for k in JOINT_EFFORT_LIMIT_NM}
+    joint_peak: dict[str, float] = {k: 0.0 for k in JOINT_EFFORT_LIMIT_NM}
 
     def _on_joints(msg: JointState) -> None:
         latest.update(dict(zip(msg.name, msg.position)))
@@ -649,6 +685,11 @@ def main() -> int:
             values = [effort[k] for k in order]
             if all(math.isfinite(v) and abs(v) < 1.0e4 for v in values):
                 efforts.append(sum(abs(v) for v in values))
+                for name, value in zip(order, values):
+                    bucket = joint_efforts.setdefault(name, [])
+                    bucket.append(abs(float(value)))
+                    del bucket[:-64]
+                    joint_peak[name] = max(joint_peak.get(name, 0.0), abs(float(value)))
         del efforts[:-64]  # keep only the newest window
 
     def robot_status_snapshot() -> dict:
@@ -804,6 +845,10 @@ def main() -> int:
         robot = state.get("robot", "?")
         return (f"safety_mode={safety}({SAFETY_MODE_NAMES.get(safety, '?')}) "
                 f"robot_mode={robot}({ROBOT_MODE_NAMES.get(robot, '?')})")
+
+    def _peak_line() -> str:
+        return " ".join(f"{n.split('_')[0]}{n.split('_')[1][:2]}={joint_peak[n]:.0f}"
+                        for n in JOINT_EFFORT_LIMIT_NM if joint_peak.get(n))
 
     # --- 2026-11-19 硬闸 1：单关节行程（超限自动分段，不再让人手工拆）---
     jobs, refused = plan_jobs(files, allow_large_move=args.allow_large_move,
@@ -968,8 +1013,11 @@ def main() -> int:
                 print(f"REFUSED_CONTACT: {reason}；这一段不发送")
                 return 15
             print(f"[{index}/{len(jobs)}] 碰撞校验：{len(samples)} 点全部无接触 ✅")
+        per_joint_limit = 0.0
+        if args.joint_effort_frac > 0:
+            per_joint_limit = args.joint_effort_frac
         print(f"[{index}/{len(jobs)}] start {path} "
-              f"effort_peak={peak:.2f}")
+              f"effort_peak={peak:.2f} 单关节闸={per_joint_limit * 100:.0f}%")
         future = client.send_goal_async(goal)
         rclpy.spin_until_future_complete(node, future, timeout_sec=10)
         handle = future.result()
@@ -1052,6 +1100,20 @@ def main() -> int:
                     except OSError:
                         pass
                     return EFFORT_LIMIT_EXIT_CODE
+            if per_joint_limit > 0:
+                reason = joint_effort_violation(
+                    {k: v for k, v in joint_efforts.items() if v}, per_joint_limit)
+                if reason:
+                    cancel = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
+                    print(f"JOINT_EFFORT_LIMIT: {reason}；已取消轨迹")
+                    try:
+                        estop_marker.write_text(json.dumps({
+                            "t": time.time(), "reason": f"joint_effort {reason}",
+                            "file": str(path)}))
+                    except OSError:
+                        pass
+                    return JOINT_EFFORT_EXIT_CODE
             if force_baseline and wrenches:
                 reason = force_violation(force_baseline, wrenches, force_guard)
                 if reason:

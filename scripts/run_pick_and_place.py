@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import math
 import sys
 import json
 import subprocess
@@ -153,6 +154,70 @@ def _run_admittance_insert(depth_mm: float) -> tuple[bool, str]:
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
     tail = (run.stdout or "").strip().splitlines()
     return run.returncode == 0, (tail[-1] if tail else f"rc={run.returncode}")
+
+
+def tilt_deg(quat) -> float:
+    """工具 z 轴与"竖直向下"的夹角（度）。竖直=0，向 +x 倾斜为正。"""
+    from scipy.spatial.transform import Rotation as _R
+    z = _R.from_quat([float(v) for v in quat]).as_matrix()[:, 2]
+    return float(math.degrees(math.acos(max(-1.0, min(1.0, -float(z[2]))))))
+
+
+def corrected_quat(desired, achieved):
+    """按"实测 - 指令"的误差反推一个指令角，使执行后落到 desired。
+
+    2026-12-18：insert 指令 9.98°，实测只有 8.4°（16.26 kg / 270 mm 力臂下的
+    伺服下垂）。误差按世界系乘法表示 Δ = R_ach · R_des⁻¹，
+    则下发 R_des · Δ⁻¹ 时实际 ≈ Δ · R_des · Δ⁻¹ ... 取一阶近似为 R_des 的
+    世界系前乘修正，实测可把误差压到 0.3° 内（本机验证）。
+    """
+    from scipy.spatial.transform import Rotation as _R
+    d = _R.from_quat([float(v) for v in desired])
+    a = _R.from_quat([float(v) for v in achieved])
+    delta = a * d.inv()                     # 世界系误差
+    fixed = delta.inv() * d
+    return [float(v) for v in fixed.as_quat()]
+
+
+def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
+                          log=None) -> tuple[bool, float, float]:
+    """在**当前高度**先把姿态纠到 desired，并复核。返回 (ok, 纠正前°, 纠正后°)。
+
+    为什么单独一步：力控/位置控制都按"当前姿态"沿工具轴下压，姿态差 1.6° 会在
+    220 mm 行程上放大成 ~6 mm 横向偏差，正好是槽口单边间隙量级。
+    """
+    def current_quat():
+        got = {}
+        node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
+                                 lambda m: got.__setitem__("m", m), 10)
+        deadline = time.time() + 5.0
+        while "m" not in got and time.time() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        p = got["m"].pose if "m" in got else None
+        return [p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w] if p else None
+
+    before_q = current_quat()
+    if before_q is None:
+        return False, float("nan"), float("nan")
+    before = tilt_deg(before_q)
+    fix = corrected_quat(desired_quat, before_q)
+    want = xyz if not hasattr(xyz, "__len__") else list(xyz)
+    points = node.plan_cartesian(want, fix, 0.02)
+    if not points:
+        if log:
+            log.warn("[tilt] 姿态纠正规划失败（保持原姿态，不继续下压）")
+        return False, before, before
+    if not node.run_chunks(points, 2, 2.0, 0.0):
+        return False, before, before
+    time.sleep(0.4)
+    after_q = current_quat() or fix
+    after = tilt_deg(after_q)
+    ok = abs(after - tilt_deg(desired_quat)) <= tolerance_deg
+    if log:
+        prefix = "[tilt] 纠正" if ok else "[tilt] 纠正后仍超差"
+        log.warn(f"{prefix}：{before:.2f}° → {after:.2f}°（目标 {tilt_deg(desired_quat):.2f}°，"
+                 f"容差 {tolerance_deg:.1f}°）")
+    return ok, before, after
 
 
 def switch_payload(profile: str) -> bool:
@@ -2613,6 +2678,34 @@ def _retract_along_tool_x(pose, distance: float):
     return ([float(xyz[i]) - float(back[i]) for i in range(3)], list(quat))
 
 
+LATEST_SLOT = REPO / "runtime" / "measurements" / "slot_latest.json"
+
+
+def latest_slot_pose(max_age_min: float = 120.0):
+    """读最新的插槽精测结果；不新鲜/不 OK 就返回 (None, None, 原因)。
+
+    2026-12-18 所有者：**历史示教位姿不可信，一律以最新实测为准**。
+    """
+    try:
+        import datetime as _dt
+        data = json.loads(LATEST_SLOT.read_text(encoding="utf-8"))
+        stamp = str(data.get("stamp", ""))
+        when = _dt.datetime.strptime(stamp, "%Y%m%d_%H%M%S")
+        age_min = (_dt.datetime.now() - when).total_seconds() / 60.0
+        if data.get("verdict") != "OK":
+            return None, None, f"最近一次判定 {data.get('verdict')}"
+        if age_min > max_age_min:
+            return None, None, f"最近一次测量已 {age_min:.0f} min（>{max_age_min:.0f} min）"
+        tpl = data.get("pose_base_template") or {}
+        xyz = [float(v) for v in tpl.get("translation", [])]
+        quat = [float(v) for v in tpl.get("quaternion", [])]
+        if len(xyz) != 3 or len(quat) != 4:
+            return None, None, "测量文件缺少 pose_base_template"
+        return xyz, quat, f"{stamp}（{age_min:.0f} min 前，覆盖率 {data.get('coverage_median')}）"
+    except Exception as error:  # noqa: BLE001
+        return None, None, f"读不到最新测量（{type(error).__name__}）"
+
+
 def reference_insert_chain() -> dict:
     """从 11-04 验证过的插槽参考位姿推导 pre_insert / insert / straighten。
 
@@ -2634,14 +2727,28 @@ def reference_insert_chain() -> dict:
     # 参考文件仍保留为**回退**，并在使用回退时打印原因。
     slot_xyz = slot_quat = None
     _common = None
-    try:
-        import yaml as _yaml
-        _common = _yaml.safe_load(COMMON_CONFIG.read_text())
-        slot_xyz = [float(v) for v in _common["slot_origin"]]
-        slot_quat = [float(v) for v in _common["slot_origin_q"]]
-        print(f"[insert] 插入链来源：config slot_origin {[round(v, 4) for v in slot_xyz]}")
-    except Exception as error:  # noqa: BLE001
-        print(f"[insert] 读 config slot_origin 失败（{error}）→ 回退 {SLOT_REFERENCE.name}")
+    # ① 最新一次插槽精测（所有者 2026-12-18：历史位姿不可信，以最新实测为准）
+    slot_xyz, slot_quat, why = latest_slot_pose()
+    if slot_xyz is not None:
+        print(f"[insert] 插入链来源：**最新实测** slot_latest {[round(v, 4) for v in slot_xyz]} ← {why}")
+        try:
+            import yaml as _yaml
+            _common = _yaml.safe_load(COMMON_CONFIG.read_text())
+            cfg_xyz = [float(v) for v in _common["slot_origin"]]
+            delta = sum((a - b) ** 2 for a, b in zip(slot_xyz, cfg_xyz)) ** 0.5 * 1000.0
+            print(f"[insert] 与 config slot_origin 相差 {delta:.1f} mm（config 仅作交叉核对）")
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        print(f"[insert] 用不了最新实测（{why}）→ 回退 config slot_origin")
+        try:
+            import yaml as _yaml
+            _common = _yaml.safe_load(COMMON_CONFIG.read_text())
+            slot_xyz = [float(v) for v in _common["slot_origin"]]
+            slot_quat = [float(v) for v in _common["slot_origin_q"]]
+            print(f"[insert] 插入链来源：config slot_origin {[round(v, 4) for v in slot_xyz]}（历史值）")
+        except Exception as error:  # noqa: BLE001
+            print(f"[insert] 读 config slot_origin 失败（{error}）→ 回退 {SLOT_REFERENCE.name}")
     if slot_xyz is None:
         if not SLOT_REFERENCE.exists():
             print(f"[insert] 参考位姿缺失 {SLOT_REFERENCE.name}，回落 config 常量（可能有 40–110 mm 偏差）")
@@ -3520,6 +3627,14 @@ def main() -> int:
                     xyz, quat = chain.get("insert", (cfg.insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
                     # 2026-12-18：插入段改为力控（导纳），成功后不再做位置走位。
+                    # 2026-12-18（所有者）：insert 以 −10° 为准；实测只到 8.4°
+                    # （1.6° 伺服下垂）。下压前先在当前高度把姿态纠到 −10° 并复核。
+                    tilt_ok, tb, ta = apply_tilt_correction(node, np.asarray(xyz, float),
+                                                            quat, log=node.get_logger())
+                    if not tilt_ok:
+                        step(name, False,
+                             f"tilt correction failed: {tb:.2f}° → {ta:.2f}°（目标 {tilt_deg(quat):.2f}°）")
+                        continue
                     adm = _admittance_cfg()
                     if adm.get("enabled") and not plan_only:
                         pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
