@@ -44,6 +44,15 @@ def test_plateau_detection_and_regime():
     assert ident.regime(elastic_only, depths[:10], slope_threshold=20.0) in ("elastic", "insufficient")
 
 
+def test_loading_fraction_rejects_release_leg():
+    """反证：力随深度递减的记录必须被判成"不是加载腿"（真机 140152 就是这样）。"""
+    depths = [0.1, 0.2, 0.3, 0.4, 0.5]
+    forces_release = [34.8, 24.6, 14.6, 4.8, 4.8]
+    assert ident.loading_fraction(depths, forces_release) < 0.7
+    forces_load = [4.1, 15.0, 24.8, 34.4, 42.7]
+    assert ident.loading_fraction(depths, forces_load) > 0.9
+
+
 def test_insufficient_points_returns_none():
     fit = ident.fit_stiffness([0.0, 0.1], [0.0, 0.5], contact_n=3.0)
     assert fit["k_n_per_mm"] is None and fit["n"] == 0
