@@ -84,6 +84,23 @@ def apply_scatter(rel_xyz, rel_quat, scatter_mm: float, scatter_deg: float, seed
     return xyz, rel_quat
 
 
+def set_pose_gz(world: str, model: str, position, quaternion) -> bool:
+    """用 gz 命令行把某个模型放到指定位姿（实测单次 ~600 ms）。"""
+    import subprocess
+    request = (f'name: "{model}", position: {{x: {position[0]:.6f}, y: {position[1]:.6f}, '
+               f'z: {position[2]:.6f}}}, orientation: {{x: {quaternion[0]:.8f}, '
+               f'y: {quaternion[1]:.8f}, z: {quaternion[2]:.8f}, w: {quaternion[3]:.8f}}}')
+    try:
+        done = subprocess.run(
+            ["gz", "service", "-s", f"/world/{world}/set_pose",
+             "--reqtype", "gz.msgs.Pose", "--reptype", "gz.msgs.Boolean",
+             "--timeout", "1000", "--req", request],
+            capture_output=True, text=True, timeout=3.0)
+        return "true" in (done.stdout or "")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def lag_step(current, target, tau_s: float, dt: float):
     """一阶滞后：current 向 target 逼近，时间常数 tau。返回 (新位置, 新四元数)。"""
     import numpy as np
@@ -98,6 +115,9 @@ def lag_step(current, target, tau_s: float, dt: float):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="仿真柔顺附着（替代刚性焊接）")
+    parser.add_argument("--scatter-only", action="store_true",
+                        help="只做**一次性**散布：把工件按附着散布挪一次，然后交给刚性附着。"
+                             "这样每次抓取仍有 0.2–0.5 mm 级差异，但**不需要**高频 set_pose。")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--world", default="cs625_real_cell")
@@ -118,6 +138,24 @@ def main() -> int:
 
     obj = home_pose()
     obj_quat = rpy_to_quat(obj[3:])
+    if args.scatter_only:
+        # 一次性散布：把工件位姿按 σ 挪一下（单位：米/弧度），只需要 1 次 set_pose。
+        # 为什么这样做：桥接 set_pose 无转换器、无 Python gz transport，高频跟随做不到（实测 1.5 Hz）；
+        # 而"每次抓取位姿不同"这个对 SIL 影响最大的效应，只需一次扰动就能得到。
+        rel_xyz, rel_quat = apply_scatter([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0],
+                                          args.scatter_mm, args.scatter_deg, args.seed)
+        from scipy.spatial.transform import Rotation as R
+        import numpy as np
+        moved = list(np.array(obj[:3]) + R.from_quat(obj_quat).apply(np.array(rel_xyz)))
+        print(f"[scatter-only] 工件 {[round(v, 4) for v in obj[:3]]} → {[round(v, 4) for v in moved]}"
+              f"（Δ={[round(v * 1000, 2) for v in rel_xyz]} mm，σ={args.scatter_mm} mm / {args.scatter_deg}°）")
+        if args.dry_run or not args.execute:
+            return 0
+        if not set_pose_gz(args.world, args.model, moved, obj_quat):
+            print("散布写入失败")
+            return 4
+        print("散布已写入；随后用 --profile 的刚性附着即可（每次抓取前跑一次本命令）")
+        return 0
     print(f"工件标称位姿（{SCENE.name}）: {[round(v, 4) for v in obj]}")
     if args.dry_run or not args.execute:
         print("dry-run：需要工具当前位姿才能算 T_tool_object；本模式只做参数自检。")
