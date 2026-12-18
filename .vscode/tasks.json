@@ -173,6 +173,13 @@
       "group": "build",
       "problemMatcher": [],
       "detail": "回到所有者 2026-12-13 18:06 手摆的末端工具安装位（法兰 Z 竖直向下，关节 [-2.85,-116.55,-126.47,-26.98,90.00,135.79]°）。用关节模式，不经过 TCP 工作空间闸（该姿态 TCP z 低于 tool_change 下界）。重新记录：同命令加 --record 去掉 --execute。"
+    },
+    {
+      "label": "⑱ 夹爪 · 延迟20秒闭合（取卡住的工件）",
+      "detail": "一个人操作时用：先摆好夹爪→启动→倒计时期间离开→到点自动闭合到 52 mm。取消：Ctrl-C 或 touch runtime/gripper_close_cancel。用 pos 闭合（不是 init/close，那两个会全闭）。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/gripper_delayed_close.py --delay 20 --width 52 --unlock",
+      "problemMatcher": []
     }
   ]
 }

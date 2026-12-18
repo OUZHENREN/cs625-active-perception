@@ -1064,3 +1064,13 @@ insert_guard:
   force_guard_n: 25.0        # |ΔF| 向量模上限（N）
   force_guard_fz_n: 15.0     # |ΔFz| 上限（N，世界系近似下压方向）
   force_guard_hold: 2        # 连续确认采样数
+
+# 插入段力控（2026-12-18 所有者决定：纯位置控制成功率极低）
+# 由 run_pick_and_place 的 insert 阶段调用 scripts/force_control_admittance.py：
+# 先找接触、再按目标轴向力增量下压；每一步 20 µm、每步重新规划。
+insert_admittance:
+  enabled: true
+  target_n: 5.0          # 目标 ΔFz（相对自由悬垂基线）
+  max_depth_mm: 30.0     # 本段最大下压量（再大就应改位姿，不是加力）
+  deadband_n: 0.3
+  payload_profile: workpiece

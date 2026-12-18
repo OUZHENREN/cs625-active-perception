@@ -119,7 +119,7 @@ def main() -> int:
     ap.add_argument("--target-n", type=float, default=5.0)
     ap.add_argument("--max-depth-mm", type=float, default=3.0)
     ap.add_argument("--payload-profile", default="workpiece", choices=["empty", "workpiece"],
-                    help="决定执行器绝对力矩上限（带件 30 N·m）")
+                    help="决定执行器绝对力矩上限（带件 45 N·m，2026-12-18）")
     a = ap.parse_args()
     p = AdmittanceParams(target_n=a.target_n, max_depth_mm=a.max_depth_mm)
     if a.sil:

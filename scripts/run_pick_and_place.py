@@ -132,6 +132,29 @@ def _insert_guard_args(phase: str) -> list[str]:
             "--force-guard-hold", str(hold)]
 
 
+def _admittance_cfg() -> dict:
+    try:
+        import yaml as _yaml
+        data = _yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+        return data.get("insert_admittance") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _run_admittance_insert(depth_mm: float) -> tuple[bool, str]:
+    """把 insert 段交给力控：接触→按目标力增量下压→回退。返回 (ok, 摘要)。"""
+    cfg = _admittance_cfg()
+    target = float(cfg.get("target_n", 5.0))
+    limit = float(cfg.get("max_depth_mm", 30.0))
+    depth = max(1.0, min(limit, float(depth_mm)))
+    cmd = [sys.executable, str(SCRIPTS_DIR / "force_control_admittance.py"),
+           "--target-n", f"{target:.2f}", "--max-depth-mm", f"{depth:.2f}",
+           "--payload-profile", str(cfg.get("payload_profile", "workpiece"))]
+    run = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    tail = (run.stdout or "").strip().splitlines()
+    return run.returncode == 0, (tail[-1] if tail else f"rc={run.returncode}")
+
+
 def switch_payload(profile: str) -> bool:
     """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
     if _PAYLOAD["profile"] == profile:
@@ -3496,6 +3519,17 @@ def main() -> int:
                 elif name == "insert":
                     xyz, quat = chain.get("insert", (cfg.insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
+                    # 2026-12-18：插入段改为力控（导纳），成功后不再做位置走位。
+                    adm = _admittance_cfg()
+                    if adm.get("enabled") and not plan_only:
+                        pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
+                        depth_mm = float(np.linalg.norm(np.asarray(xyz, float) - pre)) * 1000.0
+                        node.get_logger().info(
+                            f"[insert] 力控模式：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
+                            f"最大下压 {min(depth_mm, float(adm.get('max_depth_mm', 30.0))):.1f} mm")
+                        ok_adm, summary = _run_admittance_insert(depth_mm)
+                        step(name, ok_adm, f"admittance {summary}")
+                        continue
                 elif name == "straighten":
                     if "straighten" in chain:
                         xyz, quat = chain["straighten"]
