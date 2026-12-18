@@ -462,3 +462,15 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
 `--source auto` 找不到 `/dev/ttyUSB*` 就回落 windows 路径（此前 996.8 Hz 是 WSL 串口路径）。
 恢复 1 kHz：管理员 `usbipd bind/attach --busid 2-2` + `latency_timer=1` + 重启 ft node。
 32 Hz 对 125 Hz 力控不够（8 ms 周期要新力，31 ms 才来一条）。
+
+## 21:35 力传感器恢复到 ~900 Hz 交付（走 WSL 串口）
+
+所有者以管理员执行 `usbipd bind --busid 2-2` 后 `attach --wsl --busid 2-2` 报
+`Device busy (exported)` —— **真因是我们的 ft_sensor_node 正占着 COM7**（Windows 流）。
+停掉节点再 attach → `/dev/ttyUSB0` 出现；重启 `ft_sensor_node --source auto`（改走串口）：
+- 节点内部：**1045–1090 Hz**，坏帧 4、重同步 5（8k 帧）
+- ROS 交付：**892 Hz**（8 s 收 7137 条，周期中位 0.07 ms、max 17.9 ms）
+- 对比修复前：**32 Hz** → 恢复约 28 倍；对 125 Hz 力控循环足够。
+- `latency_timer` 仍是 16（设置需 root，已告知所有者执行）
+夹爪端：所有者选择方案 A（设备管理器把 CH340 改回 COM9，不改脚本）。
+手册已加 §102（症状/真因/确认命令/处置/预防）。

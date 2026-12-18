@@ -112,6 +112,7 @@
 | 99 | 插入段只规划体检：`insert` 段 11 点避碰可达；**`straighten` 被拒**（tool0 与 `real_cell_slot_fixture` 接触），平移/抬高 10–60 mm 仍拒 | `python3 scripts/check_insert_path.py` |
 | 100 | 插入段改力控（导纳，目标 ΔFz=5 N、20 µm 步长、预算 30 mm）；纯位置控制在 45.2 N·m 触发保护；力控不解决重力矩，仍近 45 就要改姿态 | `python3 scripts/force_control_admittance.py --sil`；开关 `config/tasks/common.yaml:insert_admittance` |
 | 101 | 插入段完整流程（含**插入前姿态前验**：实测 vs −10° 差 >0.8° 先纠姿再下压）+ 三层保护（力卫士/单关节 70%/Σ\|τ\| 45）+ 插入链以最新插槽精测为权威 | 见本节步骤 1–14；`python3 scripts/check_insert_path.py` |
+| 102 | 拓展坞重排 COM 口（夹爪 COM9→COM12）+ `usbipd attach` 报 Device busy（ft 节点占着 COM7）+ 力传感器交付仅 32 Hz（Windows 流）→ 停节点再 attach，走 `/dev/ttyUSB0` 回到 ~900–1000 Hz | `usbipd list`；`[System.IO.Ports.SerialPort]::GetPortNames()`；`ros2 topic hz /ft_sensor/wrench` 应 ≥900 |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2885,6 +2886,32 @@ z 方向抬高 +20…+60 mm 都仍被拒（说明不是简单"差几毫米"）�
 
 **判据速查**：单关节闸 70%、Σ|τ| 45、力卫士 25/15 N、姿态前验 0.8°、
 碰前校验（tight 段关闭、其余开启）、`REFUSED_CONTACT` 即停。
+
+## 102. 拓展坞重排 COM 口 + usbipd attach 报 Device busy（2026-12-18）
+
+**症状**：开工在相机步骤 exit 5；夹爪 `COM9 busy`；六维力「能读但只有 32 Hz」。
+
+**真因**：
+1. 相机步骤是**代码 Bug**：`camera_mode.py:521` 用了 `pathlib.Path` 但只 `from pathlib import Path` → `NameError`（与机械臂无关，驱动/四项门/effort 流当时全正常）。
+2. 换到拓展坞后 USB 串口**重新枚举**：CH340（夹爪）从 COM9 变成 **COM12**；FTDI（KWR75）仍是 COM7。脚本里 COM9 是硬编码。
+3. `/ft_sensor/wrench` 只有 **32 Hz**：`ft_sensor_node --source auto` 找不到 `/dev/ttyUSB*` 就回落 **Windows PowerShell 流**（慢）；节点内部采样仍 ~1002 Hz（`/ft_sensor/diagnostics`），慢在传输。
+
+**确认命令**：
+```powershell
+usbipd list            # 看 2-1 CH340(COM12)=夹爪、2-2 FTDI=力传感器
+[System.IO.Ports.SerialPort]::GetPortNames()   # 确认 COM9 不在
+```
+```bash
+ros2 topic echo /ft_sensor/diagnostics --once   # rate_hz=1002 但话题 hz=32 → 传输慢
+```
+
+**处置**：
+- `usbipd attach --wsl --busid 2-2` 报 `Device busy (exported)`：**先停掉 ft_sensor_node**（它正持有 COM7），再 attach；
+  attach 后 WSL 出现 `/dev/ttyUSB0`，重启节点 → 交付 **~890–1020 Hz**（实测 8 s 收 7137 条）。
+- `latency_timer` 默认 16；手册要求 1（`sudo sh -c 'echo 1 > /sys/bus/usb-serial/devices/ttyUSB0/latency_timer'`，需 root）。
+- 夹爪端口：设备管理器把 CH340 改回 **COM9**（脚本不改）；或把脚本里的 COM9 改成读配置。
+
+**预防**：先 `usbipd list` 看端口再开工；`usbipd attach` 失败先查谁在占设备（节点/PowerShell 流）。
 
 ## 通用开工检查清单（每次上真机前）
 
