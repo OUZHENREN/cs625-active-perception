@@ -107,6 +107,7 @@
 | 94 | 相机换档连开 3 次：fast 候选把带 depth 的排第一（depth 链路恒 ≈1 fps，低于 10 fps 阈值），320x240 设备不支持；重排为彩色单流优先后只需 1 次启动 | `python3 scripts/camera_mode.py fast` 看 candidate 序号；`ros2 topic hz /camera/color/image_raw` ≈25 fps |
 | 95 | 带件抬升被 25 N·m 力矩上限拦下（rc=20）：`set_payload` 响应超时导致载荷档仍为 empty；已加 3 次重试并在失败时明确告警 | `python3 scripts/set_payload.py --show`；`grep set_payload runtime/rosout_watch_*.log` |
 | 96 | 抬升规划瞬间失败 fraction 0.0：世界里还留着同名 `workpiece`（与 attached 重叠，当前状态判碰撞）；attach 时先删世界对象并读回校验，touch_links 扩到 10 个 | 查 `get_planning_scene` 里世界与 attached 是否都有 `workpiece`；修复后 valid=True、fraction 1.0 |
+| 97 | 带件力矩上限 35→**45** N·m（2026-12-18 所有者临时放宽）；真机 lift 实测 Σ\|effort\| 达 35.0+，非碰撞；机器人自身保护 46，余量仅 1 | `grep EFFORT_ABS_LIMIT_NM scripts/execute_assembly_chunks.py` |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2736,6 +2737,23 @@ PY
 
 **预防**：抓取后"世界工件→attached 工件"是**互斥**的，二选一；任何"抬升莫名 0%"
 先查世界与 attached 是否同时存在同名对象。
+
+## 97. 带件力矩上限由 35 → 45 N·m（2026-12-18 所有者临时放宽）
+
+**背景**：`lift` 反复 `EFFORT_LIMIT`：执行器日志 `EFFORT_LIMIT: 连续 3 次采样
+Σ|effort| [35.0, 35.0, 35.0] 超过阈值 35.0（绝对 35.0 / 基线 28.0）`，
+`effort_peak=28.0`，碰撞校验 43 点全部无接触 —— 说明不是撞了，是**重力矩本身超阈值**。
+
+**处置**：`EFFORT_ABS_LIMIT_NM["workpiece"] = 45.0`（原 35.0）。空载仍 25.0。
+
+**风险与边界（必须知道）**：
+- 机器人**自身**保护在 **46 N·m**，45 只留 **1 N·m** 余量；
+- 因此 45 只能当"临时放宽"，不是新永久值：抬升稳定后应回到能满足工况的最小值；
+- 若再次触发 `EFFORT_LIMIT@45`，说明是真的卡住/干涉，**不要再往上调**，
+  应停下检查工件与槽壁（45 已经贴着机器人保护线）。
+
+**确认**：`grep -n "EFFORT_ABS_LIMIT_NM" scripts/execute_assembly_chunks.py`；
+执行器日志首行 `[力矩上限] 45.0 N·m（payload profile = workpiece）`。
 
 ## 通用开工检查清单（每次上真机前）
 

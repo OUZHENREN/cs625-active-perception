@@ -104,7 +104,9 @@ EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占�
 #   空载 25 N·m（原口径）；带件 35 N·m
 #   带件值 2026-12-15 由 30 提高到 35（所有者批准，永久）：16.26 kg 工件静态 Σ|effort|≈23.6，
 #   抬升 10 mm 时冲到 30.3 → 30 档会直接取消轨迹；机器人自身保护在 46。
-EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 35.0}
+# 2026-12-18 所有者决定：带件档临时放宽到 45 N·m（机器人自身保护 46），
+# 起因：真机 lift 实测 Σ|effort| 达 35.0+，35 会当场取消轨迹。
+EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 45.0}
 
 
 def detect_payload_profile() -> str:
