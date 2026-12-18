@@ -98,6 +98,9 @@ def move_to(xyz, quat, effort_rise: float = 8.0) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", choices=["identify", "insert"], default=None,
+                    help="预设参数组：identify = L1 辨识协议"
+                         "（0.1 mm/步、3 mm 行程、每步停 1 s、扣基线、上下双腿）")
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--i-understand-this-contacts", action="store_true")
     ap.add_argument("--step-mm", type=float, default=0.5)
@@ -117,6 +120,22 @@ def main() -> int:
     ap.add_argument("--max-approach-mm", type=float, default=600.0)
     a = ap.parse_args()
 
+    if a.profile == "identify":
+        # L1 辨识协议（2026-12-18 定）：行程够长、步长够细、每步停够时间，
+        # 否则平台段与弹性段混在一起，刚度会被拟合成 1/100（见 identify_contact_params）。
+        if a.step_mm == 0.5:
+            a.step_mm = 0.1
+        if a.depth_mm == 3.0:
+            pass                      # 已是 3 mm
+        if a.settle_s == 1.5:
+            a.settle_s = 1.0
+        if a.max_force_n == 10.0:
+            # 保守取值：辨识只要"弹性段 + 平台起点"，不需要顶到护栏。
+            # 设成 25 N 就等于把力上限调到与力卫士同值，任何 overshoot 都会撞护栏；
+            # 15 N 足够覆盖 97 N/mm × 0.15 mm 与平台 12 N 的量级。
+            a.max_force_n = 15.0
+        print("[profile=identify] 步长 %.2f mm｜深度 %.1f mm｜每步停 %.1f s｜力上限 %.0f N"
+              % (a.step_mm, a.depth_mm, a.settle_s, a.max_force_n))
     levels = []
     d = 0.0
     while d < a.depth_mm - 1e-9:
@@ -211,6 +230,14 @@ def main() -> int:
             w.writerow(["direction", "depth_mm", "fx", "fy", "fz", "mx", "my", "mz"])
             w.writerows(rows)
         print("已写", out)
+        if a.profile == "identify" and rows:
+            print("\n[profile=identify] 自动辨识接触参数：")
+            try:
+                import subprocess as _sp
+                _sp.run([sys.executable, str(REPO / "scripts" / "identify_contact_params.py"),
+                         "--csv", str(out)], check=False)
+            except Exception as _e:      # noqa: BLE001
+                print("  辨识失败：", _e)
         try:
             move_to(xyz_return, quat0)
             print("已回到起点姿态")
