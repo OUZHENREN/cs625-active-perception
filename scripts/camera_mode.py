@@ -151,25 +151,25 @@ HIGH_SPEC = {
 }
 
 FAST_CANDIDATES = [
-    {
-        "label": "640x480 color+depth",
-        "color_res": "640x480",
-        "depth_res": "640x480",
-        "depth_enable": True,
-        "point_cloud": False,
-    },
-    {
-        "label": "320x240 color+depth",
-        "color_res": "320x240",
-        "depth_res": "320x240",
-        "depth_enable": True,
-        "point_cloud": False,
-    },
+    # 2026-12-18 实测（PS800-E1，网线直连）：
+    #   · 带 depth（注册 + 点云链路）任何分辨率都只有 ~1.0 fps
+    #     （modeling 0.997、640x480+depth 0.994），瓶颈在深度/配准，不在分辨率；
+    #   · 只开 color 640x480 → 实测 23.5 fps；
+    #   · 320x240 设备直接拒绝（Unsupported Texture stream resolution）。
+    # 因此"高帧率"档第一候选必须是彩色单流。原顺序把带 depth 的排第一，
+    # 每次换档都要先白跑两次（约 90–120 s、3 次重启）才落到可用档位。
     {
         "label": "640x480 color only",
         "color_res": "640x480",
         "depth_res": None,
         "depth_enable": False,
+        "point_cloud": False,
+    },
+    {
+        "label": "640x480 color+depth",
+        "color_res": "640x480",
+        "depth_res": "640x480",
+        "depth_enable": True,
         "point_cloud": False,
     },
 ]

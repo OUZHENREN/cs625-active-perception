@@ -104,6 +104,7 @@
 | 91 | 带件转 J4 会扫出场景外体积：必须挂 attached collision object | grasp 后自动--attach、release 后--detach；带件做非竖直动作前先确认 attached；横向力突变当碰撞信号 |
 | 92 | 位姿读数有缓存：判断有没有动要用新节点实测 | 位移目标从当前位姿算；执行前后各读一次独立位姿对比；rc=0 不等于到达 |
 | 93 | 系统 python 加了 file capability → secure-exec 忽略 LD_LIBRARY_PATH → rclpy 报 librcl_action.so 找不到 | `getcap -r /usr/bin`+`ldconfig -p \| grep -c rcl`；处置 `sudo setcap -r /usr/bin/python3.12`；开工脚本已加自检 |
+| 94 | 相机换档连开 3 次：fast 候选把带 depth 的排第一（depth 链路恒 ≈1 fps，低于 10 fps 阈值），320x240 设备不支持；重排为彩色单流优先后只需 1 次启动 | `python3 scripts/camera_mode.py fast` 看 candidate 序号；`ros2 topic hz /camera/color/image_raw` ≈25 fps |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2637,6 +2638,33 @@ getcap ~/omnihand-o10-bench/.venv/bin/python3-cap              # 应为 cap_net_
 python3 -c "import rclpy; print('ROS OK')"                     # ROS 侧
 ```
 
+
+## 94. 相机换档"重启好几次"：真因是 fast 档候选顺序（带 depth 只能 ~1 fps）
+
+**症状**：抓取阶段 `[camera] 切到 fast 档` 时，ROS 日志里相机连开三次（约 90–120 s），
+看起来像"反复重启/不稳定"。
+
+**真因**：`FAST_CANDIDATES` 把「640x480 color+depth」排第一。Percipio PS800-E1 只要开
+depth（含注册与点云链路），**任何分辨率都只有 ≈1.0 fps**（modeling 0.997、640x480+depth
+0.994），低于 `FAST_MIN_FPS=10`；第二候选 320x240 **设备直接拒绝**
+（`Unsupported Texture stream resolution: 320x240`）；直到第三候选「640x480 彩色单流」
+才 25 fps 通过。所以每次换档必定白跑两次。
+
+**确认命令**：
+```bash
+python3 scripts/camera_mode.py fast            # 看 [fast] candidate 1/3, 2/3, 3/3
+ros2 topic hz /camera/color/image_raw          # 彩色单流：≈23–25 fps
+ros2 topic hz /camera/depth/image_raw          # 带 depth 档：不存在/≈1 fps
+cat runtime/camera_switches.log                # 每次启动一行（谁触发/切到哪个档）
+```
+
+**处置**（2026-12-18）：候选重排为 ① 640x480 彩色单流 ② 640x480 color+depth，
+删掉设备不支持的 320x240。实测：换档**只需 1 次启动**，立刻 `color_fps=25.09`；
+回 modeling 也是 1 次。
+
+**预防**：1) 判断"高帧率档"必须按**彩色流**测，不能按分辨率猜；
+2) 任何"设备不支持的分辨率"不要留在候选里，它会稳定浪费一次重启；
+3) 换档后查 `runtime/camera_switches.log`，一次一行即正常。
 
 ## 通用开工检查清单（每次上真机前）
 
