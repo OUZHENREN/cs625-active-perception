@@ -112,3 +112,17 @@ modeling（粗/精观测、模型重建），所以主观感受是"帧率很低"
 
 结论：**25 fps 是真的**（40 ms 严格等间隔、零丢帧）；只有彩色单流如此，
 带深度链路恒 ≈1 fps。已恢复 modeling。
+
+## 12:56 续跑前补两处（都会直接影响成功率）
+
+**① 续跑时的力矩档**：续跑从 `lift` 开始，但 `Runner` 的 `_PAYLOAD` 从 `"empty"` 起步，
+会把 25 N·m 传给执行器（实测抬升 Σ|effort|≈25.2）。现在启动时按控制器实际负载初始化
+（≥10 kg 判 `workpiece`，今天读到 16.259 kg → 35 N·m）。
+
+**② 孤儿相机容器**：`health` 出现 `color_pubs=2 / depth_pubs=2`，`ros2 node list` 有
+**两个** `/camera/camera`。查明 pid 446684 是旧 launch 的 `component_container`
+（父进程已变成 systemd 用户实例，即孤儿），仍在发布 `/camera/*`。
+精确匹配（cmdline 同时含 `component_container` 与 `camera_container`）后 SIGTERM 清理，
+`color_pubs` 回到 **1**。`camera_mode.start_camera` 现在每次启动前自动清理同类孤儿。
+
+> 这条对"帧率到底准不准"很关键：两个相机节点同时发图时，采样会看起来忽快忽慢。

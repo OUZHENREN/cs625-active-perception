@@ -608,6 +608,16 @@ def planned_carry_m(name: str, cfg: Config) -> float:
 class Runner(Node):
     def __init__(self) -> None:
         super().__init__("pick_and_place_runner")
+        # 2026-12-18：续跑（从 lift 开始）时工件已在爪上，但本进程的 _PAYLOAD 从 "empty"
+        # 起步，chunk 执行器就会用 25 N·m 的上限 → 抬升必被 EFFORT_LIMIT 拦下。
+        # 所以启动时按控制器**实际负载**初始化一次（≥10 kg 视为带件）。
+        try:
+            from set_payload import dashboard_payload
+            _mass = float(str(dashboard_payload()).split(":")[-1])
+            _PAYLOAD["profile"] = "workpiece" if _mass >= 10.0 else "empty"
+            print(f"[payload] 启动检测：控制器负载 {_mass:.3f} kg → 力矩档 {_PAYLOAD['profile']}")
+        except Exception:  # noqa: BLE001
+            pass
         self._joints: JointState | None = None
         self._joints_at: float = 0.0
         self.create_subscription(JointState, "/joint_states", self._on_joints, 10)

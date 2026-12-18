@@ -509,12 +509,45 @@ def _record_switch(spec, command: str) -> None:
         pass
 
 
+def _stray_camera_containers(keep_pid: int | None) -> list[int]:
+    """找出"同名相机容器但不在当前 pid 树里"的孤儿进程。
+
+    2026-12-18 实测：一次换档后旧 launch 的 component_container 变成孤儿（父进程变
+    systemd 用户实例），仍在发布 /camera/*，于是 /camera/camera 出现两个节点、
+    color_pubs=2，帧率与测量都受影响。这里只做**精确匹配**（cmdline 同时含
+    component_container 与 camera_container），不误杀别的进程。
+    """
+    strays: list[int] = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if keep_pid and pid == keep_pid:
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "component_container" in cmd and "camera_container" in cmd:
+            strays.append(pid)
+    return strays
+
+
 def start_camera(spec, verbose=True):
     """Start the camera launch process in its own session and record its PID."""
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     command = build_launch_command(spec)
     if verbose:
         log(f"[camera] starting: {describe_spec(spec)}")
+    stale = _stray_camera_containers(keep_pid=None)
+    if stale:
+        for pid in stale:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                log(f"[camera] 清理孤儿相机容器 pid={pid}（同名但父进程已退出）")
+            except OSError:
+                pass
+        time.sleep(2.0)
     _record_switch(spec, command)
     with open(LOGFILE, "wb") as log_handle:
         process = subprocess.Popen(
