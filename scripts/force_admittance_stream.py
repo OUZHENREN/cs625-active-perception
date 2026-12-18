@@ -563,11 +563,86 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
     return 0 if restored else 4
 
 
+def run_sim(seconds: float = 20.0, cfg: StreamConfig | None = None,
+            limits: SafetyLimits | None = None, start_off_x: float = 2.0,
+            start_off_y: float = 0.5, start_theta: float = 1.5) -> int:
+    """真实时钟 125 Hz 的闭环联调（不动机器人、不发关节命令）。
+
+    为什么需要这一步：仿真里**没有力传感器插件**（URDF 只关了重力，没有
+    `force_torque` sensor），Gazebo 无法给 wrench。所以先用 `SpringPlant`
+    当接触模型，把"控制律 → 状态机 → /force_control/state → 监视窗"整条链路
+    按真实节拍跑一遍：验证节拍、状态推进、看门狗与界面，都与真机同一份代码。
+
+    不发布任何 /forward_position_controller/commands，发布者计数恒为 0。
+    """
+    import statistics
+    import rclpy
+    from rclpy.node import Node
+    import force_admittance_core as core
+
+    limits = limits or SafetyLimits()
+    rclpy.init(args=None)
+    node = Node("admittance_sim")
+    broadcaster = ForceStateBroadcaster(node)
+    plant = core.SpringPlant()
+    machine = core.Machine()
+    machine.true_off_x = float(start_off_x)
+    machine.true_off_y = float(start_off_y)
+    machine.ctrl.theta = float(start_theta)
+
+    rate = float(cfg.rate_hz) if cfg else 125.0
+    dt = 1.0 / rate
+    marks: list[float] = []
+    states_seen: list[str] = []
+    end = time.perf_counter() + float(seconds)
+    next_tick = time.perf_counter()
+    observation = None
+    while time.perf_counter() < end:
+        observation = machine.step(plant, dt)
+        if not states_seen or states_seen[-1] != observation["state"]:
+            states_seen.append(observation["state"])
+        force = observation["force"]
+        broadcaster.publish(
+            state=observation["state"], limits=limits,
+            depths=(observation["depth_mm"], machine.ctrl.depth_budget),
+            theta=(observation["theta_deg"], machine.free_rotation_deg),
+            offset=(observation["off_x_mm"], observation["off_y_mm"]),
+            force=[force["Fx"], force["Fy"], force["Fz"]],
+            moment=[force["Mx"], force["My"], force["Mz"]],
+            efforts=None, rate_hz=rate, jac_age_ms=0.0, latency_ms=0.0,
+            protect_alive=True, flags=[])
+        rclpy.spin_once(node, timeout_sec=0.0)
+        marks.append(time.perf_counter())
+        next_tick += dt
+        sleep = next_tick - time.perf_counter()
+        if sleep > 0:
+            time.sleep(sleep)
+        else:
+            next_tick = time.perf_counter()
+        if observation["state"] in ("DONE", "ABORT"):
+            break
+    gaps = [(b - a) * 1000 for a, b in zip(marks, marks[1:])] or [0.0]
+    print(f"[sim] {len(marks)} 周期 / 目标 {rate:.0f} Hz → 实际 {len(marks) / max(1e-9, (marks[-1] - marks[0])):.1f} Hz")
+    print(f"[sim] 周期 中位 {statistics.median(gaps):.1f} ms  最大 {max(gaps):.1f} ms  "
+          f">12 ms 占比 {100 * sum(1 for g in gaps if g > 12) / len(gaps):.1f}%")
+    print(f"[sim] 状态序列: {' → '.join(states_seen)}")
+    if observation:
+        residual = math.hypot(observation["off_x_mm"], observation["off_y_mm"])
+        print(f"[sim] 末态 {observation['state']}  深度 {observation['depth_mm']:.2f} mm  "
+              f"残余横偏 {residual:.2f} mm  θ {observation['theta_deg']:+.2f}°")
+    node.destroy_node()
+    rclpy.shutdown()
+    return 0 if observation and observation["state"] == "DONE" else 7
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sil", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--execute", action="store_true")
+    ap.add_argument("--sim", action="store_true",
+                    help="真实时钟 125 Hz 闭环联调（SpringPlant 当接触模型；不发关节命令）")
+    ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--hold-test", action="store_true",
                     help="无运动验证：切到 forward_position_controller，以 rate 流式发送"
                          "**当前关节角**（不产生位移），量实际频率/抖动后切回")
@@ -582,6 +657,8 @@ def main() -> int:
                        max_depth_mm=a.max_depth_mm, rate_hz=a.rate_hz)
     if a.check:
         return check_interfaces()
+    if a.sim:
+        return run_sim(a.seconds, cfg)
     if a.hold_test:
         return run_hold_test(cfg)
     if a.sil or not a.execute:

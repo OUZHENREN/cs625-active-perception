@@ -404,3 +404,17 @@ SLIDE 三条回退/中止、BOTTOM 连续次数与 θ 比对、包络首越界�
    现在到 BOTTOM 段把目标力提到 `fz_n+2`（仍是力控，不是位置硬顶）。
 新增 15 项 SIL 单测（3 刚度 × 3 偏差收敛、10/20 mm 拒绝、纯力项保目标、进给下有界、
 单周期限速、深度预算中止）。
+
+## 19:15 真实时钟 125 Hz 闭环联调（`--sim`）
+
+**先查证一个缺口**：仿真里**没有力传感器**。`cs625_ap_description` 只对 `ft_sensor` 写了
+`<gazebo><gravity>false</gravity></gazebo>`，**没有 `sensor type="force_torque"`**，
+也没有 gz→ROS 的 wrench 桥 → **Gazebo 目前无法验证力控**（不是"没跑"，是"物理上给不出力"）。
+已登记 TODO（下一步）。
+
+因此先做能做的：`force_admittance_stream.py --sim`——用 `SpringPlant` 当接触模型，
+按**真实时钟**跑 125 Hz，把"控制律 → 状态机 → `/force_control/state` → 监视窗"整条链走通，
+**不发布任何关节命令**（`/forward_position_controller/commands` 在 sim 路径里根本不存在）。
+
+实测（25 s）：**125.1 Hz**，周期中位 **8.0 ms**、最大 **9.1 ms**、**>12 ms 占比 0.0%**；
+状态序列 `ALIGN → SLIDE → BOTTOM → DONE`；末态 深度 24.07 mm、残余横偏 **0.49 mm**、θ **+0.00°**。

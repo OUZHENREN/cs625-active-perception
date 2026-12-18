@@ -51,6 +51,7 @@
       不改碰撞模型、不改位姿、不忽略接触对；**续跑照常继续**（真机按位置控制 + 六维力
       接触卫士执行，若 straighten 被拒就停下报告）。
 - [ ] 夹爪位置/电流（Windows COM9，20 Hz）——接触的间接证据
+- [ ] **给 Gazebo 加力传感器插件（仿真闭环的前置，2026-12-18 查证缺口）**：`cs625_ap_description` 目前只对 `ft_sensor` 关了重力，**没有 `sensor type="force_torque"`**，也没有 gz→ROS 的 wrench 桥；所以 Gazebo 无法验证力控。需要：加 sensor + `ros_gz_bridge` 桥 `/ft_sensor/wrench`，再用 `force_admittance_stream.py --sim` 同款代码在 Gazebo 里跑
 - [ ] **流式力控安全包络（A2/A4/A5，2026-12-18）**：位置流无避碰/无限速 → 加槽系包络 + 看门狗；端到端延迟先测 `scripts/ft_latency_probe.py` 再定阻尼；`J⁻¹` 改阻尼最小二乘 + 奇异即停
 - [ ] **阈值表单一化（B1/B4）**：每状态 目标/通过/回退/ABORT 一张表；`|F_x|,|F_y| ≤ max(0.35·ΔF_z, 2 N)`，且仅当 `ΔF_z ≥ 5 N` 才用比例判据（原 1.05 N 低于噪声 1.5 N）
 - [ ] **力控状态机独立监视窗（D1/D2）**：新增 `/force_control/state` 话题 + 独立监视窗脚本（下一步创建）+ VS Code 任务 ⑲，含"保护是否生效"灯
