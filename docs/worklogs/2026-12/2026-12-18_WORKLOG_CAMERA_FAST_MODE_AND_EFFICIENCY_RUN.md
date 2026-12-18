@@ -203,3 +203,27 @@ agent_memory 仍写"临时"的地方同步改为"永久"。§98 的关节区间�
 `insert` 11 点全可达；**`straighten` 被拒**——`tool0` 与槽夹具接触，x/z 各方向挪 10–60 mm 仍拒。
 
 **同时**：挂载工件的碰撞体新增 `--mesh`（STL 12644 面）选项，盒子会把 465 mm 包围体算实心。
+
+## 14:18 续跑：transit/staging/pre_insert 通过，insert 触发 45 N·m 并被保护
+
+| 阶段 | 结果 |
+|---|---|
+| transit | OK 30.1 s |
+| staging | OK 70.0 s |
+| pre_insert | OK 38.2 s |
+| **insert** | **FAIL 217.4 s**：`EFFORT_LIMIT [45.2,45.3,45.1] 超过 45.0`，碰撞校验 211 点全无接触 |
+
+随后重试时机器人**自身故障断电**：`safety_mode=9(FAULT)`、`robot_mode=3(POWER_OFF)`，
+驱动日志 `[EliteCSPositionHardwareInterface]: Power off`。**当前机器人仍未上电**。
+
+**两处必须更正的认识**：
+1. **"机器人自身保护 46 N·m"是错的**：`/robot_description` 实际力矩上限为
+   **肩 730 / 肘 430 / 腕 100 N·m**。46 是 2026-12-01 卡死时**观测到的 Σ|effort|**，
+   被误当成配置限值 → 手册 §97 已作废该说法。
+2. **我的监测有漏**：14:18:15 那条 `refusing to move: safety_mode=9 / robot_mode=3`
+   其实已进入 `rosout_watch` 日志，但我在汇报时只看了阶段日志、没主动 grep ALERT，
+   等于"没监测到"。已新增 `scripts/watch_run.py`：把 /rosout 的 WARN+ **与
+   safety/robot 模式变化**一起落盘，非 NORMAL 一律 ALERT。
+
+**结论（所有者）**：插入必须做力控；纯位置控制在 16.26 kg / 270 mm 力臂下成功率极低。
+力控解决对中与接触，但**重力矩**要另靠姿态（减小力臂）或改变插入方向。
