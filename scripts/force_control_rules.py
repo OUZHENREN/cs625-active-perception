@@ -142,9 +142,63 @@ def bottom_verdict(metrics: dict, rules: dict, streak: int) -> tuple[str, list[s
     return "ok", [f"已到位（ΔFz={dfz:.1f} N，自由转角 {theta_max:.2f}°）"]
 
 
+def tcp_box_violation(tcp_xyz, slot_xyz, box: dict) -> str | None:
+    """槽系包络盒：TCP 相对槽口中心的偏移是否越界（位置流没有 MoveIt 避碰）。
+
+    tcp_xyz / slot_xyz 单位米；box 的 dx/dy/up/down 单位毫米。
+    返回 None 表示在盒内，否则返回中文原因。
+    """
+    try:
+        dx = (float(tcp_xyz[0]) - float(slot_xyz[0])) * 1000.0
+        dy = (float(tcp_xyz[1]) - float(slot_xyz[1])) * 1000.0
+        dz = (float(tcp_xyz[2]) - float(slot_xyz[2])) * 1000.0
+    except (TypeError, IndexError, ValueError):
+        return "位姿缺失，无法做包络检查"
+    if abs(dx) > float(box.get("dx_mm", 6.0)):
+        return f"X 偏槽口 {dx:+.1f} mm 超出 ±{float(box['dx_mm']):.0f} mm"
+    if abs(dy) > float(box.get("dy_mm", 6.0)):
+        return f"Y 偏槽口 {dy:+.1f} mm 超出 ±{float(box['dy_mm']):.0f} mm"
+    if dz > float(box.get("up_mm", 40.0)):
+        return f"高于槽口 {dz:+.1f} mm 超出 +{float(box['up_mm']):.0f} mm"
+    if -dz > float(box.get("down_mm", 35.0)):
+        return f"低于槽口 {-dz:+.1f} mm 超出 -{float(box['down_mm']):.0f} mm"
+    return None
+
+
+def speed_limited_step(current, desired, max_speed_mm_s: float, dt: float):
+    """把"想去的位置"按最大速度截断，返回 (截断后的位置, 实际速度 mm/s)。
+
+    位置流没有控制器限速，唯一的速度来源就是这里。
+    """
+    import math as _m
+    cur = [float(v) for v in current]
+    if len(cur) != 3:
+        raise ValueError("current 必须是 3 维位置（米）")
+    try:
+        want = [float(v) for v in desired]
+    except (TypeError, ValueError):
+        return cur, 0.0
+    delta = [w - c for w, c in zip(want, cur)]
+    length = _m.sqrt(sum(d * d for d in delta)) * 1000.0     # mm
+    budget = max(0.0, float(max_speed_mm_s) * max(1e-9, float(dt)))   # mm
+    if length <= budget or length <= 1e-9:
+        return want, length / max(1e-9, dt)
+    scale = budget / length
+    return [c + d * scale for c, d in zip(cur, delta)], budget / max(1e-9, dt)
+
+
 def envelope_violation(metrics: dict, rules: dict) -> str | None:
-    """包络：任一越界即返回原因（供流式循环每周期调用）。"""
+    """包络：任一越界即返回原因（供流式循环每周期调用）。
+
+    顺序：力数据龄 → 力/力矩 → 速度 → 深度 → **槽系包络盒**。
+    速度用实际速度（mm/s），深度用下压深度（mm，向下为正）。
+    """
     cfg = rules["envelope"]
+    if metrics.get("tcp_xyz") and metrics.get("slot_xyz"):
+        reason = tcp_box_violation(metrics["tcp_xyz"], metrics["slot_xyz"],
+                                   cfg.get("workspace_box") or {})
+        if reason:
+            return reason
     checks = [("速度", metrics.get("speed_mm_s"), cfg["speed_mm_s"], "mm/s"),
               ("角速度", metrics.get("omega_deg_s"), cfg["omega_deg_s"], "°/s"),
               ("|F|", metrics.get("force_n"), cfg["force_n"], "N"),

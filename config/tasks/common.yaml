@@ -1099,6 +1099,13 @@ force_control:
     theta_tol_deg: 0.5
   envelope:
     speed_mm_s: 5.0
+    # 位置流没有 MoveIt 避碰，必须自建"槽系包络盒"：以槽口中心为原点，
+    # 横向/纵向各给一个允许窗口；超出一律停（2026-12-18）。
+    workspace_box:
+      dx_mm: 6.0        # 槽口中心左右各 6 mm（间隙 1–2 mm + 找正余量）
+      dy_mm: 6.0        # 前后各 6 mm
+      up_mm: 40.0       # 槽口以上 40 mm（预插入高度以内）
+      down_mm: 35.0     # 槽口以下 35 mm（本段最大下压预算 30 mm + 5 mm 余量）
     omega_deg_s: 0.5
     force_n: 25.0
     moment_nm: 5.0

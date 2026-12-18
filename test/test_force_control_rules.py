@@ -77,3 +77,34 @@ def test_envelope_violation_reports_first_breach():
     assert rules_mod.envelope_violation({"force_n": 26.0}, RULES) is not None
     assert rules_mod.envelope_violation({"speed_mm_s": 1.0, "force_n": 3.0}, RULES) is None
     assert rules_mod.envelope_violation({}, RULES) is None
+
+
+def test_tcp_box_accepts_inside_and_rejects_outside():
+    box = RULES["envelope"]["workspace_box"]
+    slot = [1.107, -0.044, 0.298]
+    assert rules_mod.tcp_box_violation([1.109, -0.045, 0.300], slot, box) is None
+    assert "X 偏槽口" in rules_mod.tcp_box_violation([1.120, -0.044, 0.298], slot, box)
+    assert "Y 偏槽口" in rules_mod.tcp_box_violation([1.107, -0.060, 0.298], slot, box)
+    assert "高于槽口" in rules_mod.tcp_box_violation([1.107, -0.044, 0.360], slot, box)
+    assert "低于槽口" in rules_mod.tcp_box_violation([1.107, -0.044, 0.240], slot, box)
+
+
+def test_tcp_box_never_passes_without_pose():
+    assert rules_mod.tcp_box_violation(None, [0, 0, 0], {}) is not None
+
+
+def test_envelope_violation_checks_box_before_other_limits():
+    rules = rules_mod.load_rules()
+    reason = rules_mod.envelope_violation(
+        {"tcp_xyz": [1.20, -0.044, 0.298], "slot_xyz": [1.107, -0.044, 0.298],
+         "speed_mm_s": 0.1, "force_n": 1.0}, rules)
+    assert reason is not None and "偏槽口" in reason
+
+
+def test_speed_limited_step_caps_and_reports_speed():
+    target, speed = rules_mod.speed_limited_step([0.0, 0.0, 0.0], [0.010, 0.0, 0.0], 5.0, 0.008)
+    assert abs(target[0] - 0.00004) < 1e-9          # 5 mm/s × 8 ms = 40 µm
+    assert abs(speed - 5.0) < 1e-6
+    target2, speed2 = rules_mod.speed_limited_step([0.0, 0.0, 0.0], [0.00001, 0.0, 0.0], 5.0, 0.008)
+    assert abs(target2[0] - 0.00001) < 1e-12         # 小步不放大
+    assert speed2 < 5.0
