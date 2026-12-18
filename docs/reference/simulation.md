@@ -296,7 +296,7 @@ T_tcp_cam = inv(T_flange_tcp) @ T_tool0_cam_color                  |t| = 0.29576
 | 质量（夹爪本体） | **4.580 kg 实测**（夹持机构0920 STL，SolidWorks） | `my_end_effector_link` 4.580 kg（未改）+ 手指/基座 0.140 kg | PARTIAL（重复记账 3.1%） |
 | 质量（相机） | 无 datasheet | 0.010 + 0.050 = 0.060 kg（ESTIMATED） | UNKNOWN |
 | 质心/惯量 | 本体实测 CoM (−0.10, 14.08, 109.56) mm；手指/相机未测；本体为 SolidWorks 真张量 | 手指/基座/相机用实心长方体估算（ESTIMATED） | PARTIAL / UNKNOWN |
-| 夹持力/闭合速度 | 0.1 A 限流（未标定 N）；速度未测 | `effort="80"`；`velocity="0.02" m/s`（均未验证） | UNKNOWN |
+| 夹持力/闭合速度 | 0.1 A 限流（未标定 N）；速度未测 | `effort` 现为 **725 N/侧**，是 2026-12-19 重新标注的**仿真占位**（按 9.85 kg、μ=0.1 算需 483 N/侧 + 1.5 倍余量）；`velocity="0.02" m/s` | UNKNOWN（**两边都未验证**） |
 | 控制接口 | PowerShell `init/open/close/grip(width,current)` | `position` 关节 + `/gripper_controller/commands` | PARTIAL（语义不同） |
 | 两指同步 | 单驱动、机械同步（**未单独验证**） | URDF `<mimic>`，gz_ros2_control 实测两侧同步 | PASS（仿真侧） |
 
