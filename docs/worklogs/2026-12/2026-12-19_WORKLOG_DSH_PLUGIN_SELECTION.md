@@ -67,3 +67,28 @@ profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非�
   （`memory View Route call budget is exhausted` / 能力未提供）。
 - 结论：**记忆空间（跨会话长期证据）需要在 Plugins → dsh-mnemon 页面新建并激活**（页面在硬刷新后出现）；
   若页面仍不显示 Provider，需要重启一次 DSH 让 Provider 在激活时注册。运行时记忆（USER.md/MEMORY.md）不受影响。
+
+## 12:00 加装 vision-toolkit / ds-harness-remote，并接通视觉模型与记忆空间
+
+**安装（plugin_manager install_bundle，均热应用）**
+- `@anionex/dsh-vision-toolkit` **0.1.55**（peer 明示支持 0.3.0-rc.2）
+- `ds-harness-remote` **0.6.11**（远程接入；日志提示 `ACCOUNT_AUTH_REQUIRED`，需在 Remote 设置/客户端授权后才能用）
+- `@deepseek-ai/dsh-session-auto-resume`：上一轮卡片已启用，profile bundles 已含（官方包，从安装目录解析）
+
+**视觉模型选择（实测对比）**
+- 插件内置免费服务 `https://vision.anionex.me/v1` + `gemini-3.7-flash`：本机请求返回 **502**，不可用；
+- 本机已有 `xiaohongshu-dots`（`dots3-note-prev`，支持图片，OpenAI 兼容）：直接调用 200，识图正常。
+- 决定：`~/.dsh/profiles/web/cordis.patch.yml` 增加 `vision-toolkit` 配置：
+  `baseUrl=https://note3-prev-api.askdiandian.com/v1`、`credential=XIAOHONGSHU_DOTS_API_KEY`、
+  `model=dots3-note-prev`、`protocol=openai`、`language=zh`。
+- 端到端验证：`vision_toolkit_activate` 后 `vision_glance` 对一张 800×900 截图返回
+  “模型目录设置界面……可见模型名称 dots3-note-prev（点点）”，与实际一致。
+
+**记忆空间**
+`mnemon_memory_body_create` 创建「CS625 项目记忆」（id=default），`mnemon_memory_body_update active=true`；
+`mnemon_status` 现为 total=1 / active=1 / healthy=1，库大小 94 KB。
+
+**冷启动终验**（3099 临时实例）：`skipping profile bundle` = 0、`disabling profile plugin row` = 0，
+日志无 error/failed，服务正常监听。
+
+**备份**：`/tmp/web-package.before-mnemon.json`、`/tmp/web-cordis.before-vision.yml`。
