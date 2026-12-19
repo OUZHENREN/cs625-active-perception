@@ -139,3 +139,18 @@ profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非�
   再 `plugin_manager set_bundle enabled=true` 从**安装目录的 0.3.0-rc.2** 启用；
 - 现状：deps 无 inspector 副本，bundles 末尾含它；冷启动 3099：`skipping`=0、`disabling`=0；会话技能目录新增 `inspector-trace`；
 - 使用：浏览器硬刷新后出现 Session log / Statistics / Slots 等开发工具页。
+
+## 12:32 手机远程模式排查 + 记忆空间实测
+
+**Remote（B 方案）现状**：`ds-harness-remote` 已加载；本机到 https://dsh.r2049.cn 可达（http 200）；
+但 `[ds-harness-remote] ACCOUNT_AUTH_REQUIRED / credentials_missing`，`remote_list_hosts` 报
+`REMOTE_DISCOVERY_FAILED` → **电脑端还没登录 Remote**，所以手机切远程也连不上。
+下一步需所有者本人在电脑侧栏 Remote 登录（浏览器授权），再让手机用同一账号切"远程主机"。
+
+**记忆空间实测**（回应"好像没用"）：
+- `mnemon_status`：space 1 / active 1 / healthy 1，insights **0** —— 空间是空的，不是坏了；
+- 写入一条真实决策并 `mnemon_recall` 命中：
+  “本机 DSH 运行时固定为 Node v24.24.0 + dsh 0.3.0-rc.2；升级需同时重装全局包、改 CS625_DSH_VERSION、
+  同步 LSP bundle 依赖与 pyright 路径。” → recall 返回同一 id；
+- 提示 `unembedded`：未配 embedding 服务，语义向量缺失，关键词/图谱/最近仍可召回；
+- 另把"手机端用远程模式"写入 USER.md（用户偏好）。
