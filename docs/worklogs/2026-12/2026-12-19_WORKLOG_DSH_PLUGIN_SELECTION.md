@@ -203,3 +203,14 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
   环境模型门禁（>1mm/0.5°、>3mm/1°、<20k、2h → 退出码 2）、dry-run→plan-only→real 阶梯、
   速度/接触红线（0.10 rad/s、0.44 rad/plan）、汇报节奏、收尾归档与实验索引、失败判读表。
 - 技能目录即时刷新，会话技能列表已出现 `cs625-real-run`；两条技能均为纯文本，不改代码。
+
+## 13:55 第三个技能 cs625-experiment（实验数据剧本）
+
+新建 `.dsh/skills/cs625-experiment/SKILL.md`，按仓库真实路径/命令写：
+- 原始 `runtime/experiments/<id>/`、归档 `~/cs625_experiment_archive/<id>/`、索引 `docs/evidence/experiment_index.md`；
+- 录制器 `scripts/experiment_recorder.py status|start|stop|set-phase`；
+- 归档 `scripts/archive_experiment.py --run-dir ... [--dry-run]`（自动追加索引行，不删数据）；
+- 指标读法：`summary.md`（结果码/时长/TCP 行程/最大速度/力矩/阶段时长）+ `timeseries.csv` 列定义
+  （joint_pos/vel/effort、tcp pose、fx..tz、phase）；缺失通道写「未采集」不写 0；
+- 研究对比：`python3 -m cs625_experiment_tools.paired_experiment --help`、`p4_matrix_summary --help`；
+- 汇报固定格式与收尾要求。技能目录即时刷新，已出现在会话列表。

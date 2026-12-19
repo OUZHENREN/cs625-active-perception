@@ -105,6 +105,7 @@
 
 ## 九、本周已完成
 
+- [x] **实验数据技能 cs625-experiment（2026-12-19）**：录制/归档/索引/指标解读/策略对比，按真实脚本路径与列名编写，已进技能目录
 - [x] **机器人 harness 技能包（2026-12-19）**：`cs625-robot-debug` 补 MCP 优先通道；新建 `cs625-real-run`（四门/模型门禁/阶梯/红线/归档）；配合 `CS625 Robot` preset 使用
 - [x] **视觉免费多模态 + ROS MCP 修复 + CS625 Robot 预设（2026-12-19）**：视觉切 `xiaomi-mimo-v2.6-flash-free`（付费 3.7-flash 余额不足留作按需）；修 MCP 三个 list 工具空参数 bug 并重启验证；新建并安装 `@local/dsh-cs625-preset`（不改项目仓库）
 - [x] **远程连通 + 记忆空闲自动整理（2026-12-19）**：手机经 Remote 连到本机（host rpc ok / trusted-peers 更新）；mnemon 启用 idleReview（agentTeams=scoped），idleReviewAccess=available；记忆空间 1 条
