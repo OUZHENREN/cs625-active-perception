@@ -113,3 +113,29 @@ profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非�
 - `ds-harness-remote` 日志：`Pi/Claude ACP communication failed (BINARY_UNAVAILABLE)`，但 **`Antigravity ACP ready`**；
 - 结论：Antigravity 可作为 ACP 目标被远程插件识别；但**远程访问需先在 Remote 侧栏登录账号**
   （日志 `ACCOUNT_AUTH_REQUIRED`），它是"远程打开 Antigravity 工作区"的通道，不是给本会话当模型/子代理用。
+
+## 12:13 用 cs625-robot-debug 技能做只读体检（真机未动）
+
+`source scripts/source_dev_env.sh --full` 正常（Jazzy → 厂商 underlay → 本仓库 overlay → elite sdk）。
+
+| 检查项 | 实测 | 判读 |
+|---|---|---|
+| 关键节点 | `/cs625_sensor_adapter`、`/move_group` 在；**无 `/eli_ros2_control_node`** | 驱动栈没起 |
+| `control_health.py` | sockets=False、controller=False、joint_states=True、robot_program=True；arm_controller=unknown | 控制器未激活（管理器不在） |
+| `/io_and_status_controller/safety_mode` | 话题不存在 | 驱动未运行，无法确认 safety_mode=1 |
+| `/io_and_status_controller/robot_mode` | 话题不存在 | 同上 |
+| `/sensors/camera/points` | Publisher count = **6** | 相机链路正常 |
+| `/sensors/camera/status` | connected=true、fresh=true、received_count=1852 | 新鲜可用 |
+| TF `base_link → camera_depth_optical_frame` | Translation [0.326, 0.098, 0.513] m；RPY [-110.9°, -0.4°, -38.6°] | TF 链存在 |
+
+结论：**MoveIt + 感知适配器 + 相机在；机器人驱动没起，当前不准动臂**。要动真机先跑任务 ①（开工·真机），
+且需要所有者在场；本次只读，没有任何运动。
+
+## 12:15 启用官方 inspector-profile（并修掉一次版本错装）
+
+- 先误用 `install_bundle`：它给 profile 装了 **0.2.1-alpha.1** 的副本（官方 bundle 由安装目录提供 0.3.0-rc.2），
+  `restartReason=package-moved`；
+- 纠正：`dsh plugin --profile web remove @deepseek-ai/dsh-experimental-inspector-profile` 删掉 profile 副本，
+  再 `plugin_manager set_bundle enabled=true` 从**安装目录的 0.3.0-rc.2** 启用；
+- 现状：deps 无 inspector 副本，bundles 末尾含它；冷启动 3099：`skipping`=0、`disabling`=0；会话技能目录新增 `inspector-trace`；
+- 使用：浏览器硬刷新后出现 Session log / Statistics / Slots 等开发工具页。

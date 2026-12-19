@@ -104,6 +104,7 @@
 
 ## 九、本周已完成
 
+- [x] **技能体检 + 启用 inspector（2026-12-19）**：只读体检显示驱动未起、相机/TF 正常（相机 6 publisher、fresh=true）；inspector 从安装目录 0.3.0-rc.2 启用（先误装 0.2.1-alpha.1 副本已清），冷启动 0/0
 - [x] **建项目技能 cs625-robot-debug（2026-12-19）**：`.dsh/skills/cs625-robot-debug/SKILL.md`，涵盖环境入口/60 秒体检/验证阶梯/日志路径/症状判读/安全红线；目录即时生效
 - [x] **视觉/远程/记忆三件套接通（2026-12-19）**：vision-toolkit 0.1.55 用 dots3-note-prev 配置并实测识图；ds-harness-remote 0.6.11 已装（待账号授权）；mnemon「CS625 项目记忆」空间已建并激活；冷启动 0/0
 - [x] **追加 dsh-mnemon 长期记忆（2026-12-19）**：0.5.71 安装并热应用；按 engines-only 规则确认 0.3.0-rc.2 兼容；3099 冷启动 0 跳过/0 禁用

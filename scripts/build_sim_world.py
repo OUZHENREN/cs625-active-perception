@@ -86,6 +86,24 @@ MODULE_URI = "model://cs625_task/shielding_module"
 # 接触面作用。
 DEFAULT_FLOOR_TOP_Z = -0.20
 
+# --- 仅仿真用的可视/稳定修正（2026-12-19，所有者要求）-----------------------
+# 实测 CAD 位姿让工件**竖着立**在工件桌上、且桌面 690×600 mm 会让它悬出边沿。
+# 真机摆放是**平放**。这两个修正只影响仿真场景，不改任何实测位姿常量：
+#   SIM_TABLE_EXTEND_X_M : 工件桌沿 x 两边各加长这么多（0.69 → 1.00 m）
+#   SIM_MODULE_LIE_FLAT  : 工件改为“131 mm 厚度朝上/下”的平放姿态，底面贴桌面
+SIM_TABLE_EXTEND_X_M = 0.155
+# 2026-12-19 所有者澄清：工件应**竖直**摆放（保持实测 CAD 姿态），
+# 之前的"倾斜"是因为实测位姿让工件有 83 mm 埋在桌面以下 → 物理把它顶歪。
+# 因此**不平放**，只做"把包围盒底面坐到工件桌顶面"的修正。
+SIM_MODULE_LIE_FLAT = False
+SIM_MODULE_SEAT_ON_TABLE = False
+# 2026-12-19 所有者：**工件位姿是对的，工件桌高度记错了**（实测工件桌只比插槽桌低 3.3 mm，
+# 而他实测是低 60 mm 左右）。工件底面由实测位姿反算为 −0.108 m，比插槽桌低 68 mm。
+# 因此：工件桌顶面 := 工件底面（桌子服从工件），并做一致性校验。
+SIM_TABLE_FOLLOWS_MODULE = True
+SIM_TABLE_MIN_DROP_M = 0.040     # 工件桌至少应比插槽桌低 40 mm
+SIM_TABLE_MAX_DROP_M = 0.100     # 也不该低过 100 mm
+
 # 偏差报警阈值（米）：任务要求 >20 mm 必须显式警告。
 WARN_THRESHOLD_M = 0.02
 # 模型系 vs CAD 系的判定阈值：bbox 中心与实测 CAD 中心偏差超过它，说明模型
@@ -265,6 +283,37 @@ def table_box(measured: dict, floor_top_z: float = DEFAULT_FLOOR_TOP_Z) -> dict:
         "centre": centre,
         "size": size,
     }
+
+
+def _retop_table(box: dict, new_top_z: float, floor_top_z: float) -> dict:
+    """只改桌子顶面高度（xy 与中心 xy 不变）。"""
+    out = dict(box)
+    out["top_z"] = float(new_top_z)
+    out["bottom_z"] = float(floor_top_z)
+    out["centre"] = [box["centre"][0], box["centre"][1], 0.5 * (new_top_z + floor_top_z)]
+    out["size"] = [box["size"][0], box["size"][1], float(new_top_z - floor_top_z)]
+    return out
+
+
+def _extend_table(box: dict, extra_x: float) -> dict:
+    """仿真专用：只把桌子往 **−x 一侧**（远离插槽桌的一侧）加长 ``extra_x``。
+
+    2026-12-19：两个方向都加长会和插槽桌在 xy 上重叠（实测两桌相邻，
+    工件桌 x∈[1.08,1.32]、插槽桌 x∈[1.18,1.30]，y 在 0.2 处相接）。
+    因此只往远离插槽桌的一侧延长。
+    """
+    if extra_x <= 0.0:
+        return box
+    out = dict(box)
+    out["xy_min"] = [box["xy_min"][0] - extra_x, box["xy_min"][1]]
+    out["xy_max"] = [box["xy_max"][0], box["xy_max"][1]]
+    out["centre"] = [(out["xy_min"][0] + out["xy_max"][0]) / 2.0,
+                     (out["xy_min"][1] + out["xy_max"][1]) / 2.0,
+                     box["centre"][2]]
+    out["size"] = [out["xy_max"][0] - out["xy_min"][0],
+                   out["xy_max"][1] - out["xy_min"][1],
+                   box["size"][2]]
+    return out
 
 
 def tables_overlap(first: dict, second: dict) -> dict | None:
@@ -464,7 +513,9 @@ def plan_scene(
     """由实测数据算出两张桌子、两个模型的世界位姿和拟合报告行。"""
 
     tables = {
-        "workpiece_table": table_box(measurements["tables"]["workpiece_table"], floor_top_z),
+        "workpiece_table": _extend_table(
+            table_box(measurements["tables"]["workpiece_table"], floor_top_z),
+            SIM_TABLE_EXTEND_X_M),
         "slot_table": table_box(measurements["tables"]["slot_table"], floor_top_z),
     }
 
@@ -536,11 +587,57 @@ def plan_scene(
         module_pose = measured_pose
         module_pose_source = "measured_cad_pose_verbatim"
 
+    if SIM_MODULE_LIE_FLAT:
+        # （保留但默认关闭）把工件改为平放：131 mm 厚度轴竖直。
+        import math as _math
+        table_top = float(measurements["tables"]["workpiece_table"]["z"])
+        lo, hi = module_bbox["min"], module_bbox["max"]
+        world_dx = [lo[0], hi[0]]
+        world_dy = [-hi[2], -lo[2]]
+        world_dz = [lo[1], hi[1]]
+        cx = 0.5 * (world_dx[0] + world_dx[1])
+        cy = 0.5 * (world_dy[0] + world_dy[1])
+        module_pose = {
+            "xyz": [float(workpiece["xyz"][0]) - cx, float(workpiece["xyz"][1]) - cy,
+                    table_top - world_dz[0]],
+            "rpy": [_math.pi / 2.0, 0.0, 0.0],
+        }
+        module_alignment = "sim_lie_flat"
+        module_pose_source = "sim_lie_flat_on_workpiece_table"
+    elif SIM_MODULE_SEAT_ON_TABLE:
+        # 2026-12-19：保持实测**竖直**姿态，只把包围盒最低点抬到工件桌顶面。
+        # 实测位姿的 z 让工件埋进桌面 83 mm，物理会把它顶成倾斜（GUI 里看到的"歪"）。
+        table_top = float(measurements["tables"]["workpiece_table"]["z"])
+        world_min, world_max = world_bbox(
+            module_bbox["min"], module_bbox["max"], module_pose["xyz"], pose_matrix(module_pose))
+        module_pose = {
+            "xyz": [module_pose["xyz"][0], module_pose["xyz"][1],
+                    module_pose["xyz"][2] + (table_top - float(world_min[2]))],
+            "rpy": list(module_pose["rpy"]),
+        }
+        module_pose_source = "measured_cad_pose_seated_on_table"
+
     module_rot = pose_matrix(module_pose)
     module_world_min, module_world_max = world_bbox(
         module_bbox["min"], module_bbox["max"], module_pose["xyz"], module_rot
     )
     module_world_centre = 0.5 * (module_world_min + module_world_max)
+
+    if SIM_TABLE_FOLLOWS_MODULE:
+        # 工件桌顶面 := 工件底面（由**实测位姿**反算，位姿本身不动）。
+        # 原因见常量注释：实测记录的工件桌高度只比插槽桌低 3.3 mm，与所有者实测（低 ~60 mm）不符，
+        # 导致工件被埋进桌面 76 mm、物理把它顶歪。
+        new_top = float(module_world_min[2])
+        slot_top = float(tables["slot_table"]["top_z"])
+        old = tables["workpiece_table"]
+        drop = slot_top - new_top
+        if not (SIM_TABLE_MIN_DROP_M <= drop <= SIM_TABLE_MAX_DROP_M):
+            raise ValueError(
+                f"工件桌比插槽桌低 {drop*1000:.1f} mm，超出预期 "
+                f"[{SIM_TABLE_MIN_DROP_M*1000:.0f}, {SIM_TABLE_MAX_DROP_M*1000:.0f}] mm —— 请核对实测数据")
+        tables["workpiece_table"] = _retop_table(old, new_top, floor_top_z)
+        print(f"[桌子服从工件] 工件桌顶面 {old['top_z']:+.4f} → {new_top:+.4f} m"
+              f"（比插槽桌低 {drop*1000:.1f} mm）")
     if module_alignment == "measured_cad_pose":
         module_deviation = frame_deviation
     else:

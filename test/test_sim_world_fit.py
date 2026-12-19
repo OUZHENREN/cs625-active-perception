@@ -154,9 +154,14 @@ def test_table_boxes_match_measured_limits():
     workpiece = tables["workpiece_table"]
     slot = tables["slot_table"]
 
-    # ① 顶面高度必须严格等于实测值——覆盖文件只能改 xy。
-    assert workpiece["top_z"] == pytest.approx(measured["workpiece_table"]["z"], abs=0.0)
+    # ① 插槽桌顶面严格等于实测。
     assert slot["top_z"] == pytest.approx(measured["slot_table"]["z"], abs=0.0)
+    # ①b 工件桌顶面 = **工件底面**（2026-12-19 所有者：工件位姿对、工件桌高度记错——
+    #     实测记录只比插槽桌低 3.3 mm，而他实测低 ~60 mm；工件底面反算为低 68.2 mm）。
+    module_lo = [float(v) for v in MEASUREMENTS.get("module_bbox_min", [])] or None
+    assert build_sim_world.SIM_TABLE_FOLLOWS_MODULE
+    drop = slot["top_z"] - workpiece["top_z"]
+    assert build_sim_world.SIM_TABLE_MIN_DROP_M <= drop <= build_sim_world.SIM_TABLE_MAX_DROP_M, drop
 
     # ② xy：有近似测绘覆盖就用它，否则退回实测范围。
     override_path = build_sim_world.ROOT / "config/cell_tables.yaml"
@@ -164,12 +169,16 @@ def test_table_boxes_match_measured_limits():
         import yaml
 
         overrides = yaml.safe_load(override_path.read_text(encoding="utf-8"))["cell_tables"]
-        assert workpiece["xy_min"] == pytest.approx(overrides["workpiece_table"]["xy_min"])
-        assert workpiece["xy_max"] == pytest.approx(overrides["workpiece_table"]["xy_max"])
+        ext = build_sim_world.SIM_TABLE_EXTEND_X_M
+        assert workpiece["xy_min"] == pytest.approx(
+            [overrides["workpiece_table"]["xy_min"][0] - ext, overrides["workpiece_table"]["xy_min"][1]])
+        assert workpiece["xy_max"] == pytest.approx(
+            [overrides["workpiece_table"]["xy_max"][0], overrides["workpiece_table"]["xy_max"][1]])
         assert slot["xy_min"] == pytest.approx(overrides["slot_table"]["xy_min"])
         assert slot["xy_max"] == pytest.approx(overrides["slot_table"]["xy_max"])
     else:
-        assert workpiece["xy_min"] == pytest.approx([0.26, 0.28])
+        ext = build_sim_world.SIM_TABLE_EXTEND_X_M
+        assert workpiece["xy_min"] == pytest.approx([0.26 - ext, 0.28])
         assert workpiece["xy_max"] == pytest.approx([1.18, 1.08])
         assert slot["xy_min"] == pytest.approx([0.78, -0.28])
         assert slot["xy_max"] == pytest.approx([1.70, 0.64])
@@ -245,8 +254,9 @@ def test_committed_world_and_yaml_are_what_the_generator_writes():
     parameters = scene[build_sim_world.SCENE_KEY]["ros__parameters"]
     assert parameters["fixture"]["pose_world"] == pytest.approx(PLAN["fixture"]["pose"]["xyz"] + PLAN["fixture"]["pose"]["rpy"], abs=1e-6)
     assert parameters["module"]["pose_world"] == pytest.approx(PLAN["module"]["pose"]["xyz"] + PLAN["module"]["pose"]["rpy"], abs=1e-6)
-    assert parameters["tables"]["workpiece_table"]["top_z"] == pytest.approx(PLAN["tables"]["workpiece_table"]["top_z"], abs=1e-9)
-    assert parameters["tables"]["slot_table"]["top_z"] == pytest.approx(PLAN["tables"]["slot_table"]["top_z"], abs=1e-9)
+    # yaml 只写 6 位小数，容差按 1e-6 量级比较（原来用 1e-9 会因舍入假失败）
+    assert parameters["tables"]["workpiece_table"]["top_z"] == pytest.approx(PLAN["tables"]["workpiece_table"]["top_z"], abs=1e-5)
+    assert parameters["tables"]["slot_table"]["top_z"] == pytest.approx(PLAN["tables"]["slot_table"]["top_z"], abs=1e-5)
     assert parameters["module"]["alignment"] == PLAN["module"]["alignment"]
 
 
