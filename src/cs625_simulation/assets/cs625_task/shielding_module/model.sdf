@@ -74,7 +74,8 @@
            load the rail inner faces.  Measured in the part frame:
              grasp TCP                     = (-0.3235, 0.0829, 0.1793) m
              TCP to nearest part surface   = 26.8 mm (the part +y face)
-             rail inner-face free span     = 233 mm across part x
+             rail inner-face free span     = 244 mm across part x（2026-12-19 实测口径；
+                                              旧注释的 233 mm 是简化模型量到的，已作废）
              groove depth                  = 114 mm
              CAD external expansion        = 246.57 mm
            Hence three boxes: the body beyond the groove, the far rail wall, and
@@ -91,9 +92,14 @@
              夹爪一接近就被碰倒（实测：被推走 470 mm、翻倒约 75°，pre_grasp 失败）。
              抬高碰撞体底面只是把"接触代理"对齐到真实零件底面，不改任何实测位姿：
              顶面和四个侧面不动，所以对着设计位姿算出来的抓取点仍然对得上。 -->
-        <pose>-0.094100 0.043500 -0.000100 0 0 0</pose>
+        <!-- 2026-12-19：x 尺寸按**抓取接触面实测**重设。
+             配置 `cs625_task_scene.yaml:grasp.contact_face_x_m = [-0.3305, -0.0865]`
+             ⇒ 扶手内跨 **244.0 mm**（不是先前注释里的 223.8 mm）。
+             本盒改为 x∈[-0.0865, +0.0188]（中心 -0.03385、长 0.1053），
+             与 rail 盒（x∈[-0.4358,-0.3305]）合起来外轮廓仍是 0.4546 m。 -->
+        <pose>-0.033850 0.043500 -0.000100 0 0 0</pose>
         <geometry>
-          <box><size>0.2258 0.1310 0.4502</size></box>
+          <box><size>0.1053 0.1310 0.4502</size></box>
         </geometry>
         <!-- 2026-12-19：μ 0.6 → 0.10。夹持副是 **PTFE 手指 vs 铝/钢导轨**，
              文献静摩擦约 0.1（动摩擦更低）。这个值直接决定"夹得住吗"的判据，
@@ -107,9 +113,11 @@
       <!-- The far rail: the surface the lower-x support arm expands against. -->
       <collision name="rail">
         <!-- 与 body 一样抬高 14.8 mm，两块碰撞体保持上下对齐。 -->
-        <pose>-0.433300 0.043500 -0.000100 0 0 0</pose>
+        <!-- 2026-12-19：rail 盒加宽到 x∈[-0.4358, -0.3305]（长 0.1053），
+             使它与 body 盒之间的自由跨度正好 = 244 mm 内跨。 -->
+        <pose>-0.383150 0.043500 -0.000100 0 0 0</pose>
         <geometry>
-          <box><size>0.0050 0.1310 0.4502</size></box>
+          <box><size>0.1053 0.1310 0.4502</size></box>
         </geometry>
         <surface>
           <friction>

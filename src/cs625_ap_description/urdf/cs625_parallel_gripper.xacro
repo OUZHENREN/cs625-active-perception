@@ -90,7 +90,12 @@
         <child link="${prefix}gripper_left_finger_link"/>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <axis xyz="0 1 0"/>
-        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
+        <!-- 2026-12-19：上限由 0.03 改为 **0.008425 m/侧**。
+             依据：夹爪指令张开量工作点 52 mm、硬件上限 60 mm；
+             跨距 = 244.0 + 1.285*(指令-50) ⇒ 指令 60 mm 时跨距 256.85 mm；
+             闭合基线 240 mm ⇒ q_max = (256.85-240)/2 = 8.425 mm/侧。
+             旧值 30 mm 只是"仿真机械包络"，会让模型能张到 300 mm，与硬件 60 mm 上限不符。 -->
+        <limit lower="0.0" upper="0.008425" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
     <xacro:unless value="${grip_movable}">
@@ -146,7 +151,7 @@
         <child link="${prefix}gripper_right_finger_link"/>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <axis xyz="0 -1 0"/>
-        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
+        <limit lower="0.0" upper="0.008425" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
     <xacro:unless value="${grip_movable}">
