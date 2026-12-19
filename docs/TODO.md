@@ -104,6 +104,7 @@
 
 ## 九、本周已完成
 
+- [x] **建项目技能 cs625-robot-debug（2026-12-19）**：`.dsh/skills/cs625-robot-debug/SKILL.md`，涵盖环境入口/60 秒体检/验证阶梯/日志路径/症状判读/安全红线；目录即时生效
 - [x] **视觉/远程/记忆三件套接通（2026-12-19）**：vision-toolkit 0.1.55 用 dots3-note-prev 配置并实测识图；ds-harness-remote 0.6.11 已装（待账号授权）；mnemon「CS625 项目记忆」空间已建并激活；冷启动 0/0
 - [x] **追加 dsh-mnemon 长期记忆（2026-12-19）**：0.5.71 安装并热应用；按 engines-only 规则确认 0.3.0-rc.2 兼容；3099 冷启动 0 跳过/0 禁用
 - [x] **DSH 社区插件筛选与安装（2026-12-19）**：核对文章 8 款工具的 npm 真实性与 dsh 兼容；安装 dshmarket / dsh-context / dsh-better-sidebar（均热应用、冷启动 0 跳过）；billion-context 因接管核心压缩未装

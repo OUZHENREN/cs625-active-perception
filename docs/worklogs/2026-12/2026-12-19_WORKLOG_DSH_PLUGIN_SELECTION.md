@@ -92,3 +92,24 @@ profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非�
 日志无 error/failed，服务正常监听。
 
 **备份**：`/tmp/web-package.before-mnemon.json`、`/tmp/web-cordis.before-vision.yml`。
+
+## 12:05 建项目技能 cs625-robot-debug（模型侧调试剧本）
+
+按所有者同意，新建项目级技能：`.dsh/skills/cs625-robot-debug/SKILL.md`（目录包 + YAML frontmatter，
+项目根 `.git` 下的 `.dsh/skills` 是 skill-filesystem 的首选扫描根，rank 100，改动即时进目录，无需重启）。
+
+内容只写"已验证的命令与判读"，不新增流程：
+1. 环境入口（`source scripts/source_dev_env.sh --full`，相机 underlay 顺序）；
+2. 60 秒体检（节点、control_health、safety_mode=1 / robot_mode=7、points publisher>0、status fresh、TF base_link→camera_depth_optical_frame）；
+3. 验证阶梯（pytest → check_docs → teaching_debug --dry-run → run_task --dry-run/--plan-only → sim → real；退出码 2 = 门禁拒绝）；
+4. 日志与产物路径；5. 常见症状→先查什么；6. 安全红线；7. 工作方式与先确认规则。
+
+验证：写入后技能目录即时刷新，会话技能目录已出现 `cs625-robot-debug`。
+
+## 12:07 关于"反重力（Antigravity）端"
+
+- 系统里确实有：`/home/oy/.gemini/bin/agy` 正在运行
+  `agy --hub --hub-port=46641 --app_data_dir=antigravity --add-dir=/home/oy/projects/cs625-active-perception …`；
+- `ds-harness-remote` 日志：`Pi/Claude ACP communication failed (BINARY_UNAVAILABLE)`，但 **`Antigravity ACP ready`**；
+- 结论：Antigravity 可作为 ACP 目标被远程插件识别；但**远程访问需先在 Remote 侧栏登录账号**
+  （日志 `ACCOUNT_AUTH_REQUIRED`），它是"远程打开 Antigravity 工作区"的通道，不是给本会话当模型/子代理用。
