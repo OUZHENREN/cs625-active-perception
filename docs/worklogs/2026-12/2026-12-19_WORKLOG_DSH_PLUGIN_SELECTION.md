@@ -39,3 +39,21 @@ plugin_manager install_bundle target=dsh-better-sidebar   → 0.35.1，applicati
 `skipping profile bundle` = 0，`disabling profile plugin row` = 0，服务正常监听并打印 token。
 
 **备份**：安装前 profile 清单存于 `/tmp/web-package.before-plugins.json`（如需回滚）。
+
+## 11:48 追加 dsh-mnemon（长期记忆）
+
+**兼容性判定依据（读 dsh-app-boot 源码确认，不是猜）**：
+`evaluatePluginCompatibility` → `unmetRequirements`：**package.json 有 `engines.dsh` 时，只用它判定，
+peerDependencies 全部忽略**。dsh-mnemon 的 `engines.dsh = >=0.2.0-rc.2 <0.2.1-0 || >=0.2.1-rc.1 <0.3.0-0
+|| >=0.3.0-alpha.1 <0.4.0-0`，对 0.3.0-rc.2 成立；其 peer 里的 0.2.x 范围因此不参与判定。
+
+安装：`plugin_manager install_bundle target=dsh-mnemon` → **0.5.71**，`application=applied`；
+profile `dsh.profile.bundles` 末尾追加 `dsh-mnemon`；`cordis_inspect Config` 可见 `include:mnemon`。
+
+冷启动验证（3099 临时实例，dsh 0.3.0-rc.2 / Node 24.24.0）：
+`skipping profile bundle` = 0、`disabling profile plugin row` = 0，服务正常监听并打印 token。
+浏览器端需再 Ctrl+Shift+R 硬刷新才会出现「回合记忆栏」等界面。
+
+**备注**：pnpm 安装时提示 peers 未满足（它的 peer 仍是 0.2.x 口径），但按上面的判定规则不影响加载；
+profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非本次引入），冷启动无异常。
+备份：`/tmp/web-package.before-mnemon.json`。

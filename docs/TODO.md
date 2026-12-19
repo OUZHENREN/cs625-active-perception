@@ -104,6 +104,7 @@
 
 ## 九、本周已完成
 
+- [x] **追加 dsh-mnemon 长期记忆（2026-12-19）**：0.5.71 安装并热应用；按 engines-only 规则确认 0.3.0-rc.2 兼容；3099 冷启动 0 跳过/0 禁用
 - [x] **DSH 社区插件筛选与安装（2026-12-19）**：核对文章 8 款工具的 npm 真实性与 dsh 兼容；安装 dshmarket / dsh-context / dsh-better-sidebar（均热应用、冷启动 0 跳过）；billion-context 因接管核心压缩未装
 - [x] **运行时升级：Node 24.24.0 + dsh 0.3.0-rc.2（2026-12-15）**：清掉 engines 欠账；全局 dsh/pnpm/pyright 重装；LSP bundle 0.3.2 路径改到新 Node；3099 验证 0 拒绝；任务 ⑥ 的 nvm source 移到顶层（子 shell PATH 缺陷）
 - [x] **DSH 本地 LSP bundle 对齐 0.3.0-rc.2（2026-12-15）**：bundle 升 0.3.1、三依赖改 0.3.0-rc.2、`dsh plugin add file:` 安装完成；3099 临时实例组合零拒绝（改前每轮 3 行 disabled）；重启 3080 后生效
