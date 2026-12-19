@@ -57,3 +57,13 @@ profile `dsh.profile.bundles` 末尾追加 `dsh-mnemon`；`cordis_inspect Config
 **备注**：pnpm 安装时提示 peers 未满足（它的 peer 仍是 0.2.x 口径），但按上面的判定规则不影响加载；
 profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非本次引入），冷启动无异常。
 备份：`/tmp/web-package.before-mnemon.json`。
+
+## 11:51 MNEMON CLI 与运行状态
+
+- 安装 `@mnemon-dev/mnemon@0.2.15`（全局，Node 24.24.0）：`mnemon_status.commandFound` 由 false → true；
+- `mnemon_runtime_memory` 实测写入成功（target=memory，receipt=committed），运行时记忆可用；
+- `mnemon_status` 仍显示 `memorySpaces.total=0`、`providers=[]`：本地 Mnemon Native Provider 未注册。
+  本会话的 View 不开放 `memory-spaces/manage-spaces`，`mnemon_memory_body_create` 被拒
+  （`memory View Route call budget is exhausted` / 能力未提供）。
+- 结论：**记忆空间（跨会话长期证据）需要在 Plugins → dsh-mnemon 页面新建并激活**（页面在硬刷新后出现）；
+  若页面仍不显示 Provider，需要重启一次 DSH 让 Provider 在激活时注册。运行时记忆（USER.md/MEMORY.md）不受影响。
