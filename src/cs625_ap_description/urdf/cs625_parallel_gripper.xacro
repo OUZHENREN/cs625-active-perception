@@ -23,7 +23,7 @@
         Note: STL mesh <collision> is used by MoveIt/FCL; Gazebo Harmonic dartsim
         currently skips mesh collision from URDF->SDF (uses DetachableJoint for carry).
   -->
-  <xacro:macro name="cs625_parallel_gripper" params="parent prefix sim_gazebo sim_ignition gripper_actuated:=false">
+  <xacro:macro name="cs625_parallel_gripper" params="parent prefix sim_gazebo sim_ignition gripper_actuated:=false gripper_span_mm:=240.0">
     <!-- 2026-12-05 更新：使用 SolidWorks 导出的真实左右手指刚体（PTFE 支撑臂 + 滑块连接件，
          closed 基准外侧跨距 240.0 mm，单侧质量 0.5524 kg，惯量按实重缩放）。
          真机模式采用 fixed 关节固定在闭合基准（无缺关节报警且保留真实碰撞），
@@ -39,6 +39,11 @@
          不产生第二个控制系统，也不需要 gripper_controller。要做"外撑可动"时再打开，
          并且届时必须把双指关节并进**同一个**控制系统（见 TODO）。 -->
     <xacro:property name="grip_movable" value="${is_sim and (str(gripper_actuated).lower() in ('true','1'))}"/>
+    <!-- 2026-12-19：fixed（不可动）模式下用 gripper_span_mm 指定"当前撑到多少跨距"。
+         每侧外移量 = (span - 240)/2，因为 q=0 的几何外跨就是 240 mm。
+         用途：分阶段验收——240 时验证"能进槽"（内跨 244，余 4 mm），
+         246.57 时验证"撑满并抬升不脱座"。连续撑开仍需可动关节（见 TODO）。 -->
+    <xacro:property name="span_offset" value="${(float(gripper_span_mm) - 240.0) / 2000.0}"/>
 
     <link name="${prefix}gripper_left_finger_link">
       <inertial>
@@ -90,19 +95,17 @@
         <child link="${prefix}gripper_left_finger_link"/>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <axis xyz="0 1 0"/>
-        <!-- 2026-12-19：上限由 0.03 改为 **0.008425 m/侧**。
-             依据：夹爪指令张开量工作点 52 mm、硬件上限 60 mm；
-             跨距 = 244.0 + 1.285*(指令-50) ⇒ 指令 60 mm 时跨距 256.85 mm；
-             闭合基线 240 mm ⇒ q_max = (256.85-240)/2 = 8.425 mm/侧。
-             旧值 30 mm 只是"仿真机械包络"，会让模型能张到 300 mm，与硬件 60 mm 上限不符。 -->
-        <limit lower="0.0" upper="0.008425" effort="300" velocity="0.05"/>
+        <!-- 2026-12-19 回滚：行程恢复为所有者给定的模型值 **0–30 mm/侧**（上限 0.03）。
+             我先前擅自改成 8.425 mm/侧，与所有者给出的 30 mm 手指模型不一致，已撤销。
+             注意：30 mm 是**可动范围**，抓取时只用到其中约 3.285 mm（240 → 246.57 mm 跨距）。 -->
+        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
     <xacro:unless value="${grip_movable}">
       <joint name="${prefix}gripper_left_finger_joint" type="fixed">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_left_finger_link"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="0 ${span_offset} 0" rpy="0 0 0"/>
       </joint>
     </xacro:unless>
 
@@ -151,14 +154,14 @@
         <child link="${prefix}gripper_right_finger_link"/>
         <origin xyz="0 0 0" rpy="0 0 0"/>
         <axis xyz="0 -1 0"/>
-        <limit lower="0.0" upper="0.008425" effort="300" velocity="0.05"/>
+        <limit lower="0.0" upper="0.03" effort="300" velocity="0.05"/>
       </joint>
     </xacro:if>
     <xacro:unless value="${grip_movable}">
       <joint name="${prefix}gripper_right_finger_joint" type="fixed">
         <parent link="${parent}"/>
         <child link="${prefix}gripper_right_finger_link"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <origin xyz="0 -${span_offset} 0" rpy="0 0 0"/>
       </joint>
     </xacro:unless>
 

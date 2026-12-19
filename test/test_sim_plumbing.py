@@ -159,7 +159,7 @@ def test_world_sim_config_is_minimal_and_matches_controller():
         "action": SIM_ACTION,
         "world": "sim",
         "sim_workpiece_model": "shielding_module",
-        "goal_joint_tolerance": 0.002,
+        "goal_joint_tolerance": 0.02,
         "sim_gripper_stroke_m": 0.003285,
         "environment": {
             "thresholds": {

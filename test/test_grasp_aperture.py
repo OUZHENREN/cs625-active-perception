@@ -38,21 +38,27 @@ def test_mapping_matches_the_two_anchors():
         assert abs(inner + per * (command - 50.0) - span) < 0.02, (command, span)
 
 
-def test_joint_travel_matches_the_hardware_limit():
+def test_joint_travel_is_the_owner_supplied_30mm_model():
     g = _grasp()
     inner = g["handle_inner_span_m"] * 1000.0
     per = g["span_per_command_mm"]
     span_at_52 = inner + per * (g["command_width_mm"] - 50.0)
     span_at_limit = inner + per * (g["command_limit_mm"] - 50.0)
-    q_52 = (span_at_52 - BASELINE_MM) / 2.0 / 1000.0
-    q_max = (span_at_limit - BASELINE_MM) / 2.0 / 1000.0
+    # 2026-12-19：行程必须是所有者给出的 **0–30 mm/侧**（我此前误收窄到 8.425 mm，已回滚）。
     limits = [float(v) for v in re.findall(r'upper="([\d.]+)" effort="300"', GRIPPER.read_text(encoding="utf-8"))]
     assert limits, "gripper xacro 里找不到 prismatic 关节上限"
-    assert all(abs(v - q_max) < 1e-6 for v in limits), (limits, q_max)
+    assert all(abs(v - 0.03) < 1e-9 for v in limits), limits
+    # 抓取工作点只用到其中约 3.285 mm/侧（240 → 246.57 跨距），必须是行程范围内
+    q_52 = (span_at_52 - BASELINE_MM) / 2.0 / 1000.0
     assert abs(q_52 - 0.003285) < 1e-5, q_52
+    assert q_52 <= 0.03
 
 
-def test_no_stale_travel_or_mass_in_grasp_block():
-    text = SCENE.read_text(encoding="utf-8")
-    assert 'upper="0.03"' not in GRIPPER.read_text(encoding="utf-8")
-    assert "19 kg module" not in text
+def test_no_stale_mass_in_grasp_block():
+    """抓取块里不该再出现 19 kg 的旧口径。
+
+    注意：`upper="0.03"`（30 mm/侧）是**所有者给出的正确模型**，必须存在——
+    2026-12-19 我曾误把它改小到 8.425 mm 又回滚，所以这里不再断言"不能有 0.03"。
+    """
+    assert "19 kg module" not in SCENE.read_text(encoding="utf-8")
+    assert 'upper="0.03"' in GRIPPER.read_text(encoding="utf-8")

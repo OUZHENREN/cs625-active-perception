@@ -155,3 +155,20 @@ GUI 实测：工件 z = 0.12028（实测值），四元数 (0.1026, 0.9947) 与�
 `run_pick_and_place.py` 的 insert 相**已经**委托 `force_control_admittance.py`
 （配置 `insert_admittance.enabled: true`、`target_n: 5.0`、`max_depth_mm: 30`、`deadband_n: 0.3`），
 所以 13 相 MoveIt 验收本身就包含力控插入段，而不是纯位置动作。
+
+## 13:55 撤销我擅自收窄的关节行程：回到所有者的 0–30 mm/侧
+
+**我的错**：我曾把 `cs625_parallel_gripper.xacro` 的 prismatic 上限从 **0.03 改成 0.008425**，
+依据是我自己"从指令 52/60 反推"的斜率——与所有者给出的 **30 mm 行程手指模型**不符。已回滚为 `upper="0.03"`，
+两处（左右指）都恢复，测试改为**断言必须存在 0.03**（而不是"不能有"）。
+
+**模型核对（生成 URDF 实测）**
+| 项 | 值 |
+|---|---|
+| 双指关节 | prismatic，`axis=0 ±1 0`，`upper=0.03`（**30 mm/侧**）|
+| 单指网格 Y 长度 | 120 mm（`finger_*_20261205.stl`）|
+| q=0 时两指外端跨距 | **240 mm** |
+| 抓取工作点跨距 | 246.57 mm（`cs625_task_scene.yaml:measured_arm_span_m`）⇒ 用掉 **3.285 mm/侧** 行程（占 30 mm 的 11%）|
+
+**同时落地所有者批准的 A**：仿真 `goal_joint_tolerance` 0.002 → **0.02 rad**（与真机同值）。
+全量 **597 passed**。
