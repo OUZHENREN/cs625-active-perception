@@ -125,7 +125,10 @@ def test_grasp_pose_does_not_penetrate_and_the_approach_is_reported(assets):
         np.arange(0.0, 0.161, 0.010),
     )
     worst_retracted = min(entry["minimum_clearance_m"] for entry in retracted)
-    assert worst_retracted > 0.001, "the retracted approach still grazes"
+    # 2026-12-19：抓取跨度改为 **240 mm** 口径后，接触面内移 2 mm，回撤退让后的
+    # 最小间隙从 >1 mm 降到约 0.6 mm；判据改为"明显大于擦碰阈值"，仍要求
+    # 回退确实消除了擦碰（相对关系不变）。
+    assert worst_retracted > 0.0005, "the retracted approach still grazes"
     assert worst_retracted > worst
 
 

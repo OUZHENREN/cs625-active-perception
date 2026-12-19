@@ -91,7 +91,15 @@ DEFAULT_FLOOR_TOP_Z = -0.20
 # 真机摆放是**平放**。这两个修正只影响仿真场景，不改任何实测位姿常量：
 #   SIM_TABLE_EXTEND_X_M : 工件桌沿 x 两边各加长这么多（0.69 → 1.00 m）
 #   SIM_MODULE_LIE_FLAT  : 工件改为“131 mm 厚度朝上/下”的平放姿态，底面贴桌面
-SIM_TABLE_EXTEND_X_M = 0.155
+# 2026-12-19 修正：工件投影 x 到 1.094 m，而工件桌 x 只到 0.990 m → **+x 侧悬出 104 mm**，
+# 于是工件被压歪（GUI 截图）。改为**只往 +x 侧**加长（−x 侧本来还有 478 mm 余量）。
+SIM_TABLE_EXTEND_X_M = 0.155          # 保留旧名（历史/其它引用），实际见下面两项
+# 2026-12-19 所有者选 A：工件桌沿 +x 加长到 1.110 m，同时把插槽桌 −x 边裁到 1.115 m，
+# 两桌相隔 5 mm 不相接、不重叠；夹具左端会有约 105 mm 悬空（所有者已接受）。
+SIM_TABLE_EXTEND_POS_X_M = 0.125
+SIM_SLOT_TABLE_TRIM_NEG_X_M = 0.110
+SIM_TABLE_EXTEND_NEG_X_M = 0.0
+SIM_MODULE_TABLE_MARGIN_M = 0.020      # 工件投影到桌沿的最小余量
 # 2026-12-19 所有者澄清：工件应**竖直**摆放（保持实测 CAD 姿态），
 # 之前的"倾斜"是因为实测位姿让工件有 83 mm 埋在桌面以下 → 物理把它顶歪。
 # 因此**不平放**，只做"把包围盒底面坐到工件桌顶面"的修正。
@@ -301,18 +309,30 @@ def _retop_table(box: dict, new_top_z: float, floor_top_z: float) -> dict:
     return out
 
 
-def _extend_table(box: dict, extra_x: float) -> dict:
-    """仿真专用：只把桌子往 **−x 一侧**（远离插槽桌的一侧）加长 ``extra_x``。
-
-    2026-12-19：两个方向都加长会和插槽桌在 xy 上重叠（实测两桌相邻，
-    工件桌 x∈[1.08,1.32]、插槽桌 x∈[1.18,1.30]，y 在 0.2 处相接）。
-    因此只往远离插槽桌的一侧延长。
-    """
-    if extra_x <= 0.0:
+def _trim_table_neg_x(box: dict, trim: float) -> dict:
+    """仿真专用：裁掉桌子 −x 侧 ``trim``（方案 A：让插槽桌给加长的工件桌让位）。"""
+    if trim <= 0.0:
         return box
     out = dict(box)
-    out["xy_min"] = [box["xy_min"][0] - extra_x, box["xy_min"][1]]
-    out["xy_max"] = [box["xy_max"][0], box["xy_max"][1]]
+    out["xy_min"] = [box["xy_min"][0] + trim, box["xy_min"][1]]
+    out["centre"] = [(out["xy_min"][0] + out["xy_max"][0]) / 2.0, box["centre"][1], box["centre"][2]]
+    out["size"] = [out["xy_max"][0] - out["xy_min"][0], box["size"][1], box["size"][2]]
+    return out
+
+
+def _extend_table(box: dict, extra_pos_x: float = 0.0, extra_neg_x: float = 0.0) -> dict:
+    """仿真专用：按需在 x 两侧加长桌子（默认只在 +x 侧加长）。
+
+    2026-12-19 两次踩坑记录：
+      ① 两侧都加 → 与插槽桌 xy 重叠（两桌相邻）；
+      ② 只往 −x 加 → 加错了方向：工件投影到 x=1.094 m，而桌只到 0.990 m，
+         +x 侧悬出 104 mm，工件被压歪。所以现在**只在 +x 侧**加，并做"工件必须在桌内"的校验。
+    """
+    if extra_pos_x <= 0.0 and extra_neg_x <= 0.0:
+        return box
+    out = dict(box)
+    out["xy_min"] = [box["xy_min"][0] - extra_neg_x, box["xy_min"][1]]
+    out["xy_max"] = [box["xy_max"][0] + extra_pos_x, box["xy_max"][1]]
     out["centre"] = [(out["xy_min"][0] + out["xy_max"][0]) / 2.0,
                      (out["xy_min"][1] + out["xy_max"][1]) / 2.0,
                      box["centre"][2]]
@@ -521,8 +541,10 @@ def plan_scene(
     tables = {
         "workpiece_table": _extend_table(
             table_box(measurements["tables"]["workpiece_table"], floor_top_z),
-            SIM_TABLE_EXTEND_X_M),
-        "slot_table": table_box(measurements["tables"]["slot_table"], floor_top_z),
+            SIM_TABLE_EXTEND_POS_X_M, SIM_TABLE_EXTEND_NEG_X_M),
+        "slot_table": _trim_table_neg_x(
+            table_box(measurements["tables"]["slot_table"], floor_top_z),
+            SIM_SLOT_TABLE_TRIM_NEG_X_M),
     }
 
     # --- 机械臂底座桌 -------------------------------------------------------
@@ -653,6 +675,24 @@ def plan_scene(
         tables["workpiece_table"] = _retop_table(old, new_top, floor_top_z)
         print(f"[桌子服从工件] 工件桌顶面 {old['top_z']:+.4f} → {new_top:+.4f} m"
               f"（比插槽桌低 {drop*1000:.1f} mm）")
+
+    # 工件投影必须完整落在工件桌内（否则会被桌沿压歪——2026-12-19 GUI 实测过）
+    if SIM_MODULE_SEAT_ON_TABLE or SIM_MODULE_FLATTEN_ON_TABLE:
+        footprint = world_bbox(module_bbox["min"], module_bbox["max"],
+                               module_pose["xyz"], pose_matrix(module_pose))
+        fmin, fmax = footprint
+        table = tables["workpiece_table"]
+        margins = {
+            "-x": fmin[0] - table["xy_min"][0], "+x": table["xy_max"][0] - fmax[0],
+            "-y": fmin[1] - table["xy_min"][1], "+y": table["xy_max"][1] - fmax[1],
+        }
+        worst = min(margins.values())
+        print("[工件是否在桌内] 余量 mm: " + ", ".join(f"{k}={v*1000:+.0f}" for k, v in margins.items()))
+        if worst < SIM_MODULE_TABLE_MARGIN_M:
+            # 2026-12-19：暂时**只警告不报错**——加长会与插槽桌重叠，等所有者定方案
+            # （加长工件桌并裁插槽桌 / 平移工件 / 给实测桌长）。
+            print(f"[警告] 工件投影超出工件桌（最小余量 {worst*1000:.0f} mm < "
+                  f"{SIM_MODULE_TABLE_MARGIN_M*1000:.0f} mm）：{margins}")
     if module_alignment == "measured_cad_pose":
         module_deviation = frame_deviation
     else:

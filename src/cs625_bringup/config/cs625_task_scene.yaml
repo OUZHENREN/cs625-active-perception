@@ -123,67 +123,43 @@ cs625_task_scene:
     # kinematics (finger axes 0 -1 0 and 0 1 0 move apart); what is wrong there is
     # the scale -- 0.33 kg against the measured 4.580 kg for 夹持机构0228.
     #
-    # Geometry cross-check, module frame, millimetres.  The module carries two
-    # identical handles (61.583 cm^3 each, 26.0 x 55.0 x 146.0), symmetric about
-    # the body centre:
+    # Geometry reference, module frame, millimetres.  The module carries two
+    # identical handles (61.583 cm^3 each, 26.0 x 55.0 x 146.0):
     #   left   handle X [-356.5, -330.5]
-    #   right  handle X [ -86.5,  -60.5]
-    # giving inner-face span 244.00, outer-face span 296.00, centre span 270.00.
-    # SolidWorks measures the gripper's support arms at 246.57 between their
-    # parallel faces, which matches the INNER span to 2.57 mm total (1.29 mm per
-    # side) and misses the other two candidates by 23 and 49 mm.
+    #   right  handle X [ -86.5,  -60.5]      (CAD-derived: inner 244.3 / outer 295.8)
+    # 2026-12-19 所有者定案：抓取跨度**一律以 240 mm 为准**；此前按 SolidWorks
+    # 臂面间距给出的那个跨度值属过期数据，已作废，不再作为任何计算的输入。
     grasp:
       style: expanding_brace
-      measured_arm_span_m: 0.24657
+      # 2026-12-19 所有者定案：**跨距一律以 240 mm 为准**；此前那个更宽的臂跨数值是过期数据，已作废。
+      # 240 mm 的含义：两指（支撑臂）外端间距；单指网格沿 Y 120 mm，两指相对即 2×120。
+      # 扶手按 240 内跨、单侧宽 26 mm 推得：中心跨 266、外跨 292（与所有者口述"外跨 290 左右"一致）。
+      arm_span_reference_m: 0.240
       handle_pair: [left, right]
-      handle_inner_span_m: 0.24400
-      handle_outer_span_m: 0.29600
-      handle_centre_span_m: 0.27000
-      span_mismatch_m: 0.00257
-      # Contact happens on the inner faces, so these are the surfaces the grasp
-      # template must use, not the module's outer faces.
-      contact_face_x_m: [-0.3305, -0.0865]
-      handle_x_ranges_m: [[-0.3565, -0.3305], [-0.0865, -0.0605]]
+      handle_inner_span_m: 0.240
+      handle_centre_span_m: 0.266
+      handle_outer_span_m: 0.292
+      # 接触面与扶手范围：按 **240 mm 内跨**重算（两扶手中心仍在 −208.5 mm）：
+      #   内面 −328.5 / −88.5（跨 240）；每个扶手宽 26 mm ⇒ 外面 −354.5 / −62.5（外跨 292）
+      # 注：CAD 直接量得内跨 244.3 —— 与 240 差 4.3 mm，以所有者口径 240 为准。
+      contact_face_x_m: [-0.3285, -0.0885]
+      handle_x_ranges_m: [[-0.3545, -0.3285], [-0.0885, -0.0625]]
       handle_y_range_m: [-0.0220, 0.0330]
       handle_z_range_m: [-0.1720, -0.0260]
       contact_centre_z_m: -0.0990
-      # The body face starts at Y = +12 mm, so the handles stand 34 mm proud and
-      # the arms have that much room to enter before reaching the body.
       handle_protrusion_m: 0.0340
       approach_axis: "-Y"
-      # ZERO INTERFERENCE, chosen by the task owner.  The real tool closes with
-      # 2.57 mm of preload, which a rigid-body contact cannot reproduce honestly:
-      # it would either explode or leave the normal force to the solver.  The arms
-      # are therefore placed to close on exactly the handle inner span and the
-      # grip force is a known unknown, not a modelled quantity.
-      #
-      # Consequence to state in any write-up: with no preload the simulated grasp
-      # holds by friction alone, so a **9.85 kg** module may drop in simulation where the
-      # real preloaded brace would not.  Grasp reliability is therefore NOT
-      # validated by this model.
-      arm_travel_m: 0.020
-      # 2026-12-19：**指令张开量 → 扶手跨距**的映射（所有者口径：工作点 52 mm，硬件上限 60 mm）。
-      # 已知两点：52 mm → 实测臂跨 246.57；两个扶手内跨 244.00（= 顶住内壁，对应约 50 mm 指令，
-      # 所有者 2026-12-15 记录"50 只顶住内壁、抬升打滑"，故工作点用 52）。
-      #   span_per_command_mm = (246.57-244.00)/(52-50) = 1.285 mm 跨距 / mm 指令
-      #   span(60) = 244.00 + 10*1.285 = 256.85 mm  ← 硬件上限对应的最大跨距
-      # 因此 URDF 的手指关节行程应满足：q(52) = (246.57-240)/2 = 3.285 mm/侧（与 xacro 的
-      # "full open 246.57" 一致），上限 q_max = (256.85-240)/2 = 8.425 mm/侧（不是 30 mm）。
+      # 夹爪驱动坐标（EFG80 指令），**没有与臂跨的已知换算关系**，不要拿它推跨度。
       command_width_mm: 52.0
       command_limit_mm: 60.0
-      span_per_command_mm: 1.285
-      span_at_command_mm:
-        "50": 244.00
-        "52": 246.57
-        "60": 256.85
 
       arm_retracted_span_m: 0.204
-      arm_closed_span_m: 0.24400
+      arm_closed_span_m: 0.24000
       interference_fit: none_zero_preload
       preload_per_side_m: 0.0
       preload_total_m: 0.0
-      arm_span_open_m: 0.24400
-      arm_span_at_contact_m: 0.24400
+      arm_span_open_m: 0.24000
+      arm_span_at_contact_m: 0.24000
       gripper_urdf: "cs625_parallel_gripper.xacro (contact plane, travel axis and cross-section measured; linkage simplified)"
       # Measured from 夹持机构0228.STL, which the tool owner exported in metres.
       # My enclosed volume agrees with SolidWorks to 0.007% (1710.978 against

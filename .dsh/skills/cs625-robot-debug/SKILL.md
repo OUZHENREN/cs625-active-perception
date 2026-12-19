@@ -25,6 +25,16 @@ source scripts/source_dev_env.sh --full        # Jazzy → 厂商 underlay → �
 它们结构化且不用先 source；需要管道过滤、`ros2 topic hz`、launch、跑脚本时才用 shell。
 （2026-12-19 已修 `list_topics/list_services/list_actions` 的空参数 bug，可正常用。）
 
+**一键汇总（推荐先跑）**：
+
+```bash
+python3 scripts/diagnose_robot.py snapshot --window 2     # 节点/关键话题/joint_states/FT/TF 一次输出
+python3 scripts/diagnose_robot.py tf base_link camera_depth_optical_frame
+python3 scripts/diagnose_robot.py hz /joint_states
+python3 scripts/diagnose_robot.py bag <bag路径>
+```
+四项均为只读：只订阅/查图/`ros2 bag info`，不发布、不调控制器、不启动节点。
+
 ```bash
 ros2 node list | grep -E 'eli_ros2_control_node|move_group|cs625_sensor_adapter|/camera'
 python3 scripts/control_health.py                       # sockets / controller / joint_states 三项应为 True

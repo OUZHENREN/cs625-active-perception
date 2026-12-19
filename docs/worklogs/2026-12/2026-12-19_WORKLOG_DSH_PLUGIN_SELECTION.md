@@ -225,3 +225,14 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
 - 重启 `status_probe.py`（旧 1426137 → 新 1432577，host 插件自动拉起）；单独运行确认快照含 `ft`/`gripper` 字段。
 - 现状：仿真控制器已停（`ros2 control list_controllers` = No controllers loaded），所以 FT 当前无发布者、
   夹爪无反馈；真机夹爪本身只有脚本命令通道，没有电流/温度/堵转反馈（数据源不存在，不臆造）。
+
+## 14:10 L2 只读诊断工具 scripts/diagnose_robot.py
+
+新增 `scripts/diagnose_robot.py`（只读）：`snapshot`（节点/关键话题/joint_states/FT/TF 汇总）、
+`tf <parent> <child>`（四元数+RPY）、`hz <topic>`（窗口频率/发布者/最后时刻）、`bag <path>`（`ros2 bag info`）。
+只订阅与查图，不发布、不调控制器、不启动节点。附 `test/test_diagnose_robot.py`（3 个纯函数/参数测试）。
+
+实测（仿真在跑）：`snapshot` 显示 `/sensors/camera/points` 3 发布者、`/ft_sensor/wrench` 5 发布者且
+|F|=61.32 N / |T|=3.64 N·m / 422 Hz；TF `base_link→camera_depth_optical_frame` =
+[0.3261, 0.0984, 0.5133] m, RPY [-110.9, -0.4, -38.6]°；`hz /joint_states` 38.5 Hz。
+`tf base_link tool0` 当时不可用（该帧未发布），脚本按"数据"报告而不崩溃。

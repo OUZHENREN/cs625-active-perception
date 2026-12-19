@@ -169,18 +169,25 @@ def test_table_boxes_match_measured_limits():
         import yaml
 
         overrides = yaml.safe_load(override_path.read_text(encoding="utf-8"))["cell_tables"]
-        ext = build_sim_world.SIM_TABLE_EXTEND_X_M
+        # 2026-12-19：只往 +x 侧加长（工件悬出的是 +x 侧，见 GUI 实测）
+        pos = build_sim_world.SIM_TABLE_EXTEND_POS_X_M
+        neg = build_sim_world.SIM_TABLE_EXTEND_NEG_X_M
         assert workpiece["xy_min"] == pytest.approx(
-            [overrides["workpiece_table"]["xy_min"][0] - ext, overrides["workpiece_table"]["xy_min"][1]])
+            [overrides["workpiece_table"]["xy_min"][0] - neg, overrides["workpiece_table"]["xy_min"][1]])
         assert workpiece["xy_max"] == pytest.approx(
-            [overrides["workpiece_table"]["xy_max"][0], overrides["workpiece_table"]["xy_max"][1]])
-        assert slot["xy_min"] == pytest.approx(overrides["slot_table"]["xy_min"])
+            [overrides["workpiece_table"]["xy_max"][0] + pos, overrides["workpiece_table"]["xy_max"][1]])
+        # 方案 A：插槽桌 −x 侧裁掉 trim，给加长的工件桌让位
+        trim = build_sim_world.SIM_SLOT_TABLE_TRIM_NEG_X_M
+        assert slot["xy_min"] == pytest.approx(
+            [overrides["slot_table"]["xy_min"][0] + trim, overrides["slot_table"]["xy_min"][1]])
         assert slot["xy_max"] == pytest.approx(overrides["slot_table"]["xy_max"])
     else:
-        ext = build_sim_world.SIM_TABLE_EXTEND_X_M
-        assert workpiece["xy_min"] == pytest.approx([0.26 - ext, 0.28])
-        assert workpiece["xy_max"] == pytest.approx([1.18, 1.08])
-        assert slot["xy_min"] == pytest.approx([0.78, -0.28])
+        pos = build_sim_world.SIM_TABLE_EXTEND_POS_X_M
+        neg = build_sim_world.SIM_TABLE_EXTEND_NEG_X_M
+        assert workpiece["xy_min"] == pytest.approx([0.26 - neg, 0.28])
+        assert workpiece["xy_max"] == pytest.approx([1.18 + pos, 1.08])
+        trim = build_sim_world.SIM_SLOT_TABLE_TRIM_NEG_X_M
+        assert slot["xy_min"] == pytest.approx([0.78 + trim, -0.28])
         assert slot["xy_max"] == pytest.approx([1.70, 0.64])
 
     # ③ 两张桌子不许重叠，并且这个结论要反映在 plan["overlap"] 与说明里。

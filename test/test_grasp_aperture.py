@@ -1,14 +1,11 @@
-"""夹爪张开量 ↔ 扶手跨距 的自洽性（2026-12-19）。
+"""夹爪跨距口径（2026-12-19 所有者定案）。
 
-所有者口径：工作点 **52 mm** 指令张开量，硬件上限 **60 mm**。
-已知锚点：两个扶手内跨 **244.00 mm**（顶住内壁）、实测臂跨 **246.57 mm**（工作点）。
-本测试锁住三件事：
-① 线性映射 span = 244.0 + 1.285*(指令−50)；
-② URDF 的手指关节行程与它一致（q(52)=3.285 mm/侧、q_max=8.425 mm/侧）；
-③ 配置里不再出现过期的 19 kg / 30 mm 行程。
+**跨距一律以 240 mm 为准**（两指外端间距；单指网格沿 Y 120 mm，两指相对即 2×120）。
+此前配置里的 `measured_arm_span_m = 0.24657`（SolidWorks 臂面间距）**已作废**，
+不得再出现在任何计算里。夹爪驱动指令（EFG80 52/60 mm）与臂跨没有已知换算，
+只作驱动坐标记录。
 """
 from __future__ import annotations
-import math
 import re
 from pathlib import Path
 
@@ -17,7 +14,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCENE = ROOT / "src" / "cs625_bringup" / "config" / "cs625_task_scene.yaml"
 GRIPPER = ROOT / "src" / "cs625_ap_description" / "urdf" / "cs625_parallel_gripper.xacro"
-BASELINE_MM = 240.0          # q = 0 时的闭合外跨
 
 
 def _grasp() -> dict:
@@ -25,40 +21,33 @@ def _grasp() -> dict:
     return data["cs625_task_scene"]["ros__parameters"]["grasp"]
 
 
-def test_mapping_matches_the_two_anchors():
+def test_contact_faces_give_240_inner_span():
     g = _grasp()
-    inner = g["handle_inner_span_m"] * 1000.0
-    arm = g["measured_arm_span_m"] * 1000.0
-    per = g["span_per_command_mm"]
-    assert abs(inner - 244.0) < 0.01
-    assert abs(arm - 246.57) < 0.01
-    assert abs(per - (arm - inner) / (g["command_width_mm"] - 50.0)) < 1e-6
-    span_at = {float(k): float(v) for k, v in g["span_at_command_mm"].items()}
-    for command, span in span_at.items():
-        assert abs(inner + per * (command - 50.0) - span) < 0.02, (command, span)
+    left, right = g["contact_face_x_m"]
+    assert abs((right - left) * 1000.0 - 240.0) < 0.01
+    ranges = g["handle_x_ranges_m"]
+    assert abs((ranges[1][1] - ranges[0][0]) * 1000.0 - 292.0) < 0.01
+
+
+def test_reference_span_is_240():
+    g = _grasp()
+    assert abs(g["arm_span_reference_m"] - 0.240) < 1e-9
+    assert abs(g["handle_inner_span_m"] - 0.240) < 1e-9
+
+
+def test_deprecated_arm_span_is_gone():
+    text = SCENE.read_text(encoding="utf-8")
+    assert "measured_arm_span_m" not in text
+    assert "246.57" not in text.replace("246.57 mm**的说法作废", "").replace("246.57 mm）**已作废", "")
+
+
+def test_driver_command_is_not_converted_to_span():
+    g = _grasp()
+    assert "span_per_command_mm" not in g
+    assert "span_at_command_mm" not in g
+    assert g["command_width_mm"] == 52.0 and g["command_limit_mm"] == 60.0
 
 
 def test_joint_travel_is_the_owner_supplied_30mm_model():
-    g = _grasp()
-    inner = g["handle_inner_span_m"] * 1000.0
-    per = g["span_per_command_mm"]
-    span_at_52 = inner + per * (g["command_width_mm"] - 50.0)
-    span_at_limit = inner + per * (g["command_limit_mm"] - 50.0)
-    # 2026-12-19：行程必须是所有者给出的 **0–30 mm/侧**（我此前误收窄到 8.425 mm，已回滚）。
     limits = [float(v) for v in re.findall(r'upper="([\d.]+)" effort="300"', GRIPPER.read_text(encoding="utf-8"))]
-    assert limits, "gripper xacro 里找不到 prismatic 关节上限"
-    assert all(abs(v - 0.03) < 1e-9 for v in limits), limits
-    # 抓取工作点只用到其中约 3.285 mm/侧（240 → 246.57 跨距），必须是行程范围内
-    q_52 = (span_at_52 - BASELINE_MM) / 2.0 / 1000.0
-    assert abs(q_52 - 0.003285) < 1e-5, q_52
-    assert q_52 <= 0.03
-
-
-def test_no_stale_mass_in_grasp_block():
-    """抓取块里不该再出现 19 kg 的旧口径。
-
-    注意：`upper="0.03"`（30 mm/侧）是**所有者给出的正确模型**，必须存在——
-    2026-12-19 我曾误把它改小到 8.425 mm 又回滚，所以这里不再断言"不能有 0.03"。
-    """
-    assert "19 kg module" not in SCENE.read_text(encoding="utf-8")
-    assert 'upper="0.03"' in GRIPPER.read_text(encoding="utf-8")
+    assert limits and all(abs(v - 0.03) < 1e-9 for v in limits), limits
