@@ -163,13 +163,12 @@ environment:
     slot_deg: 0.5
     workpiece_mm: 3.0
     workpiece_deg: 1.0
-    min_points: 20000
-    # 2026-12-19：2.0 → 48.0，**仅用于仿真验收**（所有者批准"方案 A"）。
-    # 实测最新模型 created_at=2026-12-18T04:10Z，到验收时已 24.5 h，故取 48 留余量。
-    # 几何/偏差校验（slot/workpiece/mm/deg/points）全部保留，只放开时效，
-    # 因为仿真里的场景是 2026-12-18 实测数据生成的、几何不会漂移。
-    # ⚠️ 真机开工前必须改回 2.0（见 docs/TODO.md）。
-    max_age_h: 48.0
+    # 2026-12-19 所有者决定：**真机也接受 12000**（自 12-15 起实测模型均 13.9–15.4k 点，
+    # 20000 会把真机自己也挡住；模块默认值早在 12-15 就改成了 12000）。
+    min_points: 12000
+    # 时效：**真机保持 2 h**（模型新鲜度是真机的安全判据）。
+    # 仿真验收需要更长的时效，写在 config/tasks/world_sim.yaml（仅 --world sim 生效）。
+    max_age_h: 2.0
   required: true
 verification:
   pos_mm: 3.0

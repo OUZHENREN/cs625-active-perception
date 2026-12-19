@@ -42,8 +42,8 @@ sim_gripper_stroke_m: 0.003285
 # 所以这里必须把阈值**写全**，且几何类阈值（slot/workpiece）与真机保持一致，只放开两项：
 #   max_age_h 2 → 48：仿真场景由 2026-12-18 04:10Z 的实测数据生成，几何不会漂移，
 #                     验收时该模型已 24.5 h；真机仍用 common.yaml 的 2 h。
-#   min_points 20000 → 12000：仿真相机视野内有效点约 14–15k（与真机同级），
-#                     模块 (model_environment.py:80) 早已按 2026-12-15 决策用 12k。
+#   min_points：**不再在这里区分**——2026-12-19 所有者决定真机也接受 12000，
+#                     已写进 common.yaml，两边一致。
 # **真机不受影响**：--world real 不读本文件。
 environment:
   thresholds:
