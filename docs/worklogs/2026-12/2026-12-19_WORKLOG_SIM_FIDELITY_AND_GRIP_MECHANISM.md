@@ -57,3 +57,25 @@
 
 **待所有者一句话确认**：从"完全闭合"到"工作点"，**支撑臂尖端实际外移多少毫米**（3.3 还是 26）？
 我按答案一次把关节行程与 `span_per_command_mm` 定死，不再自己推。
+
+## 12:00 打开 Gazebo GUI + 桌面加长 + 工件竖直坐桌面；报错真因是孤儿进程
+
+**所有者要求**：①之后的调试一律开 Gazebo 图形界面；②工件应**竖直**放，之前的"倾斜"是桌面显示不全导致；
+③桌面适当加长，别让工件掉下去；④把"动手前先确认不明确处"写进底层 agent 文件。
+
+**已完成**
+1. `AGENTS.md` + `docs/agent_memory.md` 顶部新增「操作前先确认（所有者 2026-12-19 定，优先级最高）」。
+2. 生成器 `build_sim_world.py`（仿真专用，不改实测常量）：
+   - `SIM_TABLE_EXTEND_X_M = 0.155` ⇒ 工件桌 x 0.690 → **1.000 m**；
+   - `SIM_MODULE_SEAT_ON_TABLE = True` ⇒ **保持实测竖直姿态**，把包围盒底面坐到桌顶面：
+     工件 z 0.1203 → **0.1851**（+64.9 mm）。原 z 让工件埋进桌面 83 mm，物理把它顶歪——这才是"倾斜"的真因。
+   - `SIM_MODULE_LIE_FLAT` 保留但**默认 False**（平放是我误解，已撤）。
+3. Gazebo GUI 已启动（`headless:=false`），实测：**ERROR/FATAL = 0**、`/controller_manager` **1 个**、
+   `joint_state_broadcaster` / `joint_trajectory_controller` 均 **active**。
+
+**报错真因（我要记录的自错）**：一直反复报 `Failed to configure controller` 不是配置问题，
+而是**之前 5 个仿真 launch 没被杀掉**（我的清理命令用 `awk '$2=="python3"'` 匹配不到 `/usr/bin/python3`），
+于是存在**两个 `/controller_manager`**，spawner 连错对象。全部清干净后单实例启动 → 0 报错。
+
+**待所有者确认（一次一个）**
+- Q1：工件 z 我抬了 **64.9 mm** 以贴桌面（姿态未改）。这个抬升可接受，还是应该改**桌子高度**而不是工件？
