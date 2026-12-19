@@ -194,3 +194,12 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
 同一 Key、同一接口 `https://api.inferera.com/v1/chat/completions`，带图请求返回 **HTTP 200**，
 图片内容识别正常；但响应体 `model` 字段为 **`gemini-3.8-flash`**（上游把 3.7 的请求路由/升级到了 3.8，
 名称与计费口径需以控制台为准）。默认视觉仍保持免费的 `xiaomi-mimo-v2.6-flash-free`，付费模型按需临时切换。
+
+## 13:50 第二个技能 cs625-real-run + 调试技能补 MCP 通道
+
+- `cs625-robot-debug` 第 2 节加了"通道优先"：只读查询优先 ROS MCP（get_nodes/list_topics/get_topic_info/
+  echo_topic/get_parameter/list_services），管道过滤/launch/脚本才用 shell；注明 2026-12-19 已修 list 系列空参数 bug。
+- 新建 `.dsh/skills/cs625-real-run/SKILL.md`：开工四门（health + safety=1 + robot=7 + 相机 fresh）、
+  环境模型门禁（>1mm/0.5°、>3mm/1°、<20k、2h → 退出码 2）、dry-run→plan-only→real 阶梯、
+  速度/接触红线（0.10 rad/s、0.44 rad/plan）、汇报节奏、收尾归档与实验索引、失败判读表。
+- 技能目录即时刷新，会话技能列表已出现 `cs625-real-run`；两条技能均为纯文本，不改代码。

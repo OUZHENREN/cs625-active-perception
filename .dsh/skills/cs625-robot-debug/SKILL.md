@@ -20,6 +20,11 @@ source scripts/source_dev_env.sh --full        # Jazzy → 厂商 underlay → �
 
 ## 2. 60 秒体检（只读，不动机器人）
 
+**通道优先**：只读查询（节点/话题/参数/服务/状态）优先用 **ROS MCP 工具**
+（`get_nodes`、`list_topics`、`get_topic_info`、`echo_topic`、`get_parameter`、`list_services`），
+它们结构化且不用先 source；需要管道过滤、`ros2 topic hz`、launch、跑脚本时才用 shell。
+（2026-12-19 已修 `list_topics/list_services/list_actions` 的空参数 bug，可正常用。）
+
 ```bash
 ros2 node list | grep -E 'eli_ros2_control_node|move_group|cs625_sensor_adapter|/camera'
 python3 scripts/control_health.py                       # sockets / controller / joint_states 三项应为 True
