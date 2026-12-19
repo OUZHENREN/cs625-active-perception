@@ -105,6 +105,7 @@
 
 ## 九、本周已完成
 
+- [x] **状态页 v2（2026-12-19）**：六维力近 60 s 曲线（SVG，min–max）+ 最近 3 次实验列表；探针重启、`experiments` 实测 3 条
 - [x] **L2 只读诊断工具（2026-12-19）**：`scripts/diagnose_robot.py` 提供 snapshot/tf/hz/bag，附 3 个单测；实测 FT 61.32 N/422 Hz、TF 与 joint_states 正常
 - [x] **实验数据技能 cs625-experiment（2026-12-19）**：录制/归档/索引/指标解读/策略对比，按真实脚本路径与列名编写，已进技能目录
 - [x] **机器人 harness 技能包（2026-12-19）**：`cs625-robot-debug` 补 MCP 优先通道；新建 `cs625-real-run`（四门/模型门禁/阶梯/红线/归档）；配合 `CS625 Robot` preset 使用

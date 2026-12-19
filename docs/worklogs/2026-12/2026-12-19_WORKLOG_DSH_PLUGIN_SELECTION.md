@@ -236,3 +236,12 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
 |F|=61.32 N / |T|=3.64 N·m / 422 Hz；TF `base_link→camera_depth_optical_frame` =
 [0.3261, 0.0984, 0.5133] m, RPY [-110.9, -0.4, -38.6]°；`hz /joint_states` 38.5 Hz。
 `tf base_link tool0` 当时不可用（该帧未发布），脚本按"数据"报告而不崩溃。
+
+## 14:18 状态页 v2：FT 近 60 s 曲线 + 最近 3 次实验
+
+- `status_probe.py`：`_on_ft` 按 0.5 s 降采样维护 60 s 环形历史（force_n/torque_nm），快照新增 `ft.history`；
+  新增 `read_recent_experiments()` 解析 `docs/evidence/experiment_index.md` 最后 3 行，快照新增 `experiments`。
+- `client.js`：六维力节内用 SVG polyline 画近 60 s |F| 趋势（含 min–max 标注）；新增「最近 3 次实验」节。
+- 验证：`py_compile`/`node --check` 通过；探针重启（1432577 → 1439838）；
+  单独运行快照 `experiments` = 3 条（20261219_132711 / 132327 / 130716，均 ok）。
+  当前 FT 历史点数为 0，是仿真又停下、`/ft_sensor/wrench` 暂无新帧所致；有负载时会自动累积。
