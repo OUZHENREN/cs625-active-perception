@@ -1,0 +1,41 @@
+# 2026-12-19 DSH 社区插件筛选与安装（文章《DeepSeek Harness 最实用的 8个神级插件来了！》）
+
+## 11:40 读文章 + 逐个核对 npm 包真实性
+
+文章链接：https://mp.weixin.qq.com/s/MLmF6V7Uqz83rEmOpAji8g
+（微信直连返回验证页；用移动端 UA 抓取正文成功，正文 6.3 KB）
+
+文章列了 8 款工具。逐个在 npm 上核对存在性、版本、下载量与 dsh 兼容声明：
+
+| 文章名称 | npm 包 | 版本 | 周下载 | dsh 兼容 | 结论 |
+|---|---|---|---|---|---|
+| 插件市场 | `dshmarket` | 1.88.5 | 433k | peer 允许 0.3 系 | ✅ 安装 |
+| 开发工作台侧边栏 | `dsh-better-sidebar` | 0.35.1 | 126k | engines `>=0.3.0-rc.1 <0.4.0` | ✅ 安装 |
+| Token 诊断 | `dsh-context` | 0.97.0 | 185k | 明示支持 0.3.0-rc.2 | ✅ 安装 |
+| 上下文压缩 | `billion-context` | 0.1.219 | 402k | 无声明；patch 会**接管核心压缩**（compaction-basic auto:false、禁用 /compact） | ⚠️ 未装，风险高 |
+| 长期记忆 | `dsh-mnemon` | 0.5.72 | 56k | engines `>=0.3.0-alpha.1 <0.4.0` | 可选，未装 |
+| 视觉工具包 | `@anionex/dsh-vision-toolkit` | 0.1.55 | 3.2k | peer 明示 0.3.0-rc.2 | 可选，需配视觉模型凭据 |
+| IM 机器人 | `@xmanrui/dsh-im` | 5.14.1 | 42k | `dsh.compatibility` 只列到 0.2.3-alpha.3 | ⛔ 与 0.3.0-rc.2 不匹配 |
+| 歸藏设计 | `dsh-guizang-design` | 0.1.4 | 4.3k | engines `<0.3.0` | ⛔ 与 0.3 不兼容 |
+| 手机客户端 dsh-Go | GitHub Releases（非插件） | — | — | — | 跳过（不是插件） |
+| 远程接入 | `ds-harness-remote` | 0.6.11 | 54k | 面向 desktop profile | 暂不需要 |
+| 图片生成 | `dsh-image-gen` | 0.13.0 | 32k | 需图片模型 API/ComfyUI | 暂不需要 |
+
+**关键判断**：`billion-context` 虽然下载量最高，但它的 bundle patch 会改 `compaction-basic`（auto:false）
+并 `disabled: true` 掉 `command-compact`，属于接管核心压缩链路；当前优先稳定性，未安装。
+
+## 11:42 安装（plugin_manager install_bundle，热应用）
+
+```
+plugin_manager install_bundle target=dshmarket            → 1.88.4，application=applied
+plugin_manager install_bundle target=dsh-context          → 0.97.0，application=applied
+plugin_manager install_bundle target=dsh-better-sidebar   → 0.35.1，application=applied
+```
+- profile `dsh.profile.bundles` 末尾已自动追加三个包；依赖写入 `^版本`；
+- 运行中实例已热挂载：`cordis_inspect Config` 能看到 `include:dsh-market`、`include:dsh-context`、`include:better-sidebar`；
+- 浏览器端需硬刷新（Ctrl+Shift+R）加载新的 client bundle。
+
+**冷启动验证**（3099 临时实例，新运行时 Node 24.24.0 / dsh 0.3.0-rc.2）：
+`skipping profile bundle` = 0，`disabling profile plugin row` = 0，服务正常监听并打印 token。
+
+**备份**：安装前 profile 清单存于 `/tmp/web-package.before-plugins.json`（如需回滚）。
