@@ -214,3 +214,14 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
   （joint_pos/vel/effort、tcp pose、fx..tz、phase）；缺失通道写「未采集」不写 0；
 - 研究对比：`python3 -m cs625_experiment_tools.paired_experiment --help`、`p4_matrix_summary --help`；
 - 汇报固定格式与收尾要求。技能目录即时刷新，已出现在会话列表。
+
+## 14:05 状态页加"六维力 + 夹爪"（原页修改，不新建副本）
+
+- 修改已安装页面插件 `~/.dsh/profiles/web/created-plugins/d42e47c6…`：
+  `status_probe.py` 增加 `/ft_sensor/wrench`（WrenchStamped）订阅，输出 |F|/|T|/各轴/年龄/发布者；
+  增加夹爪段：`/joint_states` 的 `gripper_*_finger_joint` 位移（仅 `gripper_actuated=true` 时存在）
+  与 `/script_sender/script_command` 命令通道（node + publisher 数）。
+- `client.js` 增加"六维力传感器 / 夹爪"两节与中英文案；`node --check` 通过，`py_compile` 通过。
+- 重启 `status_probe.py`（旧 1426137 → 新 1432577，host 插件自动拉起）；单独运行确认快照含 `ft`/`gripper` 字段。
+- 现状：仿真控制器已停（`ros2 control list_controllers` = No controllers loaded），所以 FT 当前无发布者、
+  夹爪无反馈；真机夹爪本身只有脚本命令通道，没有电流/温度/堵转反馈（数据源不存在，不臆造）。
