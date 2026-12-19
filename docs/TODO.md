@@ -53,6 +53,7 @@
 - [ ] 夹爪位置/电流（Windows COM9，20 Hz）——接触的间接证据
 - [ ] **给 Gazebo 加力传感器插件（规格已出：`docs/plans/2026-12-18_SPEC_GAZEBO_FT_SENSOR.md`，待批准）**：`cs625_ap_description` 目前只对 `ft_sensor` 关了重力，**没有 `sensor type="force_torque"`**，也没有 gz→ROS 的 wrench 桥；所以 Gazebo 无法验证力控。需要：加 sensor + `ros_gz_bridge` 桥 `/ft_sensor/wrench`，再用 `force_admittance_stream.py --sim` 同款代码在 Gazebo 里跑
 - [ ] **把 `/world/<世界>/set_pose` 桥接成 ROS 服务（2026-12-19 实测缺口）**
+- [ ] **真机开工前把 `environment.thresholds.max_age_h` 改回 2.0**（2026-12-19 为仿真验收临时放宽到 24.0）
 - [ ] **实测真机夹持能力（2026-12-19 纠正：承力靠 form closure，不是纯摩擦）**：①记录"撑满"时的指令行程与实际间隙（撑到无间隙需要多少行程）；②夹住工件后**向下缓慢加载**，测脱座/滑脱载荷。仿真 `GRIPPER_EFFORT=300 N/侧` 仅占位；此前按 `m·g/(2μ)` 推出的 725 N **已作废**
 - [ ] **按当前工具链重做仿真夹爪几何（2026-12-19 发现口径过期）**：`GRIPPER_MOUNT_Z=0.203`、支撑臂网格 z −0.203…−0.349、`effort=300` 都源自**旧工具口径**（法兰→TCP 353 mm）；当前为 **104.1 mm**（T_flange_tcp=(−0.0305,0,0.0995)，2026-12-14 重标定），链路全段有 CAD。需按新链路重新导出支撑臂并重算挂载偏移，之后才谈 form closure 重建
 - [ ] **按 form closure 重建仿真夹持（2026-12-19，CAD 已量）**：①碰撞体要含**臂上端 +z 面（33.2 cm²，z −0.322…−0.203）**作承托面；②`gripper_controller` 在仿真里**加载失败**（`Failed loading controller`），先修控制器接口；③验收：抬升 50 mm 后工件仍坐在臂上（不滑落），向下加载记录脱座力
@@ -104,6 +105,7 @@
 
 ## 九、本周已完成
 
+- [x] **远程连通 + 记忆空闲自动整理（2026-12-19）**：手机经 Remote 连到本机（host rpc ok / trusted-peers 更新）；mnemon 启用 idleReview（agentTeams=scoped），idleReviewAccess=available；记忆空间 1 条
 - [x] **技能体检 + 启用 inspector（2026-12-19）**：只读体检显示驱动未起、相机/TF 正常（相机 6 publisher、fresh=true）；inspector 从安装目录 0.3.0-rc.2 启用（先误装 0.2.1-alpha.1 副本已清），冷启动 0/0
 - [x] **建项目技能 cs625-robot-debug（2026-12-19）**：`.dsh/skills/cs625-robot-debug/SKILL.md`，涵盖环境入口/60 秒体检/验证阶梯/日志路径/症状判读/安全红线；目录即时生效
 - [x] **视觉/远程/记忆三件套接通（2026-12-19）**：vision-toolkit 0.1.55 用 dots3-note-prev 配置并实测识图；ds-harness-remote 0.6.11 已装（待账号授权）；mnemon「CS625 项目记忆」空间已建并激活；冷启动 0/0

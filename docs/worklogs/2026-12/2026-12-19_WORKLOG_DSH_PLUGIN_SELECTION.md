@@ -154,3 +154,20 @@ profile 里 `@deepseek-ai/dsh-typert-protocol` 仍是 0.2.2-rc.5（原有，非�
   同步 LSP bundle 依赖与 pyright 路径。” → recall 返回同一 id；
 - 提示 `unembedded`：未配 embedding 服务，语义向量缺失，关键词/图谱/最近仍可召回；
 - 另把"手机端用远程模式"写入 USER.md（用户偏好）。
+
+## 12:50 远程模式已连通 + 记忆改成"空闲自动整理"
+
+**Remote**：电脑端登录后，日志出现连续 `host rpc ok`（session/list、session/follow、settings/describe、
+pluginManager/listBundles、models/catalog、skills/list…），`host/trusted-peers.json` 12:41 更新，
+说明手机客户端已经连到本机 DSH 并正常取会话/模型/技能；12:47 有一条 peer disconnected（手机端退出/切后台），属正常。
+`remote_list_hosts` 返回空是"没有其他远程主机可发现"，不代表没连上。
+
+**记忆写入模式（B）**：读源码确认 mnemon 的 `writebackMode` 只有 **guided / off**，没有 literal 的"自动"；
+真正的自动行为是 **空闲审查（idleReview）**：会话空闲时由任务 Agent 整理并写入。
+之前它被暂停的原因：**Agent Teams 工具在役时 `idleReview.agentTeams=pause` 会暂停审查**。
+已在 profile patch 增加 `- id: mnemon` 覆盖：
+`lifecycleEnabled: true`、`confirmWrites: false`、`idleReview: {enabled: true, silent: true, agentTeams: scoped}`。
+验证：`dsh --profile web --dump-config` 能看到该段；`mnemon_status.idleReviewAccess` 由 `unchecked` → **available**；
+记忆空间 1 个 active，已有 1 条（DSH 运行时决策），`oplog_count=5`。
+
+**遗留**：embedding 未配置（写入回执里 `unembedded`），语义相似检索弱；关键词/实体/图关系正常。
