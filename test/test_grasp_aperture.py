@@ -31,14 +31,19 @@ def test_contact_faces_give_240_inner_span():
 
 def test_reference_span_is_240():
     g = _grasp()
-    assert abs(g["arm_span_reference_m"] - 0.240) < 1e-9
+    assert abs(g["arm_span_closed_m"] - 0.240) < 1e-9
+    assert abs(g["arm_span_contact_m"] - 0.292) < 1e-9
+    assert abs(g["arm_travel_per_side_m"] - 0.026) < 1e-9
     assert abs(g["handle_inner_span_m"] - 0.240) < 1e-9
 
 
-def test_deprecated_arm_span_is_gone():
+def test_deprecated_arm_span_is_archived_not_used():
+    """过期值可出现在**归档文档**里，但不得再作为当前配置的输入。"""
     text = SCENE.read_text(encoding="utf-8")
     assert "measured_arm_span_m" not in text
-    assert "246.57" not in text.replace("246.57 mm**的说法作废", "").replace("246.57 mm）**已作废", "")
+    assert "246.57" not in text          # 当前配置里不许出现，只许在 docs/archive 里
+    archive = (ROOT / "docs/archive/2026-12-19-stale-grasp-spans.md").read_text(encoding="utf-8")
+    assert "246.57" in archive and "244.00" in archive
 
 
 def test_driver_command_is_not_converted_to_span():

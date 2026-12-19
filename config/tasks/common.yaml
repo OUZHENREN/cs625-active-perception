@@ -247,9 +247,11 @@ observe:
     - 0.213452
     - 0.497544
     check: ''
-gripper_max_opening_mm: 50.0
+gripper_max_opening_mm: 52.0
 gripper_span_min_mm: 240.0
-gripper_span_max_mm: 246.57
+# 2026-12-19 所有者定案：**闭合 240 → 接触/撑住 292**（每侧 26 mm，= 指令 52 mm/2）。
+# 旧的 246.57 属过期口径，已归档：docs/archive/2026-12-19-stale-grasp-spans.md
+gripper_span_max_mm: 292.0
 tool_flange_to_tcp_mm: 99.5
 tool_tcp_in_flange_mm: [-30.5, 0.0, 99.5]
 tool_body_forward_from_flange_mm: 229.5

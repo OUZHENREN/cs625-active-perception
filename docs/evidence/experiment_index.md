@@ -45,3 +45,7 @@
 | 20261218_130923_real_load_efficient | 2026-12-18 | real | load | efficient | 154.15 | ok | /home/oy/cs625_experiment_archive/20261218_130923_real_load_efficient |
 | 20261218_132020_real_load_efficient | 2026-12-18 | real | load | efficient | 78.35 | ok | /home/oy/cs625_experiment_archive/20261218_132020_real_load_efficient |
 | 20261218_141150_real_load_efficient | 2026-12-18 | real | load | efficient | 379.80 | ok | /home/oy/cs625_experiment_archive/20261218_141150_real_load_efficient |
+| 20261219_130245_sim_load_safe | 2026-12-19 | sim | load | safe | 105.83 | ok | /home/oy/cs625_experiment_archive/20261219_130245_sim_load_safe |
+| 20261219_130716_sim_load_safe | 2026-12-19 | sim | load | safe | 54.95 | ok | /home/oy/cs625_experiment_archive/20261219_130716_sim_load_safe |
+| 20261219_132327_sim_load_safe | 2026-12-19 | sim | load | safe | 57.67 | ok | /home/oy/cs625_experiment_archive/20261219_132327_sim_load_safe |
+| 20261219_132711_sim_load_safe | 2026-12-19 | sim | load | safe | 230.49 | ok | /home/oy/cs625_experiment_archive/20261219_132711_sim_load_safe |

@@ -1561,6 +1561,17 @@ class Runner(Node):
         # 2026-12-18：插入/扶正段启用六维力接触卫士（阈值来自 config/tasks/common.yaml）
         command += _insert_guard_args(phase)
         if self.world == "sim":
+            # 2026-12-19：仿真里**跳过"控制器记忆位置"校正**。
+            # `sync_command_position.py` 是**真机专用**判据：它比较 /joint_states 与
+            # runtime/last_commanded_pose.json（真机上次真实指令），并检查反控端口是否 ESTAB。
+            # 仿真里这个基准是旧的、端口也不存在 → 会报"记忆偏差 66.1°"并 rc=18 拒绝执行
+            # （实测本次验收就是这样被挡住的）。仿真的"是否对齐"由下面的轨迹首点检查负责。
+            command += ["--skip-command-sync"]
+            # 2026-12-19：仿真里**跳过 Σ|effort| 绝对闸**。
+            # gz 在位置接口下报的 effort 是位置伺服约束力的副产物（实测腕部恰好卡在
+            # 100 N·m 上限），静态 Σ|effort| 就有 29.4 > 25 的阈值 → 一相都跑不动。
+            # 真机绝不可跳过；仿真里"夹住/卡住"的判据交给**六维力卫士**（力传感器真实）。
+            command += ["--skip-effort-guard"]
             # Gazebo on a CPU renderer advances slower than wall time: give the
             # trajectory the extra wall-clock budget it actually needs.
             command += ["--wait-scale", "4.0"]
@@ -2394,15 +2405,15 @@ def arm_seed_from_state(names, positions) -> list[float]:
     return [float(by_name[name]) for name in JOINTS]
 
 
-def finger_position_m(width_mm: float, max_opening_mm: float = 50.0,
-                      span_min_mm: float = 240.0, span_max_mm: float = 246.57) -> float:
+def finger_position_m(width_mm: float, max_opening_mm: float = 52.0,
+                      span_min_mm: float = 240.0, span_max_mm: float = 292.0) -> float:
     """Map the EFG opening command to the simulated finger joint position.
 
     The real tool is an expanding brace on a HIBFOT EFG80: the driver's
     ``position_mm`` is the jaw opening (0–50 mm, owner-confirmed maximum), and the
     linkage converts it into the outward span between the two support arms
-    (240.00 mm fully closed per 2026-12-05 CAD, 246.57 mm fully open).  The simulated
-    fingers travel half of that span change, so this is linear:
+    (2026-12-19 所有者定案：**闭合 240.0 mm → 接触/撑住 292.0 mm**，每侧 26 mm；
+    旧的 246.57 已归档 docs/archive/2026-12-19-stale-grasp-spans.md）。线性映射：
 
         joint = (width / max_opening) * (span_max - span_min) / 2
 

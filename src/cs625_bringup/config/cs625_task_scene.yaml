@@ -131,12 +131,18 @@ cs625_task_scene:
     # 臂面间距给出的那个跨度值属过期数据，已作废，不再作为任何计算的输入。
     grasp:
       style: expanding_brace
-      # 2026-12-19 所有者定案：**跨距一律以 240 mm 为准**；此前那个更宽的臂跨数值是过期数据，已作废。
-      # 240 mm 的含义：两指（支撑臂）外端间距；单指网格沿 Y 120 mm，两指相对即 2×120。
-      # 扶手按 240 内跨、单侧宽 26 mm 推得：中心跨 266、外跨 292（与所有者口述"外跨 290 左右"一致）。
-      arm_span_reference_m: 0.240
+      # 2026-12-19 所有者两次纠正后的最终口径：
+      #   · **闭合跨距 240 mm**（q=0，两指不张开时的臂端间距；单指网格沿 Y 120 mm，2×120）；
+      #   · **接触跨距 292 mm**：两指要从 240 张到 292 才碰到扶手内壁 ⇒ 每侧 26 mm，
+      #     与所有者"左右各移动 26 mm"完全一致，且落在 0–30 mm 行程内；
+      #   · 240 = 进得去的开口跨度，292 = 撑住扶手时的跨度。
+      # 更早的跨距口径已归档（docs/archive/2026-12-19-stale-grasp-spans.md），不作输入。
+      arm_span_closed_m: 0.240
+      arm_span_contact_m: 0.292
+      arm_travel_per_side_m: 0.026
       handle_pair: [left, right]
-      handle_inner_span_m: 0.240
+      handle_inner_span_m: 0.240        # 旧键名保留给下游读；含义 = 入口跨度
+      handle_contact_span_m: 0.292      # 撑住时的跨度（= 接触面）
       handle_centre_span_m: 0.266
       handle_outer_span_m: 0.292
       # 接触面与扶手范围：按 **240 mm 内跨**重算（两扶手中心仍在 −208.5 mm）：

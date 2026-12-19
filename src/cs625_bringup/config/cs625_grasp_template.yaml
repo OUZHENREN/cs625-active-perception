@@ -15,13 +15,14 @@ cs625_grasp_template:
     - -0.10000275072455406
     - -0.099
     arm:
-      retracted_command_m: 0.0
+      retracted_command_m: 0.0     # 退让态 = 闭合基准 240 mm
       # 2026-12-19 所有者定案：接触跨距 = **240 mm**（与 handle_inner_span_m 一致，零过盈贴合）。
-      # 命令量 = (240 - 204)/2 = 18 mm/侧；行程上限 30 mm/侧，够用。
-      # 注：CAD 直接量得内跨 244.3，与 240 差 4.3 mm —— 以所有者口径为准，差异待实测复核。
-      contact_command_m: 0.018
-      retracted_span_m: 0.204
-      contact_span_m: 0.240
+      # 2026-12-19 所有者定案：接触跨距 **292 mm**（闭合 240），命令量 = (292-240)/2 = **26 mm/侧**；
+      # 行程上限 30 mm/侧，够用。
+      # 注：CAD 面位置反推的内跨见归档（不作口径）：docs/archive/2026-12-19-stale-grasp-spans.md
+      contact_command_m: 0.026
+      retracted_span_m: 0.240
+      contact_span_m: 0.292
     approach:
       axis_module:
       - 0.0

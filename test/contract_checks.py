@@ -495,11 +495,16 @@ def check_cs625_task_scene() -> None:
     if np.abs(rotation @ [1.0, 0.0, 0.0] - [1.0, 0.0, 0.0]).max() > 1e-9:
         fail("the grasp rotation does not align the arm axis with the module X")
     arm = template["arm"]
-    if arm["contact_span_m"] != scene["grasp"]["handle_inner_span_m"]:
+    # 2026-12-19 所有者定案：闭合 240（入槽）→ 接触/撑住 292（每侧 26 mm）。
+    # 因此接触跨度应等于 handle_contact_span_m，且必须大于入口跨度 handle_inner_span_m。
+    contact = float(arm["contact_span_m"])
+    if abs(contact - float(scene["grasp"]["handle_contact_span_m"])) > 1e-9:
         fail(
-            "the grasp contact span does not equal the handle inner span, so the "
-            "grasp is not the zero-interference fit that was chosen"
+            "the grasp contact span does not equal handle_contact_span_m "
+            f"({contact} vs {scene['grasp']['handle_contact_span_m']})"
         )
+    if contact <= float(scene["grasp"]["handle_inner_span_m"]):
+        fail("the grasp contact span must exceed the handle entry span (240 mm)")
     if abs(
         arm["contact_command_m"] - (arm["contact_span_m"] - arm["retracted_span_m"]) / 2.0
     ) > 1e-9:

@@ -27,17 +27,18 @@ def test_closed_maps_to_zero(module):
 
 
 def test_full_opening_maps_to_the_cad_half_span(module):
-    # 246.57 - 240.00 = 6.57 mm span change, half of it per finger
-    assert module.finger_position_m(50.0) == pytest.approx(0.003285, abs=1e-9)
+    # 2026-12-19 当前口径：240 → 290 = 50 mm 跨度变化，每侧 25 mm
+    #（旧的 246.57 见 docs/archive/2026-12-19-stale-grasp-spans.md）
+    assert module.finger_position_m(52.0) == pytest.approx(0.026, abs=1e-9)
 
 
 def test_half_opening_is_linear(module):
-    assert module.finger_position_m(25.0) == pytest.approx(0.003285 / 2.0, abs=1e-9)
+    assert module.finger_position_m(26.0) == pytest.approx(0.013, abs=1e-9)
 
 
 def test_commands_outside_the_range_are_clamped(module):
     assert module.finger_position_m(-5.0) == pytest.approx(0.0, abs=1e-12)
-    assert module.finger_position_m(80.0) == pytest.approx(0.003285, abs=1e-9)
+    assert module.finger_position_m(80.0) == pytest.approx(0.026, abs=1e-9)
 
 
 def test_zero_max_opening_is_rejected(module):
@@ -47,10 +48,10 @@ def test_zero_max_opening_is_rejected(module):
 
 def test_config_carries_the_same_numbers(module):
     common = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
-    assert common["gripper_max_opening_mm"] == pytest.approx(50.0)
+    assert common["gripper_max_opening_mm"] == pytest.approx(52.0)
     assert common["gripper_span_min_mm"] == pytest.approx(240.0)
-    assert common["gripper_span_max_mm"] == pytest.approx(246.57)
+    assert common["gripper_span_max_mm"] == pytest.approx(292.0)
     assert module.finger_position_m(
         common["gripper_max_opening_mm"], common["gripper_max_opening_mm"],
         common["gripper_span_min_mm"], common["gripper_span_max_mm"],
-    ) == pytest.approx(0.003285, abs=1e-9)
+    ) == pytest.approx(0.026, abs=1e-9)
