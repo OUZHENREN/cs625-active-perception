@@ -426,6 +426,38 @@ def inject_gripper(xml: str) -> str:
     return out[:at] + block + out[at:] if at >= 0 else out
 
 
+def merge_ros2_control(xml: str) -> str:
+    """把多个 <ros2_control> 系统合并成一个（只对仿真有效）。
+
+    2026-12-19：URDF 里同时存在机械臂 `cs`（vendor 生成）与夹爪 `cs625_parallel_gripper`
+    两个系统时，gz_ros2_control 会为每个系统各起一个**同名 /controller_manager**，
+    spawner 连错对象，joint_state_broadcaster / joint_trajectory_controller /
+    gripper_controller 全部加载失败（实测 4 条 ERROR/FATAL）。
+    本函数把后续系统的 <joint> 并进第一个系统，然后删掉后续 <ros2_control> 块。
+    幂等：只有一个系统时原样返回。
+    """
+    import re as _re
+    blocks = list(_re.finditer(r'<ros2_control\b[^>]*>.*?</ros2_control>', xml, _re.S))
+    if len(blocks) < 2:
+        return xml
+    first = blocks[0]
+    joints = []
+    for extra in blocks[1:]:
+        joints.extend(_re.findall(r'<joint\b[^>]*>.*?</joint>', extra.group(0), _re.S))
+    merged_first = first.group(0)
+    insert_at = merged_first.rfind('</ros2_control>')
+    merged_first = (merged_first[:insert_at]
+                    + "\n".join(joints)
+                    + merged_first[insert_at:])
+    out = xml[: first.start()] + merged_first
+    cursor = first.end()
+    for extra in blocks[1:]:
+        out += xml[cursor: extra.start()]
+        cursor = extra.end()
+    out += xml[cursor:]
+    return out
+
+
 def inject_detachable_joint(xml: str) -> str:
     """把 Gazebo 的 DetachableJoint 插件追加到 </robot> 之前（仿真附着机制）。
 
@@ -449,6 +481,36 @@ def inject_detachable_joint(xml: str) -> str:
     if at < 0:
         return xml
     return xml[:at] + block + xml[at:]
+
+
+def inject_gz_finger_drivers(xml: str) -> str:
+    """【仿真权宜，2026-12-19】用 gz 自带 JointPositionController 直接驱动双指。
+
+    为什么需要：gz_ros2_control 对本模型的两根 prismatic 指关节只"加载/claim"却不写入
+    （实测：命令后位置不动、effort≈0，臂关节却正常）。为了先验证力控算法，先用 gz 原生
+    位置控制器驱动双指，**绕过** ros2_control 这条问题链；ros2_control 侧的问题另行修。
+
+    用法：CS625_SIM_FINGER_GZ_DRIVE=1 打开；主题
+      /cs625/gripper/left/cmd_pos    (gz.msgs.Double，单位 m)
+      /cs625/gripper/right/cmd_pos
+    注意：打开时建议同时 spawn_gripper_controller:=false，避免两个控制器抢同一关节。
+    """
+    import re as _re
+    if "</robot>" not in xml:
+        return xml
+    blocks = []
+    for side in ("left", "right"):
+        blocks.append(
+            '<gazebo>'
+            '<plugin filename="gz-sim-joint-position-controller-system" '
+            'name="gz::sim::systems::JointPositionController">'
+            f'<joint_name>gripper_{side}_finger_joint</joint_name>'
+            f'<topic>/cs625/gripper/{side}/cmd_pos</topic>'
+            '<p_gain>8000</p_gain><i_gain>0</i_gain><d_gain>200</d_gain>'
+            '<cmd_min>-1</cmd_min><cmd_max>1</cmd_max>'
+            '</plugin></gazebo>')
+    at = xml.rfind("</robot>")
+    return xml[:at] + "".join(blocks) + xml[at:]
 
 
 def main() -> int:
@@ -484,6 +546,11 @@ def main() -> int:
     if raw_attach in ("1", "true", "yes", "on"):
         out = inject_detachable_joint(out)
 
+    # 合并 ros2_control 系统（默认开）：避免两个同名 /controller_manager
+    raw_merge = os.environ.get("CS625_SIM_MERGE_CONTROL", "1").strip().lower()
+    if raw_merge not in ("0", "false", "no", "off"):
+        out = merge_ros2_control(out)
+
     raw_proxy = os.environ.get("CS625_SIM_TOOL_COLLISION_PROXY", "1").strip().lower()
     if raw_proxy in ("1", "true", "yes", "on"):
         out = inject_tool_collision_proxy(
@@ -497,6 +564,11 @@ def main() -> int:
     raw_cam = os.environ.get("CS625_SIM_CAMERA_COLLISION", "0").strip().lower()
     if raw_cam not in ("1", "true", "yes", "on"):
         out = strip_camera_collision(out)
+
+    # 2026-12-19 仿真权宜：用 gz 原生位置控制器直接驱动双指（绕过 ros2_control 写入问题）
+    raw_finger = os.environ.get("CS625_SIM_FINGER_GZ_DRIVE", "0").strip().lower()
+    if raw_finger in ("1", "true", "yes", "on"):
+        out = inject_gz_finger_drivers(out)
 
     sys.stdout.write(out)
     return 0
