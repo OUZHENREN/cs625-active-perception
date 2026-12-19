@@ -105,6 +105,7 @@
 
 ## 九、本周已完成
 
+- [x] **视觉免费多模态 + ROS MCP 修复 + CS625 Robot 预设（2026-12-19）**：视觉切 `xiaomi-mimo-v2.6-flash-free`（付费 3.7-flash 余额不足留作按需）；修 MCP 三个 list 工具空参数 bug 并重启验证；新建并安装 `@local/dsh-cs625-preset`（不改项目仓库）
 - [x] **远程连通 + 记忆空闲自动整理（2026-12-19）**：手机经 Remote 连到本机（host rpc ok / trusted-peers 更新）；mnemon 启用 idleReview（agentTeams=scoped），idleReviewAccess=available；记忆空间 1 条
 - [x] **技能体检 + 启用 inspector（2026-12-19）**：只读体检显示驱动未起、相机/TF 正常（相机 6 publisher、fresh=true）；inspector 从安装目录 0.3.0-rc.2 启用（先误装 0.2.1-alpha.1 副本已清），冷启动 0/0
 - [x] **建项目技能 cs625-robot-debug（2026-12-19）**：`.dsh/skills/cs625-robot-debug/SKILL.md`，涵盖环境入口/60 秒体检/验证阶梯/日志路径/症状判读/安全红线；目录即时生效

@@ -171,3 +171,20 @@ pluginManager/listBundles、models/catalog、skills/list…），`host/trusted-p
 记忆空间 1 个 active，已有 1 条（DSH 运行时决策），`oplog_count=5`。
 
 **遗留**：embedding 未配置（写入回执里 `unembedded`），语义相似检索弱；关键词/实体/图关系正常。
+
+## 13:40 视觉切免费多模态 + ROS MCP 修复 + CS625 Robot 预设
+
+**视觉**：AIHUBMIX Key 可用（`/v1/models` 200），但付费 `gemini-3.7-flash` 报 403 余额不足；
+改为免费 `xiaomi-mimo-v2.6-flash-free`（`https://api.inferera.com/v1`，凭据名 `AIHUBMIX_API_KEY`，
+Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` 自报"我是小米的MiMo"，配置已热生效。
+付费 3.7-flash 留作必要时的临时切换。
+
+**ROS MCP**：`rde_mcp_ros2/server.py` 的 `list_topics/list_services/list_actions` 把
+`"-t" if show_types else ""` 直接塞进 argv，空字符串导致 `ros2` argparse 失败。
+改为按条件 append；重启 MCP guard 子进程（旧 79280/79307 → 新 1411759/1411792）后，
+`mcp__ros__list_topics` 正常返回 48 个话题（含 `/sensors/camera/points`、`/tf`）。
+
+**预设**：新建 bundle `@local/dsh-cs625-preset`（`~/dsh-plugins/dsh-cs625-preset`），
+声明 presets：`id=cs625`、名称 `CS625 Robot`、24 个 plugins（standard 同构 + persona 写项目规则：
+先确认/安全红线/每轮四样）。`plugin_manager install_bundle` applied；临时 3099 启动无 preset 错误。
+**不改项目仓库、AGENTS.md、agent_memory**；只进 DSH profile，现有会话不受影响。
