@@ -1013,6 +1013,20 @@ class Runner(Node):
             position = 0.0
         else:  # init
             return {"ok": True, "init": 5, "position_mm": None, "sim": True}
+        # 2026-12-19 仿真权宜：CS625_SIM_FINGER_GZ_DRIVE=1 时改走 **gz 原生关节位置控制器**
+        # （/cs625/gripper/{left,right}/cmd_pos，gz.msgs.Double，单位 m）。
+        # 原因：gz_ros2_control 对本模型两根 prismatic 指关节只 claim 不写入；
+        # 用 gz 原生控制器可让双指真实张合，从而验证"撑住→抬升"。
+        if os.environ.get("CS625_SIM_FINGER_GZ_DRIVE", "").strip().lower() in ("1", "true", "yes", "on"):
+            env = sim_gz_environment()
+            for side in ("left", "right"):
+                subprocess.run(
+                    ["gz", "topic", "-t", f"/cs625/gripper/{side}/cmd_pos",
+                     "-m", "gz.msgs.Double", "-p", f"data: {float(position):.6f}"],
+                    env=env, capture_output=True, text=True, timeout=20)
+            self.get_logger().info(
+                f"[sim gripper/gz] {command} -> 双指 {float(position)*1000:.2f} mm/侧（gz 原生控制）")
+            return {"ok": True, "init": 5, "position_mm": float(position) * 1000.0, "sim": True}
         # 两个手指关节各一个位置命令（外撑是左右对称的同一行程）
         message = Float64MultiArray(data=[float(position), float(position)])
         self._gripper_pub.publish(message)
@@ -1566,6 +1580,9 @@ class Runner(Node):
             # runtime/last_commanded_pose.json（真机上次真实指令），并检查反控端口是否 ESTAB。
             # 仿真里这个基准是旧的、端口也不存在 → 会报"记忆偏差 66.1°"并 rc=18 拒绝执行
             # （实测本次验收就是这样被挡住的）。仿真的"是否对齐"由下面的轨迹首点检查负责。
+            # 2026-12-19 所有者批准"快速档"：仿真里关节速度上限 0.10 → **0.30 rad/s**
+            # （真机仍是 0.10，红线不动；仿真只是把视觉速度提上来）。
+            command += ["--max-joint-speed", "0.30"]
             command += ["--skip-command-sync"]
             # 2026-12-19：仿真里**跳过 Σ|effort| 绝对闸**。
             # gz 在位置接口下报的 effort 是位置伺服约束力的副产物（实测腕部恰好卡在
@@ -1574,14 +1591,16 @@ class Runner(Node):
             command += ["--skip-effort-guard"]
             # Gazebo on a CPU renderer advances slower than wall time: give the
             # trajectory the extra wall-clock budget it actually needs.
-            command += ["--wait-scale", "4.0"]
+            command += ["--wait-scale", "2.0"]
             # The simulated position plant also lags a fast joint-space move and the
             # controller then aborts with GOAL_TOLERANCE_VIOLATED (measured: wrist_1
             # 1.25 rad short) while a real arm tracks the same trajectory.  Slowing
             # the SIMULATED execution is the honest fix: the real timings are
             # untouched and what the simulation validates (sequence, geometry,
             # clearances) does not change.
-            command[command.index("--time-scale") + 1] = str(time_scale * 1.6)
+            # 2026-12-19：不再放大 time_scale（原 ×1.6 是为了压 GOAL_TOLERANCE；
+            # 端点容差已放宽到 0.02 rad，0.30 rad/s 下无需再放大）。
+
         result = subprocess.run(command, capture_output=True, text=True, timeout=600)
         # The executor already distinguishes its failures with exit codes 2..8; the
         # old test grepped stdout for "ALL_ASSEMBLY_CHUNKS_OK", so a truncated log

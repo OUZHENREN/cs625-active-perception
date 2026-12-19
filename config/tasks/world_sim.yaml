@@ -21,6 +21,8 @@
 action: "/joint_trajectory_controller/follow_joint_trajectory"
 world: sim
 sim_workpiece_model: shielding_module
+# 2026-12-19 所有者批准：仿真跳过 observe:* 相（空转、无指标），直接 grasp→lift
+sim_skip_observe: true
 
 # 规划端点精度（rad）：传给 MoveIt JointConstraint 的 tolerance_above/below。
 # 真机用默认 0.02（一直如此）；仿真收紧到 0.002，原因不是"放宽容差凑通过"，而是：

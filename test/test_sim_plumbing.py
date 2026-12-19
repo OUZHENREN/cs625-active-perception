@@ -161,6 +161,8 @@ def test_world_sim_config_is_minimal_and_matches_controller():
         "sim_workpiece_model": "shielding_module",
         "goal_joint_tolerance": 0.02,
         "sim_gripper_stroke_m": 0.026,
+        # 2026-12-19 所有者批准：仿真跳过 observe:* 相（空转、无指标）
+        "sim_skip_observe": True,
         "environment": {
             "thresholds": {
                 "slot_mm": 1.0,

@@ -12,7 +12,14 @@
 
 ---
 
-## ⚠️ 下一步就做（当前周）
+## ⚠️ 下一步就做
+
+- [ ] **仿真里实现“真正的全量 NBV 算法”**（所有者 2026-12-19 定）
+  要求：不做“候选点打分挑选”，要**真正的 NBV**（信息增益/不确定度驱动，全量视角空间搜索）；
+  仿真里必须能跑出指标（定位误差 vs gz 真值、覆盖率、迭代数、收敛时间）。
+  现状（子代理评估见 `docs/plans/2026-12-19_PLAN_SIM_NBV_FEASIBILITY.md`）：NBV 闭环代码齐全，
+  但收益项只有 `coverage_proxy=sin(仰角)`，`/perception/localization_quality` 无 producer，定位误差未产生。
+（当前周）
 
 - [ ] **7. 环境模型台面高度守卫**：workpiece_table 随视角在 −0.206/−0.107/−0.043/−0.036 m 之间跳（slot_table 稳定 −0.042）。建模型时与 config 比对，超阈值保留 config 值并告警；验收=四种视角建出的模型台面一致
 - [ ] **8. 抓取后"带件非竖直动作"防护**：工件 454.6×131×465 mm 已能做 attached collision object（`scene_attach_workpiece.py`），但场景几何过期时仍会漏判；带件转 J4 前必须确认 attached 存在（手册 §91）

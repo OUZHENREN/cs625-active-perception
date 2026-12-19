@@ -23,6 +23,7 @@ import time
 
 import numpy as np
 import rclpy
+import tf2_ros
 from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.srv import GetCartesianPath
 from rclpy.node import Node
@@ -172,6 +173,11 @@ def main() -> int:
         latest["count"] += 1
 
     node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose", _on_pose, 10)
+    # 2026-12-19：仿真里没有 /tcp_pose_broadcaster（那是真机驱动侧控制器），
+    # 此前 read_pose() 因此永远返回 None → 打印 NO_POSE → pre_grasp 被判失败。
+    # 与 run_pick_and_place 同样处理：拿不到广播时回退到 TF world -> 末端 link。
+    _tf_buffer = tf2_ros.Buffer()
+    _tf_listener = tf2_ros.TransformListener(_tf_buffer, node)  # noqa: F841
     client = node.create_client(GetCartesianPath, "/compute_cartesian_path")
     if not client.wait_for_service(timeout_sec=10.0):
         print("NO_CARTESIAN_SERVICE: /compute_cartesian_path unavailable")
@@ -190,6 +196,17 @@ def main() -> int:
                 break
         msg = latest.get("m")
         if msg is None:
+            # 回退：TF world -> my_end_effector_link / tool0（仿真路径）
+            for target in ("my_end_effector_link", "tool0"):
+                try:
+                    tf = _tf_buffer.lookup_transform(
+                        "world", target, rclpy.time.Time(),
+                        timeout=rclpy.duration.Duration(seconds=2.0))
+                except Exception:  # noqa: BLE001
+                    continue
+                tr, ro = tf.transform.translation, tf.transform.rotation
+                return (np.array([tr.x, tr.y, tr.z]),
+                        np.array([ro.x, ro.y, ro.z, ro.w]))
             return None, None
         p, q = msg.pose.position, msg.pose.orientation
         return (np.array([p.x, p.y, p.z]),

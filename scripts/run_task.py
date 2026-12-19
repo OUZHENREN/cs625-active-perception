@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import importlib.util
 import json
 import pathlib
@@ -115,6 +116,14 @@ def effective_for_step(scope: str, mode: str, merged: dict, step: str) -> tuple[
     key = f"phases_{step}"
     if key in data:
         data["phases"] = list(data[key])
+    # 2026-12-19 所有者批准：仿真跳过 observe:*（空转、无指标）。用环境变量控制，
+    # 因为 phases 来自模式配置的 phases_<step>，merged 里没有 "phases"。
+    if os.environ.get("CS625_SIM_SKIP_OBSERVE", "").strip().lower() in ("1", "true", "yes", "on"):
+        names = list(data.get("phases") or [])
+        kept = [n for n in names if not str(n).startswith("observe:")]
+        if names and kept and len(kept) != len(names):
+            data["phases"] = kept
+            print(f"[sim] 跳过 observe:*：{len(names)} → {len(kept)} 相")
     return write_effective(f"{scope}_{mode}_{step}", "", data), data
 
 
