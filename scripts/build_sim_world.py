@@ -101,6 +101,12 @@ SIM_MODULE_SEAT_ON_TABLE = False
 # 而他实测是低 60 mm 左右）。工件底面由实测位姿反算为 −0.108 m，比插槽桌低 68 mm。
 # 因此：工件桌顶面 := 工件底面（桌子服从工件），并做一致性校验。
 SIM_TABLE_FOLLOWS_MODULE = True
+# 2026-12-19 所有者：**工件底面要和桌面全面接触，不能有一处悬空**（"平行"是他的口语表述）。
+# 实测姿态与"底面水平"相差 **0.581°**，实测底面四角高差 **4.20 mm** —— 直接放下就是 3 点着地、
+# 有一边悬空 4 mm。这 0.58° 属测量/抓取姿态的正常误差（所有者确认），因此：
+# 保留实测**位置 xy 与 yaw**，把 roll/pitch 摆正（180°, 0°），使底面四角同高、全面接触；
+# z 由"桌面服从工件底面"自动对齐。规划用的抓取位姿（common.yaml:workpiece_reference）不受影响。
+SIM_MODULE_FLATTEN_ON_TABLE = True
 SIM_TABLE_MIN_DROP_M = 0.040     # 工件桌至少应比插槽桌低 40 mm
 SIM_TABLE_MAX_DROP_M = 0.100     # 也不该低过 100 mm
 
@@ -586,6 +592,15 @@ def plan_scene(
         module_alignment = "measured_cad_pose"
         module_pose = measured_pose
         module_pose_source = "measured_cad_pose_verbatim"
+
+    if SIM_MODULE_FLATTEN_ON_TABLE:
+        import math as _math
+        yaw = float(module_pose["rpy"][2])
+        module_pose = {
+            "xyz": list(module_pose["xyz"]),
+            "rpy": [_math.pi, 0.0, yaw],
+        }
+        module_pose_source = module_pose_source + "+flattened_parallel_to_table"
 
     if SIM_MODULE_LIE_FLAT:
         # （保留但默认关闭）把工件改为平放：131 mm 厚度轴竖直。

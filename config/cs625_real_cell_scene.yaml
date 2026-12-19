@@ -26,11 +26,11 @@ cs625_real_cell_scene:
     # --- 实测桌面（世界系） -----------------------------------------------
     tables:
       workpiece_table:
-        top_z: -0.107994
+        top_z: -0.104720
         xy_min: [0.145000, 0.300000]
         xy_max: [0.990000, 0.900000]
-        box_centre: [0.567500, 0.600000, -0.153997]
-        box_size: [0.845000, 0.600000, 0.092006]
+        box_centre: [0.567500, 0.600000, -0.152360]
+        box_size: [0.845000, 0.600000, 0.095280]
       slot_table:
         top_z: -0.039810
         xy_min: [1.010000, -0.450000]
@@ -55,13 +55,13 @@ cs625_real_cell_scene:
     # --- 工件（实测 CAD 位姿原样） ---------------------------------------
     module:
       model_uri: "model://cs625_task/shielding_module"
-      pose_world: [0.645530, 0.631310, 0.120280, 3.134431, -0.007179, 2.936082]
+      pose_world: [0.645530, 0.631310, 0.120280, 3.141593, 0.000000, 2.936082]
       alignment: measured_cad_pose
-      pose_source: measured_cad_pose_verbatim
+      pose_source: measured_cad_pose_verbatim+flattened_parallel_to_table
       measured_quat_xyzw: [0.102586, 0.994711, 0.003930, -0.003203]
       bbox_min_m: [-0.435800, -0.021993, -0.240000]
       bbox_max_m: [0.018800, 0.109000, 0.225000]
-      bbox_centre_world_m: [0.858559, 0.631286, 0.126594]
+      bbox_centre_world_m: [0.858520, 0.631350, 0.127780]
       reference_cad_centre_m: [0.862680, 0.653381, 0.130259]
       deviation_m: 0.022773
       frame_deviation_m: 0.022773

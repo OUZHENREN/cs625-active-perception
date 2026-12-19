@@ -313,8 +313,14 @@ def test_module_uses_measured_cad_pose_when_the_model_frame_is_the_cad_frame():
     assert np.allclose(module["cad_offset_model"], published, atol=5e-4)
 
 
-def test_module_falls_back_to_bbox_alignment_when_the_model_frame_is_shifted():
-    """把模型 bbox 整体挪 0.1 m（等价于换了一套模型系）-> 必须改用 bbox 对齐。"""
+def test_module_falls_back_to_bbox_alignment_when_the_model_frame_is_shifted(monkeypatch):
+    """把模型 bbox 整体挪 0.1 m（等价于换了一套模型系）-> 必须改用 bbox 对齐。
+
+    2026-12-19：本用例只校验**对齐逻辑**，所以先关掉两条仿真专用修正
+    （底面平行桌面 + 桌子服从工件），否则摆正会改变 bbox 中心，断言失去意义。
+    """
+    monkeypatch.setattr(build_sim_world, "SIM_MODULE_FLATTEN_ON_TABLE", False)
+    monkeypatch.setattr(build_sim_world, "SIM_TABLE_FOLLOWS_MODULE", False)
 
     shifted = copy.deepcopy(MEASUREMENTS)
     shifted["module_bbox"]["min"] = [v + [0.10, 0.0, 0.0][i] for i, v in enumerate(shifted["module_bbox"]["min"])]
@@ -323,7 +329,8 @@ def test_module_falls_back_to_bbox_alignment_when_the_model_frame_is_shifted():
 
     module = shifted_plan["module"]
     assert module["alignment"] == "bbox_centre"
-    assert module["pose_source"] == "bbox_centre_at_measured_cad_centre"
+    # 2026-12-19：对齐方式仍要报到，但姿态会被"底面平行桌面"摆正，故只校验前缀
+    assert module["pose_source"].startswith("bbox_centre_at_measured_cad_centre")
     assert module["frame_deviation_m"] > build_sim_world.FRAME_THRESHOLD_M
     # bbox 对齐后，bbox 中心正好落在实测 CAD 中心上（只差数值噪声）。
     assert module["deviation_m"] < 1e-9
