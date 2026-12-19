@@ -188,3 +188,9 @@ Key 只存 `~/.dsh/.credentials.yaml`，权限 600）。实测 `vision_glance` �
 声明 presets：`id=cs625`、名称 `CS625 Robot`、24 个 plugins（standard 同构 + persona 写项目规则：
 先确认/安全红线/每轮四样）。`plugin_manager install_bundle` applied；临时 3099 启动无 preset 错误。
 **不改项目仓库、AGENTS.md、agent_memory**；只进 DSH profile，现有会话不受影响。
+
+## 13:44 gemini-3.7-flash 充值后复测
+
+同一 Key、同一接口 `https://api.inferera.com/v1/chat/completions`，带图请求返回 **HTTP 200**，
+图片内容识别正常；但响应体 `model` 字段为 **`gemini-3.8-flash`**（上游把 3.7 的请求路由/升级到了 3.8，
+名称与计费口径需以控制台为准）。默认视觉仍保持免费的 `xiaomi-mimo-v2.6-flash-free`，付费模型按需临时切换。
