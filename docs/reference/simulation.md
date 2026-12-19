@@ -413,6 +413,7 @@ camera_link 碰撞体与 2026-11-29 仿真口径修正：`cs625_camera_extension
 ```text
 ① 真机工位/夹具几何变了（换桌子、挪夹具、换插槽/扶手、扶手形状或桌面高度变化）→ 重新生成 SDF 与 scene yaml，重跑 model_environment + build_sim_world；禁止手改生成物
 ② model.json 超过 2 h，或 gate 拒绝（槽 >1 mm/0.5°、工件 >3 mm/1°、<20k 点）→ 拒绝运动，先重建
+   （**仅仿真**：`config/tasks/world_sim.yaml` 把时效放宽到 48 h、点数下限 12000，因为仿真场景几何固定；真机仍用 2 h / 20000）
 ③ 生成器报告的包围盒中心偏差 >20 mm → 先查测量/拟合，再决定是否接受
 ④ 改了生成器或新增 assets → 重建并重装 cs625_simulation / cs625_bringup / cs625_ap_description
    （否则 install 树资产过期，gz server 会因 model:// 找不到而直接退出）

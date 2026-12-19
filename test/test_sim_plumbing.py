@@ -151,12 +151,27 @@ def test_world_sim_config_is_minimal_and_matches_controller():
     #   goal_joint_tolerance  仿真的"夹住"是物理外撑，规划端点偏差会一路传到插槽，
     #                         所以规划端点精度比真机收紧（真机 0.02 不变）
     #   sim_gripper_stroke_m  仿真夹爪预压行程（刚体外撑需要"刚好压住"，真机走 EFG 桥）
+    #   environment           环境模型门的仿真专用放宽（2026-12-19 所有者批准方案 A）：
+    #                         时效 2h→48h（仿真场景由固定实测数据生成、不漂移）、
+    #                         点数下限 20000→12000（仿真有效点 14–15k，与模块 12-15 决策一致）。
+    #                         几何类阈值必须与真机一致，这里逐项钉死，防止被偷偷放宽。
     assert document == {
         "action": SIM_ACTION,
         "world": "sim",
         "sim_workpiece_model": "shielding_module",
         "goal_joint_tolerance": 0.002,
         "sim_gripper_stroke_m": 0.003285,
+        "environment": {
+            "thresholds": {
+                "slot_mm": 1.0,
+                "slot_deg": 0.5,
+                "workpiece_mm": 3.0,
+                "workpiece_deg": 1.0,
+                "min_points": 12000,
+                "max_age_h": 48.0,
+            },
+            "required": True,
+        },
     }
 
     controllers = yaml.safe_load(SIM_CONTROLLERS_CONFIG.read_text(encoding="utf-8"))

@@ -36,3 +36,21 @@ goal_joint_tolerance: 0.002
 # 旧 204 mm 模型的 0.0115 m 留档于 docs/archive/2026-12-05-pre-kwr75-upgrade/world_sim.yaml。
 # 可用 --gripper-stroke 覆盖。
 sim_gripper_stroke_m: 0.003285
+
+# --- 环境模型门：**仅仿真**的放宽（2026-12-19，所有者批准方案 A）------------------
+# 注意：run_task 的合并是**浅合并**，写 environment 会整块覆盖 common.yaml 的同名块，
+# 所以这里必须把阈值**写全**，且几何类阈值（slot/workpiece）与真机保持一致，只放开两项：
+#   max_age_h 2 → 48：仿真场景由 2026-12-18 04:10Z 的实测数据生成，几何不会漂移，
+#                     验收时该模型已 24.5 h；真机仍用 common.yaml 的 2 h。
+#   min_points 20000 → 12000：仿真相机视野内有效点约 14–15k（与真机同级），
+#                     模块 (model_environment.py:80) 早已按 2026-12-15 决策用 12k。
+# **真机不受影响**：--world real 不读本文件。
+environment:
+  thresholds:
+    slot_mm: 1.0
+    slot_deg: 0.5
+    workpiece_mm: 3.0
+    workpiece_deg: 1.0
+    min_points: 12000
+    max_age_h: 48.0
+  required: true
