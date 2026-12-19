@@ -202,6 +202,8 @@ def _compose(context):
         "sim_ignition:=true",
         "tool_gravity:=",
         LaunchConfiguration("tool_gravity"),
+        "gripper_actuated:=",
+        LaunchConfiguration("gripper_actuated"),
         "simulation_controllers:=",
         controllers_path,
         "initial_positions_file:=",
@@ -282,7 +284,10 @@ def _compose(context):
     start_joint_state_after_spawn = RegisterEventHandler(
         OnProcessExit(
             target_action=spawn_robot,
-            on_exit=[TimerAction(period=12.0, actions=[joint_state_spawner])],
+            # 2026-12-19：12 s → 18 s。GUI 模式下 Gazebo GUI 先起、世界后加载，
+            # controller_manager 拿到 robot_description 更晚；12 s 在 GUI 里会撞上
+            # "no controller with this name exists"（实测 jbc/jtc 双双失败）。
+            on_exit=[TimerAction(period=18.0, actions=[joint_state_spawner])],
         )
     )
     initial_detach_enabled = (
@@ -400,7 +405,12 @@ def generate_launch_description():
             DeclareLaunchArgument("runtime_config_package", default_value="cs625_bringup"),
             DeclareLaunchArgument("controllers_file", default_value="sim_controllers.yaml"),
             DeclareLaunchArgument(
-                "spawn_gripper_controller", default_value="false",
+                # 2026-12-19 所有者要求：仿真**默认就是可动夹爪**（prismatic 0–30 mm/侧），
+                # 否则"撑进扶手"根本无从验证。真机模式不走这条（它用 fixed + EFG80 桥）。
+                "gripper_actuated", default_value="true",
+                description="true = 双指可动（prismatic + 并入单一 ros2_control 系统）"),
+            DeclareLaunchArgument(
+                "spawn_gripper_controller", default_value="true",
                 description="双指默认 fixed 闭合，不需要夹爪控制器；改可动夹爪时设 true"),
             DeclareLaunchArgument("description_package", default_value="cs625_ap_description"),
             DeclareLaunchArgument("description_file", default_value="cs625_active_perception.urdf.xacro"),

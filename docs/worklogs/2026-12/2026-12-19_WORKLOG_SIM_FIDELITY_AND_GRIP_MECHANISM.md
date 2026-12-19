@@ -189,3 +189,28 @@ GUI 实测：工件 z = 0.12028（实测值），四元数 (0.1026, 0.9947) 与�
 
 **GUI 实测**：ERROR/FATAL = **0**；工件 `z=0.12028`（实测值不变）、姿态四元数 (0.1026, 0.9947)（底面水平、全面贴桌）。
 全量 **599 passed**。
+
+## 14:35 可动夹爪打通：8 关节加载、gripper_controller active
+
+**为什么之前只有 6 个关节**：`sim_moveit.launch.py` 自己那份 `robot_description` 没传
+`gripper_actuated`，于是 MoveIt 侧把双指写成 **fixed**（6 关节）；它也会往 `/robot_description`
+发一份，`gz_ros2_control`（`robot_param_node: robot_state_publisher`）读到这一份 →
+夹爪命令接口不存在 → `gripper_controller` 无法激活。
+
+**改动**
+1. `sim_control.launch.py`：`gripper_actuated` 默认 **true**、`spawn_gripper_controller` 默认 **true**；
+2. `sim_moveit.launch.py`：`robot_mappings` 增加 `gripper_actuated` / `gripper_span_mm` 并声明参数；
+3. `sim_cell.launch.py`：声明并把两个参数透传给 sim_base 与 sim_moveit。
+
+**验证（重启后）**
+| 项 | 结果 |
+|---|---|
+| `Loading joint:` 次数 | **8**（含 `gripper_right/left_finger_joint`）|
+| `gripper_controller` | **active** |
+| joint_trajectory / joint_state_broadcaster | 均 **active** |
+| ERROR/FATAL | **0** |
+
+**新发现的问题（下一步）**：给 `/gripper_controller/commands` 发 `[2,2] mm` 后，
+读出**右指 30 mm（饱和）、左指 0**，两指不对称，且 `/joint_states` 采样时有时无。
+怀疑：①控制器关节顺序（配置是 right,left）与命令数组顺序一致但轴向符号相反；
+②右指轴向 `0 -1 0` 导致正命令把它推到 −y 极限。需要逐关节单独命令验证。

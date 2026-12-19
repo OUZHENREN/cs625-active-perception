@@ -150,6 +150,8 @@ def _compose(context):
             #   description_package:=eli_cs_robot_description description_file:=cs625.urdf.xacro
             "description_package": LaunchConfiguration("description_package"),
             "description_file": LaunchConfiguration("description_file"),
+            "gripper_actuated": LaunchConfiguration("gripper_actuated"),
+            "gripper_span_mm": LaunchConfiguration("gripper_span_mm"),
         }.items(),
     )
 
@@ -169,6 +171,8 @@ def _compose(context):
             # 规划侧与执行侧用同一份描述，否则 MoveIt 的 tip 和 Gazebo 的实体不是同一个。
             "description_package": LaunchConfiguration("description_package"),
             "description_file": LaunchConfiguration("description_file"),
+            "gripper_actuated": LaunchConfiguration("gripper_actuated"),
+            "gripper_span_mm": LaunchConfiguration("gripper_span_mm"),
         }.items(),
     )
 
@@ -182,6 +186,10 @@ def _compose(context):
 def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
+            DeclareLaunchArgument("gripper_actuated", default_value="true",
+                                  description="仿真夹爪可动（prismatic 0–30 mm/侧）"),
+            DeclareLaunchArgument("gripper_span_mm", default_value="240.0",
+                                  description="不可动模式下双指的固定跨距"),
             DeclareLaunchArgument(
                 "scope",
                 default_value="load",

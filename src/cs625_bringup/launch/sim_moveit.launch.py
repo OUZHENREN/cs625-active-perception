@@ -81,6 +81,12 @@ def _compose(context):
         "sim_gazebo": "false",
         "sim_ignition": "true",
         "simulation_controllers": sim_controllers_path,
+        # 2026-12-19：规划侧必须与执行侧**同一份**夹爪描述。
+        # 之前这里没传 gripper_actuated，于是 MoveIt 那份描述把双指写成 fixed（6 个关节），
+        # 而它也会往 /robot_description 发一份；gz_ros2_control 读到这一份，
+        # 就只加载 6 个关节、夹爪命令接口不存在（实测 gripper_controller 激活失败）。
+        "gripper_actuated": LaunchConfiguration("gripper_actuated").perform(context),
+        "gripper_span_mm": LaunchConfiguration("gripper_span_mm").perform(context),
     }
     semantic_mappings = {
         "name": "cs625",
@@ -180,6 +186,10 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("cs_type", default_value="cs625"),
+            # 2026-12-19：夹爪描述要与执行侧一致（可动 prismatic），否则 MoveIt 那份会把
+            # 双指写成 fixed(6 关节)，gz_ros2_control 读到它只加载 6 个关节。
+            DeclareLaunchArgument("gripper_actuated", default_value="true"),
+            DeclareLaunchArgument("gripper_span_mm", default_value="240.0"),
             DeclareLaunchArgument("tf_prefix", default_value=""),
             DeclareLaunchArgument("prefix", default_value=""),
             DeclareLaunchArgument("safety_limits", default_value="true"),
