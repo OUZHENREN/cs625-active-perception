@@ -47,6 +47,7 @@ def test_hmi_index_assets_catalog_and_jpeg_snapshot():
         assert "observe:workpiece_coarse_efficient" in phase_keys
         assert "measure:workpiece_coarse" not in phase_keys
         assert len(cat["cpp_nodes"]) == 5
+        assert len(cat["recorded_poses"]) >= 10
 
         r_state = client.get("/api/state")
         assert r_state.status_code == 200
@@ -57,7 +58,9 @@ def test_hmi_index_assets_catalog_and_jpeg_snapshot():
         assert len(data["joints_deg"]) == 6
         assert len(data["joint_efforts_nm"]) == 6
         assert len(data["joint_effort_pcts"]) == 6
-        assert data["sum_tau_limit_nm"] in (25.0, 45.0)
+        assert data["sum_tau_limit_nm"] == 25.0
+        assert data["payload_profile"] == "empty"
+        assert abs(data["payload_mass_kg"] - 6.409) < 0.01
         assert data["sum_tau_nm"] < 5.0  # disturbance torque at free-space rest must be near zero
         assert "state" in data["force_state"]
 

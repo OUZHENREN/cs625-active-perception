@@ -352,9 +352,7 @@ class PivotAdmittanceController:
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
         # Compliance yields WITH the contact reaction force (f_slot pushes workpiece away from wall)
-        # During STRAIGHTEN, add gentle +6 N back-datum seating force so negative dx perturbations settle flush!
-        fx_bias = 6.0 if self.state == ContactState.STRAIGHTEN else 0.0
-        ax = (blend * fx + fx_bias - B_x * self.v_xyz[0] - K_x * self.e_xyz[0]) / M_x
+        ax = (blend * fx - B_x * self.v_xyz[0] - K_x * self.e_xyz[0]) / M_x
         ay = (blend * fy - B_y * self.v_xyz[1] - K_y * self.e_xyz[1]) / M_y
         self.v_xyz[0] += ax * dt
         self.v_xyz[1] += ay * dt
@@ -430,19 +428,18 @@ class PivotAdmittanceController:
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.STRAIGHTEN:
-            # Smoothly rotate around workpiece pivot to 0.0 deg while gently seating flush
-            # against the vertical back datum wall (+X_slot) so negative dx perturbations settle upright!
-            rate = 1.0 / 1.2  # ~1.2 s smooth straighten
-            if abs(my) > 5.0:
-                rate *= 0.35
+            # Smoothly rotate around workpiece pivot all the way to 0.00 deg upright without pinching walls
+            rate = 1.0 / 1.15  # ~1.15 s smooth straighten
+            if abs(my) > 6.0:
+                rate *= 0.45
             self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
             s = self._straighten_progress
             eased = s * s * (3.0 - 2.0 * s)
             start_deg = getattr(self, "_tilt_at_straighten_start", self.p.bottom_play_tilt_deg)
-            self.tilt_deg = float((1.0 - eased) * start_deg + 0.3 * math.degrees(self.e_ry) * (1.0 - eased))
-            # Gentle +X back-wall datum seating when no opposing X wall force is felt
-            if f_slot[0] > -6.0:
-                self.e_xyz[0] = float(np.clip(self.e_xyz[0] + 0.004 * dt, -self.p.max_corr_x_m, self.p.max_corr_x_m))
+            self.tilt_deg = float((1.0 - eased) * start_deg + 0.20 * math.degrees(self.e_ry) * (1.0 - eased))
+            # Relax excess +X wedge-entry drift smoothly toward vertical datum center so back wall never pinches at 0 deg
+            if self.e_xyz[0] > 0.0015 or f_slot[0] < -1.5:
+                self.e_xyz[0] = float(np.clip(self.e_xyz[0] - 0.012 * dt, -self.p.max_corr_x_m, self.p.max_corr_x_m))
             if self._straighten_progress >= 1.0:
                 self.tilt_deg = 0.0
                 self.state = ContactState.SEATED

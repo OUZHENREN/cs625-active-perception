@@ -342,6 +342,42 @@ html, body {
 
 .maint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 
+/* Home Tab KWR75 Compact 6-KPI Strip */
+.ft-mini-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.ft-mini {
+  background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 4px;
+  padding: 4px 7px; display: flex; flex-direction: column; gap: 1px;
+}
+.ft-mini span { font-size: 10px; color: var(--text-muted); }
+.ft-mini strong { font-family: var(--font-mono); font-size: 13px; color: var(--text); }
+.ft-mini.warn strong { color: var(--warn); }
+.ft-mini.bad strong { color: var(--danger); }
+
+/* Full-Screen 3D Simulation Overlay inside :7800 */
+.fs-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: #060a0f; display: flex; flex-direction: column;
+}
+.fs-bar {
+  height: 48px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: nowrap;
+}
+.fs-stage {
+  position: relative; flex: 1 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.fs-stage > img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.fs-pip-col {
+  position: absolute; right: 14px; bottom: 14px; width: 290px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.fs-pip-col .cam-tile { height: 164px; background: rgba(6, 10, 15, 0.9); border-color: var(--border-strong); }
+.fs-hud-bottom {
+  position: absolute; left: 14px; bottom: 14px; display: flex; gap: 8px; flex-wrap: wrap;
+  background: rgba(8, 13, 18, 0.86); padding: 7px 12px; border-radius: 6px;
+  border: 1px solid var(--border-strong); font-family: var(--font-mono); font-size: 12px; color: #e2eaf2;
+}
+
 @media (min-width: 1800px) {
   body { font-size: 14px; }
   .workspace { padding: 14px 20px 24px; }

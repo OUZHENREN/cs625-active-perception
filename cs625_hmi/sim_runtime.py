@@ -1,13 +1,13 @@
-"""Live MuJoCo 4.1 physics runtime, dedicated single-thread OSMesa HD streamer, and Studio manager.
+"""Live MuJoCo 4.1 physics runtime, dedicated single-thread OSMesa HD streamer, and live 60 FPS Studio sync.
 
 Architecture:
   - Forces MUJOCO_GL=osmesa so headless offscreen rendering never hits WSL2/EGL context errors.
-  - All HMI offscreen rendering runs EXCLUSIVELY inside one dedicated `_render_thread` owning
-    its own private `mujoco.MjData(model)` and `mujoco.Renderer` instances (overview 960x600 HD,
-    wrist & overhead 512x320 HD, JPEG Q=90, hiding debug collision boxes).
-  - Physics/demo threads only copy lightweight `(qpos, mocap_pos, mocap_quat)` snapshots (<5 us),
-    eliminating all cross-thread OpenGL crashes and keeping live video streaming smoothly at
-    15-20 fps during the entire full-pipeline demo.
+  - One dedicated `_render_thread` owns its own private `mujoco.MjData(model)` and `mujoco.Renderer`
+    instances (1280x800 overview HD + 960x720 4:3 wrist & overhead HD) AND directly syncs the
+    in-process MuJoCo Studio Web viewer (`:8766`) at up to 60 FPS so `:8766` mirrors every frame
+    of the live `load / unload / full` simulation or real ROS 2 robot!
+  - Exact Lagrangian carried-workpiece gravity Jacobian compensation aligns `sum_delta_tau_nm` with
+    the real CS625 payload state machine (`empty 6.409 kg / 25 N·m` vs `workpiece 16.259 kg / 45 N·m`).
 """
 
 from __future__ import annotations
@@ -15,11 +15,9 @@ from __future__ import annotations
 import math
 import os
 import pathlib
-import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from collections import deque
 from typing import Any
 
@@ -37,7 +35,12 @@ from sim_mujoco.cell_env import CS625MuJoCoCell
 from sim_mujoco.digital_twin_monitor import MuJoCoDigitalTwin
 from sim_mujoco.force_control_core import AdmittanceHandGuide
 from sim_mujoco.ik_trajectory import solve_site_ik
+from sim_mujoco.recorded_poses import load_recorded_workpiece_poses
 from sim_mujoco.run_full_pipeline_demo import run_full_thesis_pipeline
+
+WORKPIECE_MASS_KG = 9.85
+EMPTY_PAYLOAD_KG = 6.409
+CARRIED_PAYLOAD_KG = 16.259
 
 
 def _map_state_to_8(state_str: str) -> str:
@@ -55,18 +58,19 @@ def _map_state_to_8(state_str: str) -> str:
 
 
 class MuJoCoSimRuntime:
-    """Thread-safe live MuJoCo cell + dedicated HD OSMesa render worker + demo & Studio manager."""
+    """Thread-safe live MuJoCo cell + dedicated HD OSMesa render worker + in-process live Studio."""
 
     def __init__(self, *, studio_port: int = 8766) -> None:
         self.studio_port = studio_port
         self._lock = threading.RLock()
         self._cell: CS625MuJoCoCell | None = None
 
-        # Dedicated single-thread render pipeline (zero cross-thread GL calls!)
+        # Dedicated single-thread render + live Studio sync pipeline
         self._state_lock = threading.Lock()
         self._render_snap: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self._state_version: int = 0
         self._rendered_version: int = -1
+        self._studio_synced_version: int = -1
         self._frames: dict[str, bytes] = {}
         self._frames_ready = threading.Event()
         self._render_stop = threading.Event()
@@ -83,6 +87,7 @@ class MuJoCoSimRuntime:
         # Live runtime state mirrored to HMI telemetry
         self.active_phase: str = "IDLE"
         self.carrying_workpiece: bool = False
+        self.payload_profile: str = "empty"  # "empty" (6.409 kg / 25 Nm) | "workpiece" (16.259 kg / 45 Nm)
         self.obstacle_visible: bool = False
         self.gripper_span_mm: float = 240.0
         self.gripper_history: deque[tuple[float, float]] = deque(maxlen=240)
@@ -119,14 +124,19 @@ class MuJoCoSimRuntime:
         self._demo_thread: threading.Thread | None = None
         self._demo_stop = threading.Event()
         self.demo_running: bool = False
+        self.demo_scope: str = "load"
         self.demo_last_result: dict[str, Any] | None = None
         self._hand_guide = AdmittanceHandGuide()
 
-        # Standalone MuJoCo Studio Web subprocess manager
-        self._studio_proc: subprocess.Popen | None = None
-        self._studio_probe_ts: float = 0.0
-        self._studio_probe_ok: bool = False
+        # In-process live 60 FPS MuJoCo Studio Web viewer handle (:8766)
+        self._studio_lock = threading.RLock()
+        self._studio_handle = None
+        self._studio_model_set: bool = False
         self._event_cb = None
+
+    @property
+    def payload_mass_kg(self) -> float:
+        return CARRIED_PAYLOAD_KG if self.payload_profile == "workpiece" else EMPTY_PAYLOAD_KG
 
     def set_event_callback(self, cb) -> None:
         self._event_cb = cb
@@ -167,14 +177,26 @@ class MuJoCoSimRuntime:
                 opt.geomgroup[:] = 0
                 opt.geomgroup[0] = 1  # floor / tables / dynamic obstacles
                 opt.geomgroup[2] = 1  # crisp visual STL meshes (hide debug collision hulls)
-                last_t = time.monotonic()
+                last_jpeg_t = 0.0
+                last_fps_t = time.monotonic()
 
                 while not self._render_stop.is_set():
                     with self._state_lock:
                         ver = self._state_version
                         snap = self._render_snap
-                    if snap is None or ver == self._rendered_version:
-                        time.sleep(0.025)
+                    if snap is None:
+                        time.sleep(0.02)
+                        continue
+
+                    need_studio = False
+                    with self._studio_lock:
+                        h_st = self._studio_handle
+                        if h_st is not None and (not self._studio_model_set or ver != self._studio_synced_version):
+                            need_studio = True
+
+                    need_jpeg = ver != self._rendered_version and (time.monotonic() - last_jpeg_t) >= 0.055
+                    if not need_jpeg and not need_studio:
+                        time.sleep(0.015)
                         continue
 
                     qpos, mpos, mquat = snap
@@ -184,45 +206,57 @@ class MuJoCoSimRuntime:
                         rdata.mocap_quat[:] = mquat
                     mujoco.mj_forward(model, rdata)
 
-                    # 1. Crisp 1280x800 HD overview 3D scene (4K HiDPI friendly)
-                    r_main.update_scene(rdata, camera=self._overview_cam, scene_option=opt)
-                    rgb_ov = r_main.render()
-                    ok_ov, b_ov = cv2.imencode(
-                        ".jpg", cv2.cvtColor(rgb_ov, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92]
-                    )
+                    # Push live physics directly into in-process 60 FPS MuJoCo Studio (:8766)
+                    if need_studio:
+                        with self._studio_lock:
+                            h_st = self._studio_handle
+                            if h_st is not None:
+                                try:
+                                    if not self._studio_model_set:
+                                        h_st.set_model(model, data=rdata)
+                                        self._studio_model_set = True
+                                    else:
+                                        h_st.sync(model, rdata)
+                                    self._studio_synced_version = ver
+                                except Exception:
+                                    pass
 
-                    # 2. Crisp 640x400 wrist PS800-E1 camera
-                    r_cam.update_scene(rdata, camera="wrist_rgbd", scene_option=opt)
-                    rgb_w = r_cam.render()
-                    ok_w, b_w = cv2.imencode(
-                        ".jpg", cv2.cvtColor(rgb_w, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
-                    )
+                    if need_jpeg:
+                        r_main.update_scene(rdata, camera=self._overview_cam, scene_option=opt)
+                        rgb_ov = r_main.render()
+                        ok_ov, b_ov = cv2.imencode(
+                            ".jpg", cv2.cvtColor(rgb_ov, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92]
+                        )
 
-                    # 3. Crisp 640x400 overhead USB camera
-                    r_cam.update_scene(rdata, camera="overhead_usb", scene_option=opt)
-                    rgb_o = r_cam.render()
-                    ok_o, b_o = cv2.imencode(
-                        ".jpg", cv2.cvtColor(rgb_o, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
-                    )
+                        r_cam.update_scene(rdata, camera="wrist_rgbd", scene_option=opt)
+                        rgb_w = r_cam.render()
+                        ok_w, b_w = cv2.imencode(
+                            ".jpg", cv2.cvtColor(rgb_w, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+                        )
 
-                    new_frames = dict(self._frames)
-                    if ok_ov:
-                        new_frames["overview"] = b_ov.tobytes()
-                    if ok_w:
-                        new_frames["wrist"] = b_w.tobytes()
-                    if ok_o:
-                        new_frames["overhead"] = b_o.tobytes()
-                    self._frames = new_frames
-                    self._rendered_version = ver
-                    self._frames_ready.set()
+                        r_cam.update_scene(rdata, camera="overhead_usb", scene_option=opt)
+                        rgb_o = r_cam.render()
+                        ok_o, b_o = cv2.imencode(
+                            ".jpg", cv2.cvtColor(rgb_o, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+                        )
 
-                    now = time.monotonic()
-                    dt = now - last_t
-                    if dt > 1e-3:
-                        self._render_fps = round(min(30.0, 1.0 / dt), 1)
-                    last_t = now
-                    # Cap render loop to ~18 fps to keep CPU cool while staying silky smooth
-                    time.sleep(0.03)
+                        new_frames = dict(self._frames)
+                        if ok_ov:
+                            new_frames["overview"] = b_ov.tobytes()
+                        if ok_w:
+                            new_frames["wrist"] = b_w.tobytes()
+                        if ok_o:
+                            new_frames["overhead"] = b_o.tobytes()
+                        self._frames = new_frames
+                        self._rendered_version = ver
+                        self._frames_ready.set()
+
+                        now = time.monotonic()
+                        dt = now - last_fps_t
+                        if dt > 1e-3:
+                            self._render_fps = round(min(30.0, 1.0 / dt), 1)
+                        last_fps_t = now
+                        last_jpeg_t = now
             except Exception as exc:  # noqa: BLE001
                 self._emit("WARN", f"MuJoCo 离屏渲染线程异常: {exc}")
             finally:
@@ -236,7 +270,37 @@ class MuJoCoSimRuntime:
         self._render_thread = threading.Thread(target=_render_loop, name="mujoco-osmesa-render", daemon=True)
         self._render_thread.start()
 
+    def _compute_payload_compensated_delta_tau(self, cell: CS625MuJoCoCell) -> float:
+        """Compute true external disturbance torque sum|Delta tau| matching CS625 empty/workpiece payload compensation."""
+        qcon = cell.data.qfrc_constraint[cell.arm_dof_idx].copy()
+        if self.payload_profile == "workpiece" or self.carrying_workpiece:
+            # Subtract the gravitational torque of the carried 9.85 kg workpiece supported by the fingers
+            # (equivalent to Elite CS625 `set_payload --profile workpiece` 16.259 kg gravity feedforward).
+            jacp = np.zeros((3, cell.model.nv), dtype=float)
+            jacr = np.zeros((3, cell.model.nv), dtype=float)
+            wp_com = cell.data.xipos[cell.mod_bid].copy()
+            grip_bid = int(cell.model.site_bodyid[cell.tcp_sid])
+            mujoco.mj_jac(cell.model, cell.data, jacp, jacr, wp_com, grip_bid)
+            tau_wp_grav = jacp[:, cell.arm_dof_idx].T @ np.array([0.0, 0.0, -WORKPIECE_MASS_KG * 9.81])
+            denom = float(np.dot(tau_wp_grav, tau_wp_grav))
+            if denom > 1e-6:
+                # Project onto vertical workpiece-gravity direction in [0, 1] so setting down on table/slot floor
+                # smoothly drops supported fraction to 0 without introducing fake inverse torque!
+                alpha_supported = float(np.clip(np.dot(qcon, tau_wp_grav) / denom, 0.0, 1.0))
+                qcon = qcon - alpha_supported * tau_wp_grav
+        return round(float(np.sum(np.abs(qcon))), 2)
+
     def _sync_telemetry_locked(self, cell: CS625MuJoCoCell, info: dict[str, Any] | None = None) -> None:
+        if info:
+            if "phase" in info and info["phase"]:
+                self.active_phase = str(info["phase"])
+            if "carrying" in info:
+                self.carrying_workpiece = bool(info["carrying"])
+            if "payload_profile" in info and info["payload_profile"] in ("empty", "workpiece"):
+                self.payload_profile = str(info["payload_profile"])
+            elif "carrying" in info:
+                self.payload_profile = "workpiece" if self.carrying_workpiece else "empty"
+
         q = cell.get_arm_joints()
         self.joints_deg = [round(math.degrees(float(v)), 2) for v in q]
 
@@ -244,10 +308,7 @@ class MuJoCoSimRuntime:
         bias_tau = cell.data.qfrc_bias[cell.arm_dof_idx]
         total_tau = np.maximum(np.abs(act_tau), np.abs(bias_tau))
         self.joint_efforts_nm = [round(float(v), 2) for v in total_tau]
-
-        # Generalized contact/constraint disturbance torque (0 N·m at free-space rest)
-        contact_tau = np.abs(cell.data.qfrc_constraint[cell.arm_dof_idx])
-        self.sum_delta_tau_nm = round(float(np.sum(contact_tau)), 2)
+        self.sum_delta_tau_nm = self._compute_payload_compensated_delta_tau(cell)
 
         tcp_p, _ = cell.get_tcp_pose()
         piv_p, _ = cell.get_pivot_pose()
@@ -275,10 +336,6 @@ class MuJoCoSimRuntime:
         self.ft_stats_buf.append([round(float(v), 3) for v in w])
 
         if info:
-            if "phase" in info and info["phase"]:
-                self.active_phase = str(info["phase"])
-            if "carrying" in info:
-                self.carrying_workpiece = bool(info["carrying"])
             if "obstacle_detected" in info:
                 self.obstacle_visible = bool(info["obstacle_detected"])
             if "contact_state" in info:
@@ -307,7 +364,7 @@ class MuJoCoSimRuntime:
         return self._frames.get(cam, self._frames.get("overview", b""))
 
     def sync_from_ros_joints(self, q_rad: np.ndarray, span_mm: float = 240.0) -> None:
-        """Mirror live ROS 2 joint angles into the MuJoCo digital twin renderer."""
+        """Mirror live ROS 2 joint angles into the MuJoCo digital twin renderer AND live Studio :8766."""
         cell = self._ensure_cell()
         with self._lock:
             q_f = float(np.clip((span_mm - 240.0) / 2000.0, 0.0, 0.030))
@@ -374,46 +431,80 @@ class MuJoCoSimRuntime:
                     cell.data.ctrl[cell.arm_act_idx] = ik.q
                     cell.step_physics(10)
                     q_cur = ik.q
-            self._sync_telemetry_locked(cell, {"phase": "hand_guide", "ext_wrench": w_push.tolist()})
+            self._sync_telemetry_locked(cell, {"phase": "hand_guide", "ext_wrench": w_push.tolist(), "payload_profile": "empty"})
             return {"ok": True, "tcp_xyz_m": self.tcp_xyz_m, "virtual_wall_clamped": clamped_any}
 
-    def start_full_demo(self, *, speed_rad_s: float = 0.50, inject_obstacle: bool = True) -> bool:
+    def start_full_demo(
+        self,
+        *,
+        scope: str = "load",
+        speed_rad_s: float = 0.50,
+        inject_obstacle: bool = True,
+        pose_id: str | None = None,
+    ) -> bool:
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        wp_pose_world = None
+        pose_label = "默认离位扰动 (+45/-35 mm, +18°)"
+        if pose_id and pose_id != "default":
+            for rec in load_recorded_workpiece_poses():
+                if rec["id"] == pose_id:
+                    wp_pose_world = (rec["translation"], rec["quaternion"])
+                    pose_label = f"实拍位姿 {rec['label']}"
+                    break
+
         with self._lock:
             if self.demo_running:
                 return False
             self.demo_running = True
+            self.demo_scope = scope
             self._demo_stop.clear()
             self.demo_last_result = None
+            self.payload_profile = "empty"
+            self.carrying_workpiece = False
             self.force_state.update({"state": "APPROACH", "depth_mm": 0.0, "theta_deg": 0.0, "state_since": time.time()})
+
+        scope_zh = {"load": "装入", "unload": "取出", "full": "全流程（装入→取出）"}[scope]
 
         def _worker() -> None:
             cell = self._ensure_cell()
-            self._emit("INFO", f"开始 MuJoCo 端到端可视化仿真演示（转运速度 {speed_rad_s:.2f} rad/s，动态障碍={inject_obstacle}）")
+            self._emit("INFO", f"开始 MuJoCo {scope_zh} 仿真演示（{pose_label}，转运 {speed_rad_s:.2f} rad/s）")
 
             def _on_step(c: CS625MuJoCoCell, info: dict[str, Any]) -> None:
                 with self._lock:
                     self._sync_telemetry_locked(c, info)
-                time.sleep(0.018)  # smooth visual pacing (~55 steps/s -> 18 fps live video)
+                time.sleep(0.016)  # ~60 steps/s -> live 60 FPS Studio + ~18 fps HD web stream
 
             try:
                 res = run_full_thesis_pipeline(
+                    scope=scope,
+                    workpiece_pose_world=wp_pose_world,
                     inject_obstacle=inject_obstacle,
                     inject_slot_perturbation=True,
                     transit_speed_rad_s=speed_rad_s,
                     existing_cell=cell,
                     on_step=_on_step,
                     stop_event=self._demo_stop,
-                    save_report=True,
+                    save_report=(scope == "load" and wp_pose_world is None),
                 )
                 with self._lock:
                     self.demo_last_result = res
                     self.active_phase = "DONE" if res.get("passed") else "IDLE"
+                    self.payload_profile = "empty"
+                    self.carrying_workpiece = False
                     self._sync_telemetry_locked(cell)
                 if res.get("passed"):
-                    self._emit(
-                        "INFO",
-                        f"仿真全流程完成：周期 {res['total_sim_cycle_s']} s | NBV {res['nbv']['pos_err_mm']} mm / {res['nbv']['yaw_err_deg']}° | 深度 {res['insert_depth_mm']} mm | 峰值 Fz {res['insert_peak_fz_n']} N",
-                    )
+                    if scope == "unload":
+                        u = res["unload"]
+                        self._emit("INFO", f"仿真取出完成：耗时 {u['unload_time_s']} s | 放回偏差 {u['place_xy_err_mm']} mm | 竖直度 {u['place_upright_deg']}°")
+                    elif scope == "full":
+                        u = res["unload"]
+                        self._emit("INFO", f"仿真全流程完成：总周期 {res['total_sim_cycle_s']} s | 插深 {res['insert_depth_mm']} mm | 倾角 {res['final_tilt_deg']}° | 取出放回偏差 {u['place_xy_err_mm']} mm")
+                    else:
+                        self._emit(
+                            "INFO",
+                            f"仿真装入完成：周期 {res['total_sim_cycle_s']} s | NBV {res['nbv']['pos_err_mm']} mm / {res['nbv']['yaw_err_deg']}° | 深度 {res['insert_depth_mm']} mm | 倾角 {res['final_tilt_deg']}°",
+                        )
                 else:
                     self._emit("WARN", f"仿真演示中止或未达标: {res.get('reason', res.get('insert_state'))}")
             except Exception as exc:  # noqa: BLE001
@@ -454,56 +545,47 @@ class MuJoCoSimRuntime:
                 "frames": self.ft_frames,
             }
 
-    # --- Standalone MuJoCo Studio Web (:8766) process management ---
-    def _probe_studio_http(self) -> bool:
-        try:
-            r = urllib.request.urlopen(f"http://127.0.0.1:{self.studio_port}/", timeout=0.35)
-            return r.status == 200
-        except Exception:
-            return False
-
+    # --- In-Process Live 60 FPS MuJoCo Studio Web (:8766) directly synced to running simulation! ---
     def is_studio_running(self) -> bool:
-        now = time.monotonic()
-        if (now - self._studio_probe_ts) < 2.0:
-            if self._studio_proc is not None and self._studio_proc.poll() is not None:
-                self._studio_probe_ok = False
-            return self._studio_probe_ok
-        self._studio_probe_ts = now
-        self._studio_probe_ok = self._probe_studio_http()
-        return self._studio_probe_ok
+        with self._studio_lock:
+            return self._studio_handle is not None
 
     def start_studio(self, use_ros2: bool = False) -> dict[str, Any]:
-        if self._probe_studio_http():
-            self._studio_probe_ok = True
-            self._studio_probe_ts = time.monotonic()
-            return {"ok": True, "running": True, "url": f"http://127.0.0.1:{self.studio_port}/"}
-        cmd = [sys.executable, str(REPO_ROOT / "sim_mujoco" / "digital_twin_monitor.py"), "--port", str(self.studio_port)]
-        if use_ros2:
-            cmd.append("--ros2")
-        self._studio_proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(32):
-            time.sleep(0.25)
-            if self._probe_studio_http():
-                self._studio_probe_ok = True
-                self._studio_probe_ts = time.monotonic()
-                self._emit("INFO", f"独立 MuJoCo Studio 3D 窗口已就绪: http://127.0.0.1:{self.studio_port}/")
+        self._ensure_cell()
+        with self._studio_lock:
+            if self._studio_handle is not None:
                 return {"ok": True, "running": True, "url": f"http://127.0.0.1:{self.studio_port}/"}
-            if self._studio_proc.poll() is not None:
-                self._studio_probe_ok = False
-                return {"ok": False, "running": False, "error": "MuJoCo Studio 进程提前退出"}
-        self._studio_probe_ok = False
-        return {"ok": False, "running": False, "error": "MuJoCo Studio 启动超时"}
+            try:
+                from mujoco.studio import launch_web, viewer_protocol
+
+                cfg = viewer_protocol.ViewerConfig(
+                    title="CS625 实时 3D 数字孪生",
+                    gfx="web",
+                    http_port=self.studio_port,
+                    private=True,
+                    open_browser=False,
+                )
+                handle = launch_web.launch(cfg)
+                self._studio_handle = handle
+                self._studio_model_set = False
+                self._studio_synced_version = -1
+                self._emit("INFO", f"独立 3D 窗口已直连实时物理流（60 FPS 同步）: http://127.0.0.1:{self.studio_port}/")
+                return {"ok": True, "running": True, "url": f"http://127.0.0.1:{self.studio_port}/"}
+            except Exception as exc:  # noqa: BLE001
+                self._studio_handle = None
+                return {"ok": False, "running": False, "error": f"MuJoCo Studio 启动失败: {exc}"}
 
     def stop_studio(self) -> dict[str, Any]:
-        if self._studio_proc is not None and self._studio_proc.poll() is None:
-            self._studio_proc.terminate()
+        with self._studio_lock:
+            h = self._studio_handle
+            self._studio_handle = None
+            self._studio_model_set = False
+            self._studio_synced_version = -1
+        if h is not None:
             try:
-                self._studio_proc.wait(timeout=3)
+                h.close()
             except Exception:
-                self._studio_proc.kill()
-        self._studio_proc = None
-        self._studio_probe_ok = False
-        self._studio_probe_ts = time.monotonic()
+                pass
         return {"ok": True, "running": False}
 
     def close(self) -> None:

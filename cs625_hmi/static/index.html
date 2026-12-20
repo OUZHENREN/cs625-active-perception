@@ -158,12 +158,16 @@
               </div>
 
               <div class="btn-row">
-                <button class="btn btn-primary" id="btnStartDemo">运行仿真演示</button>
-                <button class="btn btn-danger-outline" id="btnStopDemo">停止演示</button>
+                <select class="input-ctrl" id="recordedPoseSel" style="width:230px;" title="选择仿真工件初始摆放位姿（含全部真机实拍位姿）">
+                  <option value="default">默认离位 (+45/-35 mm, +18°)</option>
+                </select>
+                <button class="btn btn-primary" id="btnStartDemo">运行装入演示</button>
+                <button class="btn btn-danger-outline" id="btnStopDemo">停止</button>
                 <button class="btn" id="btnToggleObstacle">注入障碍</button>
-                <button class="btn" id="btnLaunchStudioTop" style="margin-left:auto;">启动独立 3D 窗口</button>
+                <button class="btn" id="btnFullscreen3d" style="margin-left:auto;">全屏 3D</button>
+                <button class="btn" id="btnLaunchStudioTop" title="打开支持鼠标自由旋转缩放的 60 FPS 独立 WebGL 窗口">自由旋转窗 :8766</button>
               </div>
-              <div class="muted mono" id="demoSummaryLine">点击“运行仿真演示”即可在上方主视口与双相机画面中实时观看全流程运动。</div>
+              <div class="muted mono" id="demoSummaryLine">切换左侧“任务范围”（装入/取出/全流程）与“实拍位姿”后点击运行，:8766 独立窗同步 60 FPS 动态播放。</div>
             </div>
 
             <div class="card">
@@ -188,13 +192,31 @@
 
               <div class="sumtau-bar">
                 <div class="form-inline">
-                  <span style="font-size:11px; font-weight:600;">Σ|Δτ| 扰动力矩预警</span>
-                  <span class="mono" style="font-size:11px;" id="sumTauReadout">0.0 / 25.0 N·m</span>
+                  <span style="font-size:11px; font-weight:600;" id="sumTauLabel">Σ|Δτ| 扰动力矩 · 空载 6.41 kg</span>
+                  <span class="mono" style="font-size:11px;" id="sumTauReadout">0.0 / 25 N·m (0%)</span>
                 </div>
                 <div class="bar-track"><div class="bar-fill ok" id="sumTauFill" style="width:0%;"></div></div>
               </div>
 
               <div class="effort-grid" id="effortMiniGrid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>KWR75 六维力实时指标</h3>
+                <div class="btn-row">
+                  <span class="pill" id="homeFtTarePill">未归零</span>
+                  <button class="btn btn-sm" id="btnHomeFtTare">归零</button>
+                </div>
+              </div>
+              <div class="ft-mini-grid">
+                <div class="ft-mini" id="homeFtFx"><span>Fx 侧向力 (N)</span><strong>0.0</strong></div>
+                <div class="ft-mini" id="homeFtFy"><span>Fy 横向力 (N)</span><strong>0.0</strong></div>
+                <div class="ft-mini" id="homeFtFz"><span>Fz 轴向力 (N)</span><strong>0.0</strong></div>
+                <div class="ft-mini" id="homeFtMy"><span>My 枢轴俯仰 (N·m)</span><strong>0.00</strong></div>
+                <div class="ft-mini" id="homeFtFnorm"><span>|F| 合力 (N)</span><strong>0.0</strong></div>
+                <div class="ft-mini" id="homeFtMnorm"><span>|M| 合力矩 (N·m)</span><strong>0.00</strong></div>
+              </div>
             </div>
 
             <div class="card">
@@ -587,8 +609,56 @@
             </table>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>真机实拍工件位姿批量回放验收</h3>
+            <span class="pill pill-info" id="recPosesSummaryPill">等待批量报告</span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr><th>实拍样本</th><th>原始位姿偏差</th><th>NBV 误差</th><th>抬升 (mm)</th><th>落深 (mm)</th><th>终态倾角 (°)</th><th>周期 (s)</th><th>结果</th></tr>
+            </thead>
+            <tbody id="recPosesBenchBody"></tbody>
+          </table>
+        </div>
       </section>
     </main>
+  </div>
+
+  <!-- Full-Screen 3D Simulation Overlay inside :7800 -->
+  <div class="fs-overlay hidden" id="fsOverlay">
+    <div class="fs-bar">
+      <div class="btn-row">
+        <span class="brand-mark">CS625</span>
+        <strong>全屏 3D 实时仿真演示</strong>
+        <div class="seg-group" id="fsScopeGroup">
+          <button class="seg-btn active" data-scope="load">装入</button>
+          <button class="seg-btn" data-scope="unload">取出</button>
+          <button class="seg-btn" data-scope="full">全流程</button>
+        </div>
+        <select class="input-ctrl" id="fsPoseSel" style="width:240px;"></select>
+        <button class="btn btn-primary" id="btnFsStartDemo">运行装入演示</button>
+        <button class="btn btn-danger-outline" id="btnFsStopDemo">停止</button>
+      </div>
+      <div class="btn-row">
+        <div class="seg-group" id="fsCamGroup">
+          <button class="seg-btn active" data-cam="overview">全局 3D</button>
+          <button class="seg-btn" data-cam="wrist">腕部相机</button>
+          <button class="seg-btn" data-cam="overhead">顶置相机</button>
+        </div>
+        <button class="btn" id="btnFsOpenStudio">自由旋转窗 :8766</button>
+        <button class="btn btn-danger-outline" id="btnFsExit">退出全屏</button>
+      </div>
+    </div>
+    <div class="fs-stage">
+      <img id="fsMainImg" src="/snapshot/sim/overview" alt="全屏 3D 视口" />
+      <div class="fs-hud-bottom" id="fsHudBottom">阶段 IDLE · 空载 6.41 kg · Σ|Δτ|=0.0/25 N·m · Fz=0.0 N · My=0.00 N·m</div>
+      <div class="fs-pip-col">
+        <div class="cam-tile" id="fsTileWrist"><img id="fsWristImg" src="/snapshot/sim/wrist" alt="腕部画中画" /><span class="cam-tag">腕部 PS800-E1</span></div>
+        <div class="cam-tile" id="fsTileOverhead"><img id="fsOverheadImg" src="/snapshot/sim/overhead" alt="顶置画中画" /><span class="cam-tag">顶置 USB</span></div>
+      </div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

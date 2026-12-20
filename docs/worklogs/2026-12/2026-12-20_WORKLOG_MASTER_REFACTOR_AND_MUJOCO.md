@@ -126,3 +126,22 @@
   - `.vscode/tasks.json` 精简归组为 10 项高频任务（保留 `[工具] DSH 启动/打开界面`），同步更新 `docs/README.md` 与 `docs/reference/real_transfer_and_speedup_guide.md`。
 - **实机浏览器全页目视验收**：
   - 实启 `:7800` 与 `:8766`，在内置浏览器逐页核验全部 5 个工作区、动态 3D 演示、导纳推力测试、轨迹碰撞预演、`:8766` 60 FPS Studio 及深浅主题切换（零控制台错误、零 404），并现场修平顶栏单行排版、`valid_points` 读数、`Σ|Δτ|` 约束力矩计算与预演限位判定 5 处细节。
+
+
+## 23:25 4K/2K 画质、垂直抓取、0° 转正、取出/全流程、负载力矩补偿与 16 组实拍位姿批量回放收口
+
+针对所有者实际试跑与 `/grill-me` 对齐后的逐项细节反馈，完成最后一轮工程与物理精度收口：
+
+- **独立单线程 OSMesa 高清渲染 + 4K HiDPI + 真机 2K 相机原分辨率直通**：
+  - `cs625_hmi/__init__.py`、`server.py`、`sim_runtime.py`、`sim_mujoco/cell_env.py` 强制 `MUJOCO_GL=osmesa` 并改为单一渲染线程 + 独立 `MjData` 副本，彻底根治演示线程跨线程 `EGLDisplay_pointer` 崩溃与画面定格；
+  - 离屏画幅升至 `1280×800`（主视口）与 `960×720`（4:3 腕部/顶置双相机），全部 Canvas 补齐 `devicePixelRatio` 4K 高分屏倍率，CSS 补 `≥1800px` 4K 宽屏三栏版式；`ros_bridge.py` 接入真实 `/io_and_status_controller/{safety_mode,robot_mode}` 与相机超时判离线，放开真机彩色流直通上限至 `2560px`（`1280×960` / 2K 不降采样）。
+- **物理工艺对齐真机（垂直抓取、0.00° 垂直背壁转正、完整取出与全流程）**：
+  - `sim_mujoco/run_full_pipeline_demo.py` 改为高净空顶部垂直进入抓取（`hover_z ≥ 0.72 m` 垂直对正后纯竖直下降）并补齐夹爪 `240↔292 mm` 展开/闭合逐帧物理回调；
+  - `sim_mujoco/geometry_extract.py` 将插槽基准背壁改为严格 `0.0°` 竖直基准面 + 顶部 `35 mm` 入口倒角，`force_control_core.py` 去掉末段推壁偏置并完整执行 `0.0°` 稳态保持；
+  - 补齐物理「取出（`unload`）」与「全流程（`full`：装入→取出）」并联动控制台「任务范围」：实测 `load` 落深 `451.5 mm / 倾角 0.00°`（`49.97 s`）、`unload` `34.24 s` 放回台面、`full` 总周期 `79.74 s` 全部通过。
+- **空载/带件负载重力补偿对齐 + 首页六维力实时指标 + `:8766` 实时 60 FPS 同步与全屏 3D**：
+  - 按 `set_payload` 空载（`6.409 kg / 25 N·m`）与带件（`16.259 kg / 45 N·m`）切换状态，通过 MuJoCo 雅可比 `J_wp^T [0,0,-9.85g]` 实时扣除已携带 9.85 kg 工件自重传回关节的重力矩，平滑带件抬升时 `Σ|Δτ|` 由 `193.7 N·m` 准确回落至 `0.1 / 45 N·m`；
+  - `:8766` MuJoCo Studio 改为进程内直连实时物理流（60 FPS 随演示同步播放），同时在 `:7800` 内新增「全屏 3D 演示」覆盖层（带画中画双相机与悬浮力控 HUD）及首页 KWR75 常用六维力实时指标卡片（`Fx / Fy / Fz / My / |F| / |M|` + 快速归零）。
+- **16 组真机实拍工件位姿接入与全批次验收 + 首轮上机分级核对清单**：
+  - 新增 `sim_mujoco/recorded_poses.py` 与 `sim_mujoco/benchmarks/run_recorded_poses_suite.py`，从 `runtime/measurements/` 去重加载 16 组 `-34.1°` 至 `+33.5°` 真机实拍位姿（含 `workpiece_latest`），离线全批次跑通 **`16/16 (100.0%)`**，NBV 误差 `0.55–1.76 mm / 0.00–0.04°`，全部落深 `451.5 mm` 且终态倾角 **`0.00°`**，并接入控制台下拉选择与 05 页验收表；
+  - 在 `docs/reference/real_transfer_and_speedup_guide.md` 第 7 节补齐明晚上机 4 步分级跑通核对清单。

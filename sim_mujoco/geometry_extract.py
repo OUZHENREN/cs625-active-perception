@@ -869,35 +869,46 @@ def add_cell_environment(
     x_front_bot = -0.0762 - cx
     z_floor = -0.4615
 
-    # Back wall (+X): narrow 1.8 mm clearance at bottom (X=+3.1 mm) widening slightly upward
-    # to +10.5 mm at top mouth (matching measured 1.0->14.3 mm wedge profile in cs625_task_scene.yaml)
-    # so -10 deg entry clears cleanly while constant -10 deg straight dive jams near bottom!
+    # Back datum wall (+X): strictly VERTICAL (0.0 deg!) main guide face from Z=-460 to Z=-40 mm
+    # so the seated workpiece straightens cleanly to 0.00 deg without leaning on a tilted wall,
+    # plus a 35 mm top mouth chamfer (Z=-40..-5 mm, +3.1 mm -> +11.0 mm) that clears -10 deg entry!
     z_top_w = -0.010
     z_bot_w = -0.460
+    z_chamfer_split = -0.042
     wall_thick = 0.018
-    x_back_bot = +0.0013 + cx          # +3.1 mm at z = -460 mm (1.8 mm clearance when straightened)
-    x_back_top = +0.0105               # +10.5 mm at z = -10 mm (clears -10 deg entry X_max=+8.3 mm)
-    dx_b = x_back_top - x_back_bot     # +7.4 mm -> top leans toward +X -> +Ry rotation!
+    x_back_bot = +0.0013 + cx          # +3.1 mm vertical datum face (1.8 mm clearance at 0.0 deg)
+    x_back_top = +0.0110               # +11.0 mm at top mouth (clears -10 deg entry X_max=+8.3 mm)
     dz_w = z_top_w - z_bot_w           # 0.450 m
-    len_b = math.hypot(dx_b, dz_w)
-    ry_back = math.atan2(dx_b, dz_w)   # +0.94 deg
-    mid_xb = 0.5 * (x_back_top + x_back_bot) + 0.5 * wall_thick * math.cos(ry_back)
-    mid_zb = 0.5 * (z_top_w + z_bot_w) - 0.5 * wall_thick * math.sin(ry_back)
-    wb = slot_body.add_geom()
-    wb.name = "slot_wall_back"
-    wb.type = mujoco.mjtGeom.mjGEOM_BOX
-    wb.pos = [mid_xb, 0.5 * (y_lo + y_hi), mid_zb]
-    wb.quat = rpy_to_wxyz([0.0, ry_back, 0.0])
-    wb.size = [0.5 * wall_thick, 0.5 * (y_hi - y_lo) + 0.020, 0.5 * len_b]
-    wb.group = 3
-    wb.mass = 0.0
-    wb.contype = 1
-    wb.conaffinity = 6
-    wb.condim = 3
-    wb.friction = list(fric)
-    wb.solref = list(solref)
-    wb.solimp = list(solimp)
-    wb.material = "collision_debug_mat"
+
+    # Vertical main back datum wall (0.0 deg!)
+    _add_box_geom(
+        slot_body, "slot_wall_back",
+        (x_back_bot, y_lo - 0.020, z_bot_w),
+        (x_back_bot + wall_thick, y_hi + 0.020, z_chamfer_split),
+        contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
+    )
+    # Top mouth chamfer (+3.1 mm at Z=-42 mm widening to +11.0 mm at Z=-5 mm)
+    dx_ch = x_back_top - x_back_bot
+    dz_ch = (-0.005) - z_chamfer_split
+    len_ch = math.hypot(dx_ch, dz_ch)
+    ry_ch = math.atan2(dx_ch, dz_ch)
+    mid_xch = 0.5 * (x_back_top + x_back_bot) + 0.5 * wall_thick * math.cos(ry_ch)
+    mid_zch = 0.5 * ((-0.005) + z_chamfer_split) - 0.5 * wall_thick * math.sin(ry_ch)
+    wch = slot_body.add_geom()
+    wch.name = "slot_wall_back_chamfer"
+    wch.type = mujoco.mjtGeom.mjGEOM_BOX
+    wch.pos = [mid_xch, 0.5 * (y_lo + y_hi), mid_zch]
+    wch.quat = rpy_to_wxyz([0.0, ry_ch, 0.0])
+    wch.size = [0.5 * wall_thick, 0.5 * (y_hi - y_lo) + 0.020, 0.5 * len_ch]
+    wch.group = 3
+    wch.mass = 0.0
+    wch.contype = 1
+    wch.conaffinity = 6
+    wch.condim = 3
+    wch.friction = list(fric)
+    wch.solref = list(solref)
+    wch.solimp = list(solimp)
+    wch.material = "collision_debug_mat"
 
     # Bottom stop floor (Z = -0.4615)
     _add_box_geom(

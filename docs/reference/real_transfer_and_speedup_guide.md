@@ -149,3 +149,48 @@ install/cs625_target_perception/lib/cs625_target_perception/test_fast_cad_icp_cp
    ```
 3. **启动 C++17 60 fps 观测节点与背景采集**：运行 `ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args -p device_index:=0 -p homography_yaml:=config/real/overhead_usb_homography.yaml`，清空转运走廊后调用 `/overhead_usb/capture_background` 采集参考背景，检查 `/overhead_usb/workpiece_coarse_pose` 与 `/overhead_usb/obstacle_alert` 刷新频率是否稳定 ≥ 30–60 Hz。
 4. **接入闭环 NBV 与动态避障**：工件不再需要摆放于固定小范围内——粗定位直接将工件 $(x, y, \text{yaw})$ 注入 `fast_cad_icp_node` 与局部 6-DOF NBV 候选生成器，机械臂仅用 2 个腕部精选视角即可在 4–5 s 内完成毫米级精配准；跨桌转运时若走廊内出现手部/工具等异物，障碍告警立即触发抬高绕行或暂停。
+
+---
+
+## 7. 首轮真机分级跑通核对清单（推荐上机顺序，零盲动）
+
+按以下 4 步逐级推进；任一步异常立即中止并按第 2 节恢复，**暂不开启 `>0.20 rad/s` 提速与带件实插**，直至第 1–4 步全部过关。
+
+### 第 1 步：只读联调与实时监控（不动臂）
+```bash
+source scripts/source_dev_env.sh --full
+python3 scripts/control_health.py
+python3 scripts/preflight_motion.py
+# 另开终端启动真机模式控制台（打开 http://127.0.0.1:7800，检查顶栏四灯全绿、驱动通道 3/3、腕部相机与六维力实时刷新）
+python3 -m cs625_hmi.server --source ros2 --port 7800
+```
+- **验收**：四项健康全 `True`；控制台 `Σ|Δτ|` 静止空载 `< 3 N·m`、`★ J4 腕1` 在安全占比内；手动轻碰末端时首页 `Fx/Fy/Fz/My` 立刻响应；可选另开终端启动 `ros2 launch cs625_bringup cs625_cpp_realtime.launch.py execute:=false kwr75_port:=/dev/ttyUSB0 usb_device:=-1` 对照观测 C++17 `fast_cad_icp_node` 与 `measure_object.py` 定位偏差（`< 1 mm` 后再切换主流程调用）。
+
+### 第 2 步：真机控制延迟与薄壁接触刚度实测（微小幅度，需操作者在场）
+```bash
+source scripts/source_dev_env.sh --full
+python3 scripts/ft_latency_probe.py --dry-run
+# 确认参数无误且周边清空后实测：
+python3 scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv
+python3 scripts/ft_contact_test.py --profile identify
+```
+- **验收**：产出 `runtime/ft_latency.csv`（记录真机真实控制环延迟毫秒数）与铝槽接触刚度 $k_c$ 估计值，作为后续将 MuJoCo 导纳阻尼参数映射到真机的实测依据。
+
+### 第 3 步：效率主线纯规划核验与实测 `slot_origin` 推导一致性（不动臂）
+```bash
+source scripts/source_dev_env.sh --full
+python3 scripts/run_task.py --scope load --mode efficient --world real --dry-run
+python3 scripts/run_task.py --scope load --mode efficient --world real --plan-only
+```
+- **验收**：确认粗观测仅拍一次（已删除重复 `measure:workpiece_coarse`，节省 30–46 s）；核对 `pre_insert / insert / straighten` 均由实时 `slot_origin` 推导且 3 次规划落点重复性 `< 1 mm`、六轴无翻腕且全在安全限位内。
+
+### 第 4 步：空载柔顺拖拽验收（强制空载 `6.409 kg`、夹爪 `≤ 245 mm`）
+```bash
+source scripts/source_dev_env.sh --full
+# 方案 A（官方 freedrive_controller）：先干跑再限时 30 s 实测
+python3 scripts/freedrive_guard.py --dry-run
+python3 scripts/freedrive_guard.py --apply --duration-s 30
+# 拖拽结束后必做：校准控制器记忆并重挂外部控制
+python3 scripts/rehang_after_manual.py --apply --accept-drift
+```
+- **验收**：空载拖拽过程零漂移、松手或超时即刹停、越界由虚拟墙拦住；重挂后 `python3 scripts/control_health.py` 四项恢复全 `True`。第 1–4 步全部通过后，再安排下一次带件 `0.20 rad/s` 抓放与力控插装实测。

@@ -46,6 +46,8 @@
     deadmanTimer: null,
     lastTelemetry: null,
     imgBusy: {},
+    fullscreen: false,
+    recordedPoses: [],
   };
 
   async function apiJson(url, opts = {}) {
@@ -146,6 +148,12 @@
 
   function refreshVisibleCameras(force = false) {
     if (force) state.imgBusy = {};
+    if (state.fullscreen) {
+      loadImgOnce($("#fsMainImg"), "fsMain", camUrl(state.cam));
+      loadImgOnce($("#fsWristImg"), "fsW", camUrl("wrist"));
+      loadImgOnce($("#fsOverheadImg"), "fsO", camUrl("overhead"));
+      return;
+    }
     if (state.activePane === "mission") {
       loadImgOnce($("#liveViewportImg"), "main", camUrl(state.cam));
       loadImgOnce($("#miniWristImg"), "miniW", camUrl("wrist"));
@@ -160,6 +168,7 @@
   function setViewportCamera(cam) {
     state.cam = cam;
     $$("#camGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === cam));
+    $$("#fsCamGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === cam));
     updateViewportHud();
     refreshVisibleCameras(true);
   }
@@ -179,8 +188,22 @@
   $$("#camGroup .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setViewportCamera(btn.dataset.cam));
   });
+  $$("#fsCamGroup .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setViewportCamera(btn.dataset.cam));
+  });
   $("#tileWristMini").addEventListener("click", () => setViewportCamera("wrist"));
   $("#tileOverheadMini").addEventListener("click", () => setViewportCamera("overhead"));
+  $("#fsTileWrist").addEventListener("click", () => setViewportCamera("wrist"));
+  $("#fsTileOverhead").addEventListener("click", () => setViewportCamera("overhead"));
+
+  function setFullscreen(on) {
+    state.fullscreen = !!on;
+    $("#fsOverlay").classList.toggle("hidden", !state.fullscreen);
+    refreshVisibleCameras(true);
+  }
+  $("#btnFullscreen3d").addEventListener("click", () => setFullscreen(true));
+  $("#btnFsExit").addEventListener("click", () => setFullscreen(false));
+  $("#btnFsOpenStudio").addEventListener("click", () => launchStudio());
 
   $$("#modeSwitch .seg-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -278,22 +301,48 @@
     renderVisionDataBox(cat.vision_measurements || {});
   }
 
-  async function loadCatalog(scope = state.scope) {
+  function syncScopeUi(scope) {
     state.scope = scope;
+    const labels = { load: "运行装入演示", unload: "运行取出演示", full: "运行全流程演示" };
+    $("#btnStartDemo").textContent = labels[scope] || "运行仿真演示";
+    $("#btnFsStartDemo").textContent = labels[scope] || "运行仿真演示";
+    $$("#scopeGroup .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.scope === scope));
+    $$("#fsScopeGroup .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.scope === scope));
+  }
+
+  function populateRecordedPoses(poses) {
+    if (!Array.isArray(poses)) return;
+    state.recordedPoses = poses;
+    const opts = ['<option value="default">默认离位 (+45/-35 mm, +18°)</option>']
+      .concat(poses.map((p) => `<option value="${p.id}">实拍: ${p.label}</option>`))
+      .join("");
+    const curVal = $("#recordedPoseSel").value || "default";
+    $("#recordedPoseSel").innerHTML = opts;
+    $("#fsPoseSel").innerHTML = opts;
+    $("#recordedPoseSel").value = curVal;
+    $("#fsPoseSel").value = curVal;
+  }
+  $("#recordedPoseSel").addEventListener("change", () => { $("#fsPoseSel").value = $("#recordedPoseSel").value; });
+  $("#fsPoseSel").addEventListener("change", () => { $("#recordedPoseSel").value = $("#fsPoseSel").value; });
+
+  async function loadCatalog(scope = state.scope) {
+    syncScopeUi(scope);
     $("#yamlSourceTag").textContent = `${scope}_efficient.yaml`;
     const r = await apiJson(`/api/catalog?scope=${encodeURIComponent(scope)}`);
     if (r.ok) {
       renderPhaseChecklist(r.data.phases);
       renderMaintenanceAndNodes(r.data);
+      if (r.data.recorded_poses && !state.recordedPoses.length) {
+        populateRecordedPoses(r.data.recorded_poses);
+      }
     }
   }
 
   $$("#scopeGroup .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      $$("#scopeGroup .seg-btn").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      loadCatalog(b.dataset.scope);
-    });
+    b.addEventListener("click", () => loadCatalog(b.dataset.scope));
+  });
+  $$("#fsScopeGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => loadCatalog(b.dataset.scope));
   });
   $$("#worldGroup .seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -362,21 +411,28 @@
     $("#consoleOutput").textContent = "";
   });
 
-  /* ==================== Live MuJoCo Demo, Obstacle & Studio ==================== */
-  $("#btnStartDemo").addEventListener("click", async () => {
+  /* ==================== Live MuJoCo Demo (load/unload/full + recorded poses), Obstacle & Studio ==================== */
+  async function startDemoAction() {
     const speed = parseFloat($("#speedTierSel").value);
+    const poseId = $("#recordedPoseSel").value || "default";
     const r = await apiJson("/api/sim/run_demo", {
       method: "POST",
-      body: JSON.stringify({ speed_tier_rad_s: speed, inject_obstacle: true }),
+      body: JSON.stringify({ scope: state.scope, speed_tier_rad_s: speed, inject_obstacle: true, pose_id: poseId }),
     });
     if (!r.ok) {
       setFeedback($("#missionFeedback"), r.data.error || "演示已在运行或急停激活", true);
     } else {
-      setFeedback($("#missionFeedback"), "仿真全流程演示已启动，请观察上方三维视口与力矩曲线");
+      setFeedback($("#missionFeedback"), `已启动 ${state.scope} 仿真演示（:8766 独立窗同步 60 FPS 动态播放）`);
     }
-  });
-
+  }
+  $("#btnStartDemo").addEventListener("click", startDemoAction);
+  $("#btnFsStartDemo").addEventListener("click", startDemoAction);
   $("#btnStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
+  $("#btnFsStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
+  $("#btnHomeFtTare").addEventListener("click", async () => {
+    const r = await apiJson("/api/ft/tare", { method: "POST" });
+    setFeedback($("#missionFeedback"), r.ok ? "KWR75 已完成空载静止归零" : "归零失败", !r.ok);
+  });
 
   $("#btnToggleObstacle").addEventListener("click", async () => {
     const cur = state.lastTelemetry ? !!state.lastTelemetry.obstacle_visible : false;
@@ -622,6 +678,28 @@
         )
         .join("");
     }
+
+    // Real Recorded Workpiece Poses Batch Suite
+    if (d.recorded_poses && Array.isArray(d.recorded_poses.results)) {
+      const rp = d.recorded_poses;
+      $("#recPosesSummaryPill").textContent = `通过 ${rp.passed_count}/${rp.total} (${(rp.pass_rate * 100).toFixed(1)}%) · 平均终态倾角 ${rp.mean_final_tilt_deg}°`;
+      $("#recPosesSummaryPill").className = "pill " + (rp.passed_count === rp.total ? "pill-ok" : "pill-warn");
+      $("#recPosesBenchBody").innerHTML = rp.results
+        .map(
+          (r) => `
+        <tr>
+          <td class="mono nowrap">${r.id}</td>
+          <td class="mono nowrap">${r.dyaw_deg >= 0 ? "+" : ""}${r.dyaw_deg}°, (${r.dx_mm},${r.dy_mm}) mm</td>
+          <td class="mono nowrap">${r.nbv_pos_err_mm} mm / ${r.nbv_yaw_err_deg}°</td>
+          <td class="mono">${r.pick_lifted_mm}</td>
+          <td class="mono">${r.insert_depth_mm}</td>
+          <td class="mono">${r.final_tilt_deg}</td>
+          <td class="mono">${r.total_sim_cycle_s}</td>
+          <td><span class="pill ${r.passed ? "pill-ok" : "pill-bad"}">${r.passed ? "PASS" : "FAIL"}</span></td>
+        </tr>`
+        )
+        .join("");
+    }
   }
 
   $("#btnRefreshVision").addEventListener("click", () => loadBenchmarks());
@@ -842,9 +920,15 @@
 
     if (t.demo_last_result) {
       const dr = t.demo_last_result;
-      $("#demoSummaryLine").textContent = dr.passed
-        ? `最近仿真全流程通过：周期 ${dr.total_sim_cycle_s} s | NBV ${dr.nbv.pos_err_mm} mm / ${dr.nbv.yaw_err_deg}° | 避障通过 Z=${dr.reroute_via_z_m} m | 插深 ${dr.insert_depth_mm} mm | 峰值 Fz ${dr.insert_peak_fz_n} N`
-        : `最近仿真未通过: ${dr.reason || dr.insert_state}`;
+      if (dr.passed && dr.scope === "unload" && dr.unload) {
+        $("#demoSummaryLine").textContent = `最近取出演示通过：耗时 ${dr.unload.unload_time_s} s | 放回台面偏差 ${dr.unload.place_xy_err_mm} mm | 竖直度 ${dr.unload.place_upright_deg}°`;
+      } else if (dr.passed && dr.scope === "full" && dr.unload) {
+        $("#demoSummaryLine").textContent = `最近全流程通过：总周期 ${dr.total_sim_cycle_s} s | 插深 ${dr.insert_depth_mm} mm | 倾角 ${dr.final_tilt_deg}° | 取出放回 ${dr.unload.place_xy_err_mm} mm`;
+      } else if (dr.passed && dr.nbv) {
+        $("#demoSummaryLine").textContent = `最近装入演示通过：周期 ${dr.total_sim_cycle_s} s | NBV ${dr.nbv.pos_err_mm} mm / ${dr.nbv.yaw_err_deg}° | 落深 ${dr.insert_depth_mm} mm | 倾角 ${dr.final_tilt_deg}° | 峰值 Fz ${dr.insert_peak_fz_n} N`;
+      } else {
+        $("#demoSummaryLine").textContent = `最近仿真未通过: ${dr.reason || dr.insert_state}`;
+      }
     }
 
     // Console tail + recent events
@@ -862,14 +946,32 @@
       if (atBottom) con.scrollTop = con.scrollHeight;
     }
 
-    // 6-Axis Individual Joint Torque Mini-Charts + Sum|tau| Pre-E-Stop Bar
+    // 6-Axis Individual Joint Torque Mini-Charts + Payload-Aware Sum|Delta tau| Pre-E-Stop Bar
     const sumTau = Number(t.sum_tau_nm || 0);
     const sumLim = Number(t.sum_tau_limit_nm || 25);
+    const pMass = Number(t.payload_mass_kg || (state.carrying ? 16.259 : 6.409));
     const sumPct = Math.min(100, (sumTau / sumLim) * 100);
+    $("#sumTauLabel").textContent = `Σ|Δτ| 扰动力矩 · ${state.carrying ? "带件" : "空载"} ${pMass.toFixed(2)} kg`;
     $("#sumTauReadout").textContent = `${sumTau.toFixed(1)} / ${sumLim.toFixed(0)} N·m (${sumPct.toFixed(0)}%)`;
     const fill = $("#sumTauFill");
     fill.style.width = `${sumPct.toFixed(1)}%`;
     fill.className = "bar-fill " + (sumPct >= 90 ? "bad" : sumPct >= 70 ? "warn" : "ok");
+
+    // Home Tab Compact KWR75 6D FT Key Indicators + Full-Screen HUD
+    const wHome = t.wrench_n_nm || [0, 0, 0, 0, 0, 0];
+    $("#homeFtFx strong").textContent = Number(wHome[0]).toFixed(1);
+    $("#homeFtFy strong").textContent = Number(wHome[1]).toFixed(1);
+    $("#homeFtFz strong").textContent = Number(wHome[2]).toFixed(1);
+    $("#homeFtMy strong").textContent = Number(wHome[4]).toFixed(2);
+    $("#homeFtFnorm strong").textContent = Number(t.force_norm_n || 0).toFixed(1);
+    $("#homeFtMnorm strong").textContent = Number(t.torque_norm_nm || 0).toFixed(2);
+    $("#homeFtFz").className = "ft-mini " + (Math.abs(wHome[2]) > 40 ? "bad" : Math.abs(wHome[2]) > 25 ? "warn" : "");
+    $("#homeFtMy").className = "ft-mini " + (Math.abs(wHome[4]) > 8 ? "bad" : Math.abs(wHome[4]) > 4 ? "warn" : "");
+    $("#homeFtTarePill").textContent = t.ft_tared ? "已归零" : "未归零";
+    $("#homeFtTarePill").className = "pill " + (t.ft_tared ? "pill-ok" : "pill-warn");
+    if ($("#fsHudBottom")) {
+      $("#fsHudBottom").textContent = `阶段 ${t.mission_phase} · ${state.carrying ? "带件" : "空载"} ${pMass.toFixed(2)} kg · Σ|Δτ|=${sumTau.toFixed(1)}/${sumLim.toFixed(0)} N·m · Fz=${Number(wHome[2]).toFixed(1)} N · My=${Number(wHome[4]).toFixed(2)} N·m · 夹爪=${state.gripperSpanMm.toFixed(1)} mm`;
+    }
 
     const effs = t.joint_efforts_nm || [0, 0, 0, 0, 0, 0];
     const effPcts = t.joint_effort_pcts || [0, 0, 0, 0, 0, 0];

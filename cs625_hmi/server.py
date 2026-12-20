@@ -63,6 +63,7 @@ from cs625_hmi.task_catalog import (  # noqa: E402
     read_environment_model,
     read_vision_measurements,
 )
+from sim_mujoco.recorded_poses import load_recorded_workpiece_poses  # noqa: E402
 
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -253,6 +254,8 @@ class HMIController:
             self.ft_record_rows.append([round(time.time(), 4)] + list(wrench))
 
         sum_tau_lim = 45.0 if carrying else 25.0
+        payload_profile = "workpiece" if carrying else "empty"
+        payload_mass_kg = 16.259 if carrying else 6.409
         j_limits_eff = list(JOINT_EFFORT_LIMITS_NM.values())
         effort_pcts = [round(abs(efforts[i]) / j_limits_eff[i] * 100.0, 1) for i in range(6)]
         f_norm = round(math.sqrt(sum(v * v for v in wrench[:3])), 2)
@@ -278,6 +281,8 @@ class HMIController:
             "env_model": read_environment_model(),
             "estop_active": self.estop_active,
             "carrying_workpiece": carrying,
+            "payload_profile": payload_profile,
+            "payload_mass_kg": payload_mass_kg,
             "ft_tared": self.sim.ft_tared,
             "ft_baseline_on": self.sim.ft_baseline_on,
             "ft_recording": self.ft_recording,
@@ -358,6 +363,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             },
             "vision_measurements": read_vision_measurements(),
             "cpp_nodes": probe_cpp_nodes(),
+            "recorded_poses": load_recorded_workpiece_poses(),
         })
 
     async def api_benchmarks(_req: Request):
@@ -371,6 +377,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             ("hand_guide", "hand_guide_report.json"),
             ("digital_twin", "digital_twin_bench.json"),
             ("rl_ablation", "rl_variable_damping_report.json"),
+            ("recorded_poses", "recorded_poses_report.json"),
         ):
             p = sim_dir / fname
             if p.is_file():
@@ -514,16 +521,20 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ctrl.log_event("INFO", f"夹爪动作完成：当前跨距 {actual:.1f} mm")
         return JSONResponse({"ok": True, "gripper_span_mm": actual, "carrying_workpiece": ctrl.carrying_workpiece})
 
-    # --- Live MuJoCo Demo, Obstacle, Preview & Studio :8766 ---
+    # --- Live MuJoCo Demo (load / unload / full + real recorded poses), Obstacle, Preview & Live Studio :8766 ---
     async def api_sim_run_demo(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
         if ctrl.estop_active:
             return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停"}, status_code=409)
+        scope = str(body.get("scope", "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
         vmax = float(np.clip(float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s)), 0.10, 0.70))
         ctrl.speed_tier_rad_s = vmax
         obs = bool(body.get("inject_obstacle", True))
-        ok = ctrl.sim.start_full_demo(speed_rad_s=vmax, inject_obstacle=obs)
-        return JSONResponse({"ok": ok, "running": ctrl.sim.demo_running}, status_code=200 if ok else 409)
+        pose_id = body.get("pose_id")
+        ok = ctrl.sim.start_full_demo(scope=scope, speed_rad_s=vmax, inject_obstacle=obs, pose_id=pose_id)
+        return JSONResponse({"ok": ok, "running": ctrl.sim.demo_running, "scope": scope}, status_code=200 if ok else 409)
 
     async def api_sim_stop_demo(_req: Request):
         ctrl.sim.stop_full_demo()

@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""End-to-End Unified MuJoCo 4.1 Thesis Pipeline Demo (<120 s full cycle).
+"""End-to-End MuJoCo 4.1 Pipeline Demo: Load, Unload, and Full Cycle (Load -> Unload).
 
-Executes every stage physically in one continuous run:
-  1. Perturbed workpiece placed off-nominal on workpiece_table (+45 mm X, -35 mm Y, +18 deg yaw);
-  2. 60 fps overhead USB camera coarse 6D localization (<15 ms) + live dynamic obstacle detection
-     and height-aware automatic elevated rerouting;
-  3. Wrist eye-in-hand 6-DOF occlusion/glare-aware closed-loop NBV + Open3D robust point-to-plane CAD ICP;
-  4. Fast continuous transit -> physical 292 mm form-closure grasp & 155 mm lift (9.85 kg);
-  5. Live slot_origin derivation (with realistic +-1.5 mm / +-0.4 deg measurement error) ->
-     444.6 mm pivot-based piecewise admittance insertion -> straighten -> release -> settle & withdraw.
-
-Supports optional `on_step(cell, info)` callback + `stop_event` so the Web HMI can stream
-real-time multi-view 3D animation, live joint torques, KWR75 wrench, and 8-state force progress.
+Verifies genuine physical execution across all three thesis workflows:
+  - scope="load"   (装入): overhead USB coarse localization + closed-loop 6-DOF wrist NBV
+                           + high-clearance top-down vertical grasp + animated 240->292 mm grip
+                           + payload switch (6.41->16.26 kg) + obstacle height-aware reroute
+                           + 444.6 mm pivot admittance insertion + 0.0 deg upright settle & release.
+  - scope="unload" (取出): approach seated upright workpiece in slot -> vertical enter handle
+                           -> animated 240->292 mm grip -> payload switch -> pull check
+                           -> reverse pivot extraction (0->-10 deg) -> transit back to table
+                           -> vertical place -> animated 292->240 mm release -> vertical withdraw.
+  - scope="full"   (全流程): continuous Load -> brief settle -> Unload back to workpiece table.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -41,14 +41,42 @@ from sim_mujoco.force_control_core import (
     PivotAdmittanceController,
     PivotAdmittanceParams,
 )
-from sim_mujoco.geometry_extract import pose_to_mat, rpy_to_wxyz
-from sim_mujoco.ik_trajectory import (
-    derive_live_insertion_chain,
-    minimum_jerk_trajectory,
-    solve_site_ik,
-)
+from sim_mujoco.geometry_extract import pose_to_mat, rpy_to_wxyz, xyzw_to_wxyz
+from sim_mujoco.ik_trajectory import derive_live_insertion_chain, minimum_jerk_trajectory, solve_site_ik
 from sim_mujoco.nbv_perception import run_nbv_episode
 from sim_mujoco.overhead_vision import OverheadMuJoCoObserver
+
+
+def _animate_gripper_span(
+    cell: CS625MuJoCoCell,
+    target_span_mm: float,
+    *,
+    duration_s: float = 0.55,
+    phase: str = "grip",
+    carrying: bool = False,
+    payload_profile: str = "empty",
+    on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> float:
+    """Smoothly ramp gripper fingers with optional live frame callbacks so finger opening/closing is smooth & visible."""
+    q_f0 = 0.5 * (float(cell.data.qpos[cell.j_fl]) + float(cell.data.qpos[cell.j_fr]))
+    q_f1 = float(np.clip((target_span_mm - 240.0) / 2000.0, 0.0, 0.030))
+    n_ctrl = max(12, int(round(duration_s / 0.02)))
+    substeps = max(1, int(round(0.02 / cell.dt)))
+    for i in range(1, n_ctrl + 1):
+        if stop_event is not None and stop_event.is_set():
+            break
+        u = i / n_ctrl
+        s = u * u * (3.0 - 2.0 * u)
+        qf = (1.0 - s) * q_f0 + s * q_f1
+        cell.data.ctrl[cell.act_fl] = qf
+        cell.data.ctrl[cell.act_fr] = qf
+        cell.step_physics(substeps)
+        if on_step is not None and (i % 2 == 0 or i == n_ctrl):
+            on_step(cell, {"phase": phase, "carrying": carrying, "payload_profile": payload_profile})
+    q_fl = float(cell.data.qpos[cell.j_fl])
+    q_fr = float(cell.data.qpos[cell.j_fr])
+    return 240.0 + (q_fl + q_fr) * 1000.0
 
 
 def _step_joint_move_with_cb(
@@ -57,9 +85,10 @@ def _step_joint_move_with_cb(
     target_rot: np.ndarray,
     *,
     max_joint_speed_rad_s: float = 0.50,
-    settle_s: float = 0.15,
+    settle_s: float = 0.12,
     phase: str = "",
     carrying: bool = False,
+    payload_profile: str = "empty",
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> tuple[bool, float]:
@@ -67,26 +96,21 @@ def _step_joint_move_with_cb(
         return cell.move_to_pose_joint(
             target_pos, target_rot, max_joint_speed_rad_s=max_joint_speed_rad_s, settle_s=settle_s
         )
-    q_cur = cell.get_arm_joints()
-    ik = solve_site_ik(cell.model, target_pos, target_rot, q_init=q_cur, mode="sim_relaxed", max_iter=60)
+    q0 = cell.get_arm_joints()
+    ik = solve_site_ik(cell.model, target_pos, target_rot, q_init=q0, mode="sim_relaxed", max_iter=80)
     if not ik.success:
         return False, 0.0
-    traj, dur = minimum_jerk_trajectory(q_cur, ik.q, max_joint_speed_rad_s=max_joint_speed_rad_s, dt=cell.dt)
-    emit_stride = max(1, int(round(0.05 / cell.dt)))
-    for k, q_cmd in enumerate(traj):
+    traj, dur = minimum_jerk_trajectory(q0, ik.q, max_joint_speed_rad_s=max_joint_speed_rad_s, dt=0.02)
+    substeps = max(1, int(round(0.02 / cell.dt)))
+    for i, q_cmd in enumerate(traj):
         if stop_event is not None and stop_event.is_set():
-            return False, k * cell.dt
+            return False, i * 0.02
         cell.data.ctrl[cell.arm_act_idx] = q_cmd
-        cell.step_physics(1)
-        if k % emit_stride == 0:
-            on_step(cell, {"phase": phase, "carrying": carrying})
-    settle_steps = max(1, int(round(settle_s / cell.dt)))
-    for k in range(settle_steps):
-        if stop_event is not None and stop_event.is_set():
-            return False, dur
-        cell.step_physics(1)
-        if k % emit_stride == 0:
-            on_step(cell, {"phase": phase, "carrying": carrying})
+        cell.step_physics(substeps)
+        if i % 2 == 0:
+            on_step(cell, {"phase": phase, "carrying": carrying, "payload_profile": payload_profile})
+    cell.step_hold(settle_s)
+    on_step(cell, {"phase": phase, "carrying": carrying, "payload_profile": payload_profile})
     return True, dur + settle_s
 
 
@@ -96,9 +120,10 @@ def _step_cart_move_with_cb(
     target_rot: np.ndarray,
     *,
     linear_speed_m_s: float = 0.06,
-    settle_s: float = 0.15,
+    settle_s: float = 0.12,
     phase: str = "",
     carrying: bool = False,
+    payload_profile: str = "empty",
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> tuple[bool, float]:
@@ -132,17 +157,179 @@ def _step_cart_move_with_cb(
         else:
             cell.step_physics(substeps)
         if i % 2 == 0:
-            on_step(cell, {"phase": phase, "carrying": carrying})
+            on_step(cell, {"phase": phase, "carrying": carrying, "payload_profile": payload_profile})
     cell.step_hold(settle_s)
-    on_step(cell, {"phase": phase, "carrying": carrying})
+    on_step(cell, {"phase": phase, "carrying": carrying, "payload_profile": payload_profile})
     return True, dur + settle_s
+
+
+def _measure_seated_depth_and_tilt(cell: CS625MuJoCoCell) -> tuple[float, float]:
+    s_pos_true = cell.slot_origin_xyz
+    s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
+    mp_end, mr_end = cell.get_workpiece_pose()
+    bc = np.array([[-0.429, 0.033, 0.225], [0.012, 0.033, 0.225], [-0.429, 0.109, 0.225], [0.012, 0.109, 0.225]])
+    bw = (mr_end @ bc.T).T + mp_end
+    phys_depth_mm = round(max(0.0, -float(np.mean((s_rot_true.T @ (bw - s_pos_true).T)[2]) * 1000.0) - 10.0), 2)
+    mod_up = mr_end @ np.array([0.0, 0.0, -1.0])
+    slot_up = s_rot_true @ np.array([0.0, 0.0, 1.0])
+    final_tilt_deg = round(float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0)))), 3)
+    return phys_depth_mm, final_tilt_deg
+
+
+def _run_unload_stage(
+    cell: CS625MuJoCoCell,
+    *,
+    target_table_xyz: np.ndarray,
+    target_table_rot: np.ndarray,
+    transit_speed_rad_s: float = 0.50,
+    on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Execute physical Unload (取出): enter upright seated workpiece -> grip -> reverse pivot extract -> place on table."""
+    common = cell.cfgs["common"]
+    s_pos = cell.slot_origin_xyz.copy()
+    s_rot = R.from_quat(cell.slot_origin_xyzw).as_matrix()
+    chain = derive_live_insertion_chain(s_pos, cell.slot_origin_xyzw, entry_tilt_deg=-10.0)
+    str_pos, str_rot = chain["straighten"]
+    piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
+    T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
+    T_piv_tcp = np.linalg.inv(T_tcp_piv)
+
+    # Actual workpiece pose inside slot -> derive exact upright grasp TCP
+    mp_cur, mr_cur = cell.get_workpiece_pose()
+    T_w_mod = np.eye(4); T_w_mod[:3, :3] = mr_cur; T_w_mod[:3, 3] = mp_cur
+    giw = common["grasp_in_workpiece_frame"]
+    T_w_grasp_slot = T_w_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
+    slot_grasp_pos, slot_grasp_rot = T_w_grasp_slot[:3, 3], T_w_grasp_slot[:3, :3]
+    slot_above_pos = slot_grasp_pos + np.array([0.0, 0.0, 0.24])
+
+    t_unload = 0.0
+    # Ensure gripper closed (240 mm) before entering handle cavity from straight above
+    _animate_gripper_span(cell, 240.0, duration_s=0.25, phase="d2_init_before_slot", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event)
+
+    # 1. High clear staging directly above seated handle -> vertical top-down descent into handle
+    _, d1 = _step_joint_move_with_cb(
+        cell, slot_above_pos, slot_grasp_rot,
+        max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
+        phase="d1_staging", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
+    _, d2 = _step_cart_move_with_cb(
+        cell, slot_grasp_pos, slot_grasp_rot, linear_speed_m_s=0.055, settle_s=0.15,
+        phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d1 + d2
+    if stop_event is not None and stop_event.is_set():
+        return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+
+    # 2. Animated outward grip 240 -> 292 mm + payload switch empty -> workpiece (16.259 kg / 45 N·m)
+    span_open = _animate_gripper_span(
+        cell, 292.0, duration_s=0.55, phase="d3b_grip", carrying=True, payload_profile="workpiece",
+        on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += 0.55
+
+    # 3. Gentle pull-test (+12 mm upward) to confirm solid form-closure engagement before extraction
+    _, d_pull = _step_cart_move_with_cb(
+        cell, slot_grasp_pos + np.array([0.0, 0.0, 0.012]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.15,
+        phase="d3c_pull_test", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d_pull
+
+    # 4. Reverse pivot-based tilted extraction (d4_tilt_for_removal -> d5_extract):
+    # First tilt smoothly from 0 deg to -1.5 deg at bottom play, then extract 444.6 mm while smoothly tilting -1.5 -> -10 deg!
+    ctrl_dt = 0.02
+    substeps = max(1, int(round(ctrl_dt / cell.dt)))
+    q_cur = cell.get_arm_joints()
+    n_ext = int(round(6.5 / ctrl_dt))
+    for k in range(1, n_ext + 1):
+        if stop_event is not None and stop_event.is_set():
+            return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+        u = k / n_ext
+        s = u * u * (3.0 - 2.0 * u)
+        depth_rem = 0.4446 * (1.0 - s)  # 444.6 mm -> 0.0 mm
+        tilt_deg = -1.5 + s * (-10.0 - (-1.5)) if u > 0.06 else (-1.5 * (u / 0.06))
+        T_base = np.eye(4); T_base[:3, :3] = str_rot
+        T_base[:3, 3] = str_pos + s_rot @ np.array([0.0, 0.0, 0.4446 - depth_rem])
+        Rt = np.eye(4); Rt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
+        T_cmd = T_base @ T_tcp_piv @ Rt @ T_piv_tcp
+        ik = solve_site_ik(cell.model, T_cmd[:3, 3], T_cmd[:3, :3], q_init=q_cur, mode="sim_relaxed", max_iter=25)
+        if ik.success:
+            for sub in range(substeps):
+                a = (sub + 1) / substeps
+                cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                cell.step_physics(1)
+            q_cur = ik.q
+        else:
+            cell.step_physics(substeps)
+        if on_step and k % 3 == 0:
+            on_step(cell, {
+                "phase": "d4_tilt_for_removal" if u < 0.10 else "d5_extract",
+                "carrying": True,
+                "payload_profile": "workpiece",
+                "insert_depth_mm": round(depth_rem * 1000.0, 1),
+                "tilt_deg": round(abs(tilt_deg), 2),
+                "contact_state": "SLIDE",
+                "contact_class": "FREE",
+            })
+    t_unload += 6.5
+
+    # 5. Lift clear above slot mouth -> transit back over workpiece table -> vertical place -> animated release -> withdraw
+    cur_p, cur_r = cell.get_tcp_pose()
+    _, d_lift = _step_cart_move_with_cb(
+        cell, cur_p + np.array([0.0, 0.0, 0.09]), cur_r, linear_speed_m_s=0.08,
+        phase="d6a_lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    T_w_place_mod = np.eye(4); T_w_place_mod[:3, :3] = target_table_rot; T_w_place_mod[:3, 3] = target_table_xyz
+    T_w_place_tcp = T_w_place_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
+    place_pos, place_rot = T_w_place_tcp[:3, 3], T_w_place_tcp[:3, :3]
+    place_above = place_pos + np.array([0.0, 0.0, 0.22])
+    via_pos = np.array([0.96, 0.28, 0.92])
+
+    _, d_tr1 = _step_joint_move_with_cb(
+        cell, via_pos, place_rot, max_joint_speed_rad_s=transit_speed_rad_s,
+        phase="d6b_transit", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    _, d_tr2 = _step_joint_move_with_cb(
+        cell, place_above, place_rot, max_joint_speed_rad_s=transit_speed_rad_s,
+        phase="d7a_place_pre_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    _, d_pl = _step_cart_move_with_cb(
+        cell, place_pos + np.array([0.0, 0.0, 0.004]), place_rot, linear_speed_m_s=0.05, settle_s=0.20,
+        phase="d7b_place_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    span_closed = _animate_gripper_span(
+        cell, 240.0, duration_s=0.50, phase="d8_release", carrying=False, payload_profile="empty",
+        on_step=on_step, stop_event=stop_event,
+    )
+    cell.step_hold(0.25)
+    _, d_wd = _step_cart_move_with_cb(
+        cell, place_above, place_rot, linear_speed_m_s=0.08, settle_s=0.15,
+        phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d_lift + d_tr1 + d_tr2 + d_pl + 0.75 + d_wd
+
+    mp_final, mr_final = cell.get_workpiece_pose()
+    place_err_mm = round(float(np.linalg.norm(mp_final[:2] - target_table_xyz[:2]) * 1000.0), 2)
+    z_ok = abs(float(mp_final[2] - target_table_xyz[2])) < 0.025
+    mod_up = mr_final @ np.array([0.0, 0.0, -1.0])
+    upright_deg = round(float(math.degrees(math.acos(np.clip(mod_up[2], -1.0, 1.0)))), 3)
+    return {
+        "passed": bool(span_open > 285.0 and span_closed < 245.0 and place_err_mm < 35.0 and z_ok and upright_deg < 5.0),
+        "unload_time_s": round(t_unload, 2),
+        "place_xy_err_mm": place_err_mm,
+        "place_upright_deg": upright_deg,
+        "gripper_open_mm": round(span_open, 2),
+        "gripper_closed_mm": round(span_closed, 2),
+    }
 
 
 def run_full_thesis_pipeline(
     *,
+    scope: str = "load",
     dx_m: float = 0.045,
     dy_m: float = -0.035,
     dyaw_deg: float = 18.0,
+    workpiece_pose_world: tuple[list[float], list[float]] | None = None,
     inject_obstacle: bool = True,
     inject_slot_perturbation: bool = True,
     slot_dx_mm: float = -1.5,
@@ -154,6 +341,9 @@ def run_full_thesis_pipeline(
     stop_event: threading.Event | None = None,
     save_report: bool = True,
 ) -> dict[str, Any]:
+    """Run MuJoCo physical pipeline for `load`, `unload`, or `full` (load -> unload)."""
+    if scope not in ("load", "unload", "full"):
+        scope = "load"
     t_wall0 = time.perf_counter()
     owns_cell = existing_cell is None
     cell = existing_cell if existing_cell is not None else CS625MuJoCoCell(add_dynamic_obstacle=True)
@@ -162,12 +352,51 @@ def run_full_thesis_pipeline(
         common = cell.cfgs["common"]
         base_xyz = cell.workpiece_init_xyz.copy()
         base_rpy = np.array(cell.cfgs["real_cell"]["module"]["pose_world"][3:6], dtype=float)
-        true_xyz = base_xyz + np.array([dx_m, dy_m, 0.0])
-        true_rpy = base_rpy + np.array([0.0, 0.0, math.radians(dyaw_deg)])
-        cell.set_workpiece_pose(true_xyz, rpy_to_wxyz(true_rpy))
+        base_rot = R.from_euler("xyz", base_rpy).as_matrix()
+
+        if workpiece_pose_world is not None:
+            true_xyz = np.array(workpiece_pose_world[0], dtype=float)
+            true_xyz[2] = base_xyz[2]  # keep flush on physical workpiece table top
+            true_wxyz = xyzw_to_wxyz(workpiece_pose_world[1])
+            true_rot = R.from_quat(workpiece_pose_world[1]).as_matrix()
+        else:
+            true_xyz = base_xyz + np.array([dx_m, dy_m, 0.0])
+            true_rpy = base_rpy + np.array([0.0, 0.0, math.radians(dyaw_deg)])
+            true_wxyz = rpy_to_wxyz(true_rpy)
+            true_rot = R.from_euler("xyz", true_rpy).as_matrix()
+
+        # Pure UNLOAD workflow: place workpiece upright seated at 0.0 deg inside slot, then extract back to table!
+        if scope == "unload":
+            s_pos_true = cell.slot_origin_xyz.copy()
+            s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
+            chain = derive_live_insertion_chain(s_pos_true, cell.slot_origin_xyzw, entry_tilt_deg=-10.0)
+            str_pos, str_rot = chain["straighten"]
+            giw = common["grasp_in_workpiece_frame"]
+            T_w_str = np.eye(4); T_w_str[:3, :3] = str_rot; T_w_str[:3, 3] = str_pos
+            T_w_mod_seated = T_w_str @ np.linalg.inv(pose_to_mat(giw["translation"], giw["quaternion"]))
+            cell.set_workpiece_pose(T_w_mod_seated[:3, 3], xyzw_to_wxyz(R.from_matrix(T_w_mod_seated[:3, :3]).as_quat()))
+            cell.step_hold(0.25)
+            if on_step:
+                on_step(cell, {"phase": "d1_staging", "carrying": False, "payload_profile": "empty"})
+            u_res = _run_unload_stage(
+                cell, target_table_xyz=true_xyz, target_table_rot=true_rot,
+                transit_speed_rad_s=transit_speed_rad_s, on_step=on_step, stop_event=stop_event,
+            )
+            res = {
+                "scope": "unload",
+                "unload": u_res,
+                "total_sim_cycle_s": u_res.get("unload_time_s", 0.0),
+                "under_120s_target": u_res.get("unload_time_s", 999.0) < 120.0,
+                "wall_time_s": round(time.perf_counter() - t_wall0, 2),
+                "passed": bool(u_res.get("passed", False)),
+            }
+            return res
+
+        # LOAD (or FULL starting with LOAD)
+        cell.set_workpiece_pose(true_xyz, true_wxyz)
         cell.step_hold(0.15)
         if on_step:
-            on_step(cell, {"phase": "observe:workpiece_coarse_efficient", "carrying": False})
+            on_step(cell, {"phase": "observe:workpiece_coarse_efficient", "carrying": False, "payload_profile": "empty"})
 
         # Stage 1: Overhead USB coarse localization + closed-loop 6-DOF wrist NBV + Open3D ICP
         nbv_res = run_nbv_episode(
@@ -183,40 +412,53 @@ def run_full_thesis_pipeline(
         if stop_event is not None and stop_event.is_set():
             return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
 
-        # Stage 2: Derive grasp pose directly from NBV+ICP measured workpiece pose!
+        # Stage 2: Strict Top-Down Vertical Grasp (high clear hover directly above handle -> pure vertical descent!)
         est_pos = np.array(nbv_res.est_pos, dtype=float)
         est_rot = R.from_quat(nbv_res.est_quat_xyzw).as_matrix()
-        T_w_mod_est = np.eye(4)
-        T_w_mod_est[:3, :3] = est_rot
-        T_w_mod_est[:3, 3] = est_pos
+        T_w_mod_est = np.eye(4); T_w_mod_est[:3, :3] = est_rot; T_w_mod_est[:3, 3] = est_pos
         giw = common["grasp_in_workpiece_frame"]
         T_w_grasp = T_w_mod_est @ pose_to_mat(giw["translation"], giw["quaternion"])
         grasp_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
-        pre_grasp_pos = grasp_pos + np.array([0.0, 0.0, 0.150])
-        lift_pos = grasp_pos + np.array([0.0, 0.0, 0.155])
 
+        # High clearance point strictly ABOVE the workpiece handle (240 mm clearance above grasp TCP)
+        high_clear_z = max(float(grasp_pos[2]) + 0.24, 0.72)
+        cur_p_nbv, _ = cell.get_tcp_pose()
+        safe_lift_nbv = np.array([cur_p_nbv[0], cur_p_nbv[1], max(float(cur_p_nbv[2]), high_clear_z)])
+        pre_grasp_pos = np.array([grasp_pos[0], grasp_pos[1], high_clear_z])
+        lift_pos = grasp_pos + np.array([0.0, 0.0, 0.165])
+
+        # Move UP first if wrist view was low, then directly over handle already vertical, then descend STRAIGHT DOWN!
+        ok0, d0 = _step_joint_move_with_cb(
+            cell, safe_lift_nbv, grasp_rot,
+            max_joint_speed_rad_s=max(0.40, transit_speed_rad_s), settle_s=0.05,
+            phase="pre_grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+        )
         ok1, d1 = _step_joint_move_with_cb(
             cell, pre_grasp_pos, grasp_rot,
-            max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
-            phase="pre_grasp", carrying=False, on_step=on_step, stop_event=stop_event,
+            max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), settle_s=0.10,
+            phase="pre_grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
         ok2, d2 = _step_cart_move_with_cb(
-            cell, grasp_pos, grasp_rot, linear_speed_m_s=0.08,
-            phase="grasp", carrying=False, on_step=on_step, stop_event=stop_event,
+            cell, grasp_pos, grasp_rot, linear_speed_m_s=0.055, settle_s=0.15,
+            phase="grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
+        # Smooth animated outward finger expansion (240 -> 292 mm) so user sees fingers lock inside handle cavity!
+        span_open = _animate_gripper_span(
+            cell, 292.0, duration_s=0.60, phase="grip", carrying=False, payload_profile="empty",
+            on_step=on_step, stop_event=stop_event,
+        )
+        # Switch payload profile right after grip (matching real CS625 set_payload --profile workpiece: 16.259 kg / 45 N·m)
         if on_step:
-            on_step(cell, {"phase": "grip", "carrying": False})
-        span_open = cell.command_gripper_span_mm(292.0, duration_s=0.5)
-        if on_step:
-            on_step(cell, {"phase": "grip", "carrying": True})
+            on_step(cell, {"phase": "grip", "carrying": True, "payload_profile": "workpiece"})
+
         mod_before_lift, _ = cell.get_workpiece_pose()
         ok3, d3 = _step_cart_move_with_cb(
-            cell, lift_pos, grasp_rot, linear_speed_m_s=0.08,
-            phase="lift", carrying=True, on_step=on_step, stop_event=stop_event,
+            cell, lift_pos, grasp_rot, linear_speed_m_s=0.065,
+            phase="lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
         )
         mod_after_lift, _ = cell.get_workpiece_pose()
         lifted_mm = round(float((mod_after_lift[2] - mod_before_lift[2]) * 1000.0), 2)
-        t_cycle += d1 + d2 + 0.5 + d3
+        t_cycle += d0 + d1 + d2 + 0.60 + d3
 
         # Stage 3: Overhead 60 fps USB dynamic obstacle check during transit!
         obstacle_detected = False
@@ -233,13 +475,12 @@ def run_full_thesis_pipeline(
             obstacle_detected = det.detected
             obstacle_top_z = det.top_z_m
             if det.detected:
-                # Height-aware clearance reroute: keep carried 465 mm workpiece bottom well above obstacle top!
                 via_z = float(np.clip(max(0.90, det.top_z_m + 0.65), 0.90, 1.06))
                 obstacle_avoided = True
             if on_step:
-                on_step(cell, {"phase": "transit", "carrying": True, "obstacle_detected": obstacle_detected})
+                on_step(cell, {"phase": "transit", "carrying": True, "payload_profile": "workpiece", "obstacle_detected": obstacle_detected})
 
-        # Stage 4: Live slot_origin derivation (with realistic residual vision error!) + continuous transit
+        # Stage 4: Live slot_origin derivation + continuous transit
         s_pos_true = cell.slot_origin_xyz.copy()
         s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
         if inject_slot_perturbation:
@@ -263,22 +504,22 @@ def run_full_thesis_pipeline(
         above_entry = T_entry[:3, 3] + np.array([0.0, 0.0, 0.060])
         ok4a, d4a = _step_joint_move_with_cb(
             cell, via_pos, grasp_rot, max_joint_speed_rad_s=transit_speed_rad_s,
-            phase="transit", carrying=True, on_step=on_step, stop_event=stop_event,
+            phase="transit", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
         )
         ok4b, d4b = _step_joint_move_with_cb(
             cell, above_entry, T_entry[:3, :3], max_joint_speed_rad_s=transit_speed_rad_s, settle_s=0.35,
-            phase="staging", carrying=True, on_step=on_step, stop_event=stop_event,
+            phase="staging", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
         )
         ok4c, d4c = _step_cart_move_with_cb(
             cell, T_entry[:3, 3], T_entry[:3, :3], linear_speed_m_s=0.06, settle_s=0.35,
-            phase="pre_insert", carrying=True, on_step=on_step, stop_event=stop_event,
+            phase="pre_insert", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
         )
         t_cycle += d4a + d4b + d4c
 
         if inject_obstacle and obs_mid >= 0:
             cell.data.mocap_pos[obs_mid] = np.array([0.95, 0.28, -5.0])
 
-        # Stage 5: 444.6 mm pivot-based piecewise admittance insertion (K_lat = 0 optimal config!)
+        # Stage 5: 444.6 mm pivot-based piecewise admittance insertion -> full 0.0 deg straighten & settle!
         ft_proc = KWR75WrenchProcessor(carrying_workpiece=True, latency_steps=2, noise_force_std_n=0.20)
         ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
         ctrl = PivotAdmittanceController(
@@ -295,6 +536,7 @@ def run_full_thesis_pipeline(
         q_cur = cell.get_arm_joints()
         ins_steps = 0
         peak_fz = 0.0
+        last_out = None
         for step_idx in range(int(round(30.0 / ctrl_dt))):
             if stop_event is not None and stop_event.is_set():
                 return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
@@ -303,21 +545,11 @@ def run_full_thesis_pipeline(
             ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
             peak_fz = max(peak_fz, abs(float((s_rot_true.T @ (R_ft @ ext[:3]))[2])))
             out = ctrl.step(ext, R_ft, ctrl_dt)
-            if on_step and step_idx % 3 == 0:
-                phase_tag = "straighten" if out.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else "insert"
-                on_step(cell, {
-                    "phase": phase_tag,
-                    "carrying": True,
-                    "contact_state": out.state.value,
-                    "contact_class": out.contact_class,
-                    "insert_depth_mm": round(out.depth_m * 1000.0, 1),
-                    "tilt_deg": out.tilt_deg,
-                    "corr_xyz_mm": list(out.corr_xyz_mm),
-                    "ext_wrench": [round(float(v), 3) for v in ext],
-                })
-            if out.aborted or out.done:
+            last_out = out
+            if out.aborted:
                 break
-            ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=25)
+            # IMPORTANT: Execute the final 0.0 deg command into MuJoCo physics BEFORE breaking on out.done!
+            ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=30)
             if ik.success:
                 for sub in range(substeps):
                     a = (sub + 1) / substeps
@@ -326,42 +558,78 @@ def run_full_thesis_pipeline(
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)
-        t_cycle += ins_steps * ctrl_dt
+            if on_step and (step_idx % 3 == 0 or out.done):
+                phase_tag = "straighten" if out.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else "insert"
+                on_step(cell, {
+                    "phase": phase_tag,
+                    "carrying": True,
+                    "payload_profile": "workpiece",
+                    "contact_state": out.state.value,
+                    "contact_class": out.contact_class,
+                    "insert_depth_mm": round(out.depth_m * 1000.0, 1),
+                    "tilt_deg": out.tilt_deg,
+                    "corr_xyz_mm": list(out.corr_xyz_mm),
+                    "ext_wrench": [round(float(v), 3) for v in ext],
+                })
+            if out.done:
+                # Hold at exact 0.0 deg upright target for 0.36 s so 9.85 kg inertia fully settles upright!
+                for h_i in range(18):
+                    cell.step_physics(substeps)
+                    if on_step and h_i % 3 == 0:
+                        on_step(cell, {
+                            "phase": "straighten",
+                            "carrying": True,
+                            "payload_profile": "workpiece",
+                            "contact_state": "SEATED",
+                            "contact_class": "BOTTOM_CONTACT",
+                            "insert_depth_mm": round(out.depth_m * 1000.0, 1),
+                            "tilt_deg": 0.0,
+                        })
+                break
+        t_cycle += ins_steps * ctrl_dt + 0.36
 
-        # Stage 6: Release, settle, verify self-supported seating, withdraw
+        # Stage 6: Animated release (292 -> 240 mm) -> switch payload back to empty -> vertical withdraw -> verify self-supported 0 deg!
+        span_closed = _animate_gripper_span(
+            cell, 240.0, duration_s=0.50, phase="release", carrying=True, payload_profile="workpiece",
+            on_step=on_step, stop_event=stop_event,
+        )
+        cell.step_hold(0.35)
         if on_step:
-            on_step(cell, {"phase": "release", "carrying": True})
-        span_closed = cell.command_gripper_span_mm(240.0, duration_s=0.4)
-        cell.step_hold(0.25)
-        if on_step:
-            on_step(cell, {"phase": "release", "carrying": False})
-        mp_end, mr_end = cell.get_workpiece_pose()
-        bc = np.array([[-0.429, 0.033, 0.225], [0.012, 0.033, 0.225], [-0.429, 0.109, 0.225], [0.012, 0.109, 0.225]])
-        bw = (mr_end @ bc.T).T + mp_end
-        phys_depth_mm = round(max(0.0, -float(np.mean((s_rot_true.T @ (bw - s_pos_true).T)[2]) * 1000.0) - 10.0), 2)
-        mod_up = mr_end @ np.array([0.0, 0.0, -1.0])
-        slot_up = s_rot_true @ np.array([0.0, 0.0, 1.0])
-        final_tilt_deg = round(float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0)))), 3)
+            on_step(cell, {"phase": "release", "carrying": False, "payload_profile": "empty"})
 
         cur_p, cur_R = cell.get_tcp_pose()
         ok5, d5 = _step_cart_move_with_cb(
-            cell, cur_p + np.array([0.0, 0.0, 0.12]), cur_R, linear_speed_m_s=0.08,
-            phase="withdraw", carrying=False, on_step=on_step, stop_event=stop_event,
+            cell, cur_p + np.array([0.0, 0.0, 0.16]), cur_R, linear_speed_m_s=0.07,
+            phase="withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
-        t_cycle += 0.65 + d5
+        cell.step_hold(0.25)
+        phys_depth_mm, final_tilt_deg = _measure_seated_depth_and_tilt(cell)
+        t_cycle += 1.10 + d5
 
-        passed = bool(
+        load_passed = bool(
             nbv_res.pos_err_mm < 5.0
             and nbv_res.yaw_err_deg < 1.5
             and lifted_mm > 140.0
             and span_open > 285.0
+            and span_closed < 245.0
             and (not inject_obstacle or (obstacle_detected and obstacle_avoided))
             and ctrl.state == ContactState.SEATED
             and phys_depth_mm >= 442.0
-            and final_tilt_deg <= 2.0
+            and final_tilt_deg <= 1.0
             and t_cycle < 120.0
         )
+
+        unload_res = None
+        if scope == "full" and load_passed and (stop_event is None or not stop_event.is_set()):
+            unload_res = _run_unload_stage(
+                cell, target_table_xyz=true_xyz, target_table_rot=true_rot,
+                transit_speed_rad_s=transit_speed_rad_s, on_step=on_step, stop_event=stop_event,
+            )
+            t_cycle += float(unload_res.get("unload_time_s", 0.0))
+
+        passed = load_passed if scope == "load" else bool(load_passed and unload_res and unload_res.get("passed"))
         res = {
+            "scope": scope,
             "perturbation": {"dx_mm": round(dx_m * 1000, 1), "dy_mm": round(dy_m * 1000, 1), "dyaw_deg": dyaw_deg},
             "slot_perturbation": (
                 {"dx_mm": slot_dx_mm, "dy_mm": slot_dy_mm, "dyaw_deg": slot_dyaw_deg}
@@ -384,12 +652,13 @@ def run_full_thesis_pipeline(
             "insert_depth_mm": phys_depth_mm,
             "final_tilt_deg": final_tilt_deg,
             "insert_peak_fz_n": round(peak_fz, 2),
+            "unload": unload_res,
             "total_sim_cycle_s": round(t_cycle, 2),
             "under_120s_target": t_cycle < 120.0,
             "wall_time_s": round(time.perf_counter() - t_wall0, 2),
             "passed": passed,
         }
-        if save_report:
+        if save_report and scope == "load":
             out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "full_pipeline_demo_report.json").write_text(
@@ -401,9 +670,13 @@ def run_full_thesis_pipeline(
             cell.close()
 
 
-def main() -> int:
-    res = run_full_thesis_pipeline()
-    print("=== Full Thesis End-to-End Pipeline Demo (Arbitrary Placement + Dynamic Obstacle + NBV + Grasp + Pivot Insert) ===")
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="CS625 MuJoCo End-to-End Pipeline Demo (load / unload / full)")
+    ap.add_argument("--scope", choices=("load", "unload", "full"), default="load")
+    ap.add_argument("--speed", type=float, default=0.50)
+    args = ap.parse_args(argv)
+    res = run_full_thesis_pipeline(scope=args.scope, transit_speed_rad_s=args.speed)
+    print(f"=== CS625 MuJoCo Pipeline Demo (scope={args.scope}) ===")
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res["passed"] else 1
 

@@ -166,6 +166,7 @@ def run_insertion_trial(
             peak_fy = max(peak_fy, abs(float(f_slot[1])))
             peak_my = max(peak_my, abs(float(m_slot[1])))
 
+            done_now = False
             if arm in ("A1", "A2"):
                 # Open-loop straight insertion:
                 #   A1 keeps constant -10 deg until bottom then tries +10 deg straighten (jams on narrowing wedge!)
@@ -209,8 +210,7 @@ def run_insertion_trial(
                     aborted = True
                     abort_reason = out.abort_reason
                     break
-                if out.done:
-                    break
+                done_now = out.done
 
             ik = solve_site_ik(cell.model, t_pos, t_rot, q_init=q_cur, mode="sim_relaxed", max_iter=30)
             if ik.success:
@@ -222,12 +222,16 @@ def run_insertion_trial(
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)
+            if done_now:
+                cell.step_hold(0.30)
+                break
 
-        # Release fingers (292 -> 240 mm) and settle 0.25 s if seated cleanly -> verify physical self-supported seating!
+        # Release fingers (292 -> 240 mm) and settle 0.30 s if seated cleanly -> verify physical self-supported seating!
         seated_ok = (ctrl.state == ContactState.SEATED) if arm not in ("A1", "A2") else (ctrl._straighten_progress >= 0.99)
         if seated_ok and not aborted:
-            cell.command_gripper_span_mm(240.0, duration_s=0.30)
-            cell.step_hold(0.25)
+            cell.command_gripper_span_mm(240.0, duration_s=0.35)
+            cur_p, cur_r = cell.get_tcp_pose()
+            cell.move_to_pose_cartesian(cur_p + np.array([0.0, 0.0, 0.06]), cur_r, linear_speed_m_s=0.08, settle_s=0.25)
 
         # Measure actual physical workpiece seating depth & verticality in true slot frame AFTER release & settle!
         mod_pos, mod_rot = cell.get_workpiece_pose()
