@@ -29,3 +29,20 @@
   - 修复 `ft_sensor_node.py` `raw_unit` 漏传并新增重力补偿，`ft_sensor_calibration.json` 统一 `cog_m == cog_sensor_m`，`ft_latency_probe.py` 补 `_tcp_lever_mm()` 与 `--out-csv`，`analyze_ft_latency.py` 支持负相关峰值，`force_control_admittance.py` 修正默认初始化、`+tool_z` 插入方向与 `DONE` 不退回，`force_admittance_stream.py` 修复时钟基准死循环并扣除空载重力静态基线，`force_control_rules.py` 支持旋转参考系盒检；
   - 清除 `src/cs625_bringup/config/cs625_task_scene.yaml` 4 项旧跨距键并对齐 `gripper_kg=6.409` / `camera_kg_placeholder=0.0` / `total_kg=16.259`。
 - **验收**：`python3 -m pytest test/ -q` **638 passed**，`python3 test/contract_checks.py` **PASS**，`python3 scripts/check_docs.py` **0 problems**，`ft_latency_probe.py --dry-run` 与 `run_task.py --scope load --mode efficient --world sim --dry-run` 均通过。
+
+
+## 16:38 阶段二收口：MuJoCo 4.1 1:1 形锁抓取、绕枢轴 444.6 mm 导纳插装、提速预演与空载拖拽
+
+- **单源 MuJoCo 4.1 场景与 Gate-0 形锁验证**（`sim_mujoco/geometry_extract.py`、`sim_mujoco/gate0_grasp_spike.py`）：
+  - CS625 全臂正运动学对齐 ROS 实测位姿误差 **0.104 mm / 0.009°**；
+  - 保留工件双 D 型扶手真实贯通空腔与双指 24 mm 阶梯舌片，完成 Gate-0 最小验证：正常 PTFE 摩擦（$\mu=0.10$）与极低摩擦纯形锁对照（$\mu=0.02$）抬升 155 mm 后稳定滑移 **0.003 mm**、倾角 **0.001°**、KWR75 负载读数 **-154.47 N**（与理论 $-(9.85+5.897)\times 9.81=-154.48\text{ N}$ 吻合至 0.01 N）；未撑开负对照（$q=0$）工件留在桌面（$\Delta Z=0.000\text{ mm}$、空载 **-57.85 N**）。
+- **整机 444.6 mm 绕独立枢轴 `(-46, 0, 375.5) mm` 分段导纳与 24 核 N=30 配对基准**（`sim_mujoco/cell_env.py`、`sim_mujoco/ik_trajectory.py`、`sim_mujoco/force_control_core.py`、`sim_mujoco/benchmarks/run_insertion_suite.py`）：
+  - 全臂端到端物理抓—快运—插—松手—撤出一次性跑通（无虚拟附着）：撑开 **290.23 mm**、抬升 **140.2 mm**、444.6 mm 渐进转角导纳插装到底（实测深度 **451.5 mm**）、松手自稳垂直度误差 **0.003°**、整周期 **32.56 s**；
+  - 24 核 N=30 组配对 Common Random Numbers 扰动基准（$\Delta x/\Delta y \in \pm 2.5\text{ mm}$、$\Delta\text{yaw}/\Delta\text{pitch} \in \pm 0.8^\circ$，叠加 40 ms 延迟与 KWR75 噪声，总耗时 **9.31 s**）：
+    - **A1**（固定位姿开环直插 `-10°`）：**0/30 (0.0%)**，平均深度 251.4 mm，峰值 $F_z=45.2\text{ N}$；
+    - **A2**（视觉引导开环渐进转角，无力控）：**0/30 (0.0%)**，平均深度 444.8 mm，窄端卡阻峰值 $M_y=5.91\text{ N}\cdot\text{m}$；
+    - **B**（KWR75 重力补偿 + 状态机 + 枢轴导纳，$K_z=0$ + 中等对中刚度 $K_{x,y}$）：**26/30 (86.7%, 95% CI [0.70, 0.95])**，平均深度 450.4 mm，峰值 $F_z=36.0\text{ N}$；
+    - **B_klat0**（横向零刚度限幅消融 $K_x=K_y=K_z=0$）：**29/30 (96.7%, 95% CI [0.83, 0.99])**，平均深度 450.4 mm，峰值 $F_z=36.2\text{ N}$。
+- **效率模式提速预演与柔顺拖拽**（`sim_mujoco/test_hand_guide.py`、`scripts/freedrive_guard.py`、`sim_mujoco/studio_viewer.py`、`sim_mujoco/ros2_bridge.py`）：
+  - 长距离转运从保守分段 `0.10 rad/s`（17.86 s）→ 连续 `0.20 / 0.35 / 0.50 / 0.70 rad/s`（7.03 / 4.01 / 2.82 / 2.03 s），全部通过 `real_strict` 限位/无翻腕/零碰撞复筛；
+  - 空载 KWR75 导纳拖拽通过零漂移（0.0 mm）、随动（118.5 mm）、硬限速（$\le 0.08\text{ m/s}$）、虚拟墙限幅、死人开关急停及带件互锁拒动验证；落地官方 `freedrive_controller` 安全封装 `scripts/freedrive_guard.py`（默认 `--dry-run`）。
