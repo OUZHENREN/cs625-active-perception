@@ -46,3 +46,24 @@
 - **效率模式提速预演与柔顺拖拽**（`sim_mujoco/test_hand_guide.py`、`scripts/freedrive_guard.py`、`sim_mujoco/studio_viewer.py`、`sim_mujoco/ros2_bridge.py`）：
   - 长距离转运从保守分段 `0.10 rad/s`（17.86 s）→ 连续 `0.20 / 0.35 / 0.50 / 0.70 rad/s`（7.03 / 4.01 / 2.82 / 2.03 s），全部通过 `real_strict` 限位/无翻腕/零碰撞复筛；
   - 空载 KWR75 导纳拖拽通过零漂移（0.0 mm）、随动（118.5 mm）、硬限速（$\le 0.08\text{ m/s}$）、虚拟墙限幅、死人开关急停及带件互锁拒动验证；落地官方 `freedrive_controller` 安全封装 `scripts/freedrive_guard.py`（默认 `--dry-run`）。
+
+
+## 16:48 阶段三收口：MuJoCo 4.1 双相机闭环 NBV 与 ROS 2 NBV 栈 10 项漏洞修复
+
+- **眼在手外 60 fps USB 粗定位与动态避障**（`sim_mujoco/overhead_vision.py`）：
+  - 在 `overhead_usb` 俯视相机上实现工件桌任意摆放/偏航角粗定位（点云质心 + PCA 主轴，暖帧耗时 `<20 ms`）与跨桌走廊动态障碍物实时检测（不依赖颜色的深度走廊占空 + 色度融合），并预留真机 OpenCV `PhysicalUSBObserver` 接入类。
+- **MuJoCo 4.1 真实遮挡/炫光闭环 6-DOF NBV 基准与端到端全流程演示**（`sim_mujoco/nbv_perception.py`、`sim_mujoco/benchmarks/run_nbv_suite.py`、`sim_mujoco/run_full_pipeline_demo.py`）：
+  - 基于校准 `camera_color_optical_frame` 与 PS800-E1 内参渲染带 Z-buffer 遮挡和 12° 同轴金属炫光缺洞的点云，采用正确方向（观测局部点云 → 8,000 点完整 CAD 模板）的 Open3D 三阶段点对面 ICP 与精确 6×6 Fisher 信息矩阵求逆，消除假常量 `yaw_sigma_deg`；
+  - 5 方案配对基准（常规扰动 $\pm 25\text{ mm}/\pm 10^\circ$，$N=6$，总耗时 20.16 s）：
+    - `fixed_station`：3.28 mm / 0.13° / 3.0 视角 / 8.0 s；
+    - `visible_area_nbv`：3.80 mm / 0.05° / 2.0 视角 / 11.2 s；
+    - `global_nbv_reachable`：**3.18 mm / 0.14° / 2.0 视角 / 3.8 s**（耗时缩减 52%）；
+    - `station_local_nbv`：**3.12 mm / 0.15° / 2.0 视角 / 4.6 s / 100% `real_strict`**；
+    - `dual_cam_free_nbv`：**3.27 mm / 0.15° / 2.0 视角 / 3.8 s / 100% `real_strict`**。
+  - **端到端全流程演示**（工件离位 `+45 mm, -35 mm, +18°` + 动态障碍物注入）：`dual_cam_free_nbv` 2 视角收敛至 **3.58 mm / 0.062°**（4.49 s）→ 物理撑开 290.42 mm 抬升 143.01 mm → 实时识别动态障碍物并自动抬高绕行 → 444.6 mm 绕枢轴导纳插装到底（深度 **449.38 mm**、峰值 $F_z=30.17\text{ N}$、松手垂直度 **1.369°**），**全流程总耗时 39.08 s（远低于 120 s 目标）**。
+- **ROS 2 NBV 栈 10 项漏洞全部修复并编译验收**：
+  - `localization_quality_estimator.py` 补 `import tf2_geometry_msgs`、改用 `camera_color_optical_frame` 与 `camera_intrinsics.json`、经验协方差加 `1e-8` 下限防奇异、订阅 `/sensors/camera/points` 输出几何相关 `yaw_sigma_deg`；
+  - `nbv_algorithm.py` 与 `sim_episode_coordinator.py` 改为真正逐拍在线闭环重选（失败不伪造收敛、回退目标落盘）；
+  - `point_cloud_relay.py` 修复 `/sensors/camera/status` `TRANSIENT_LOCAL` QoS 并补齐 `/scene/fused_cloud` 发布者；
+  - `reachability_filter.py` 修复 `raw_candidates` `TRANSIENT_LOCAL` QoS 并增加真机关节限位与防翻腕硬滤；
+  - `view_planning_sim.yaml`、`p4_sim_loop.yaml`、`paired_experiment.py`、`test/contract_checks.py` 统一对齐 `camera_color_optical_frame` / `my_end_effector_link` / `use_sim_time: true` 与真机限位。

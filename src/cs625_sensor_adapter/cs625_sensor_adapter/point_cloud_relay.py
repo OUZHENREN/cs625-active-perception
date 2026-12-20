@@ -8,7 +8,7 @@ from typing import Dict, Optional
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 
 from cs625_ap_interfaces.msg import SensorStatus
@@ -98,7 +98,20 @@ class RgbdSensorAdapter(Node):
             self._stream_publishers[stream] = self.create_publisher(
                 message_type, output_topics[stream], qos_profile_sensor_data
             )
-        self._status_publisher = self.create_publisher(SensorStatus, status_topic, 10)
+        self._fused_pub = None
+        self._fused_chunks: list[bytes] = []
+        self._fused_point_step = 0
+        self._fused_fields = None
+        self._fused_is_bigendian = False
+        self._fused_max_frames = 4
+        fused_topic = str(self.declare_parameter("fused_cloud_topic", "/scene/fused_cloud").value).strip()
+        if fused_topic:
+            self._fused_pub = self.create_publisher(PointCloud2, fused_topic, qos_profile_sensor_data)
+        self._status_publisher = self.create_publisher(
+            SensorStatus,
+            status_topic,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
         self._subscriptions = [
             self.create_subscription(
                 Image,
@@ -233,10 +246,37 @@ class RgbdSensorAdapter(Node):
         publisher = self._stream_publishers.get(stream)
         if publisher is not None:
             publisher.publish(message)
+        if stream == "points" and self._fused_pub is not None:
+            self._publish_fused_cloud(message)
         self._last_receive_ns[stream] = self.get_clock().now().nanoseconds
         self._last_frame_id = message.header.frame_id
         self._received_count_by_stream[stream] += 1
         self._publish_status(detail=f"received {stream}")
+
+    def _publish_fused_cloud(self, message: PointCloud2) -> None:
+        """Maintain a rolling multi-view concatenated point cloud on /scene/fused_cloud."""
+        if not message.data or message.point_step <= 0:
+            return
+        if self._fused_point_step != message.point_step or self._fused_fields is None:
+            self._fused_chunks.clear()
+            self._fused_point_step = message.point_step
+            self._fused_fields = deepcopy(message.fields)
+            self._fused_is_bigendian = bool(message.is_bigendian)
+        self._fused_chunks.append(bytes(message.data))
+        if len(self._fused_chunks) > self._fused_max_frames:
+            self._fused_chunks.pop(0)
+        fused = PointCloud2()
+        fused.header = deepcopy(message.header)
+        fused.height = 1
+        fused.fields = deepcopy(self._fused_fields)
+        fused.is_bigendian = self._fused_is_bigendian
+        fused.point_step = self._fused_point_step
+        merged = b"".join(self._fused_chunks)
+        fused.width = len(merged) // self._fused_point_step
+        fused.row_step = len(merged)
+        fused.is_dense = bool(message.is_dense)
+        fused.data = merged
+        self._fused_pub.publish(fused)
 
     def _publish_status(self, detail: str = "waiting") -> None:
         if self._status_publisher is None:

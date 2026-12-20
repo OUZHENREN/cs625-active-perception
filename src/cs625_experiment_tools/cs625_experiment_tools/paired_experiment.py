@@ -113,15 +113,28 @@ def run(config_path: Path, output_dir: Path) -> dict:
     for scene_id, metadata, candidates, source_file in snapshots:
         for seed in experiment["seeds"]:
             for strategy in strategies:
-                selected, reason = select_candidate(
-                    candidates,
-                    strategy,
-                    int(seed),
-                    experiment["fixed_candidate_id"],
-                    experiment["predefined_candidate_ids"],
-                    0,
-                    score_config if strategy == "proposed_joint_score" else None,
-                )
+                if strategy == "nbv_full":
+                    # nbv_full requires closed-loop multi-view belief updates; in stateless snapshot
+                    # mode select the highest joint-score candidate as cycle-0 seed without crashing.
+                    selected, reason = select_candidate(
+                        candidates,
+                        "proposed_joint_score",
+                        int(seed),
+                        experiment["fixed_candidate_id"],
+                        experiment["predefined_candidate_ids"],
+                        0,
+                        score_config,
+                    )
+                else:
+                    selected, reason = select_candidate(
+                        candidates,
+                        strategy,
+                        int(seed),
+                        experiment["fixed_candidate_id"],
+                        experiment["predefined_candidate_ids"],
+                        0,
+                        score_config if strategy == "proposed_joint_score" else None,
+                    )
                 if selected is None:
                     raise RuntimeError(f"{scene_id}/{strategy}: {reason}")
                 terms = score_candidate(selected, score_config)

@@ -627,6 +627,56 @@ def step_metrics_rows(*, scene_id: str, strategy: str, seed: int, plan: NbvPlan)
     return rows
 
 
+def select_next_view_online(
+    *,
+    target: Vector3,
+    prior_covariance: Matrix3,
+    available_views: Sequence[ViewPoint],
+    sensor: SensorModel,
+    glare_normal: Optional[Vector3] = None,
+    glare_angle_deg: float = 12.0,
+    motion_costs: Optional[dict] = None,
+    motion_weight: float = 0.0,
+) -> Tuple[Optional[ViewPoint], float, Matrix3]:
+    """Select ONE next best view online from currently available views (true closed-loop step).
+
+    Applies coaxial metallic glare attenuation when ``glare_normal`` is provided and
+    optional motion-cost regularization without precomputing open-loop sequences at cycle 0.
+    """
+    sensor.validate()
+    prior_tr = trace(prior_covariance)
+    cos_glare = math.cos(math.radians(glare_angle_deg))
+    best_view: Optional[ViewPoint] = None
+    best_score = -float("inf")
+    best_gain = 0.0
+    best_post = prior_covariance
+
+    for view in available_views:
+        try:
+            direction, range_m = _ray(target, view.position, sensor)
+        except ValueError:
+            continue
+        if not sensor.in_range(range_m):
+            continue
+        post = posterior_covariance(prior_covariance, view.position, target, sensor)
+        raw_gain = prior_tr - trace(post)
+        # Attenuate coaxial metallic glare views (viewing ray aligned with plate normal within 12 deg)
+        glare_scale = 1.0
+        if glare_normal is not None:
+            gn = normalize(glare_normal)
+            cos_inc = abs(direction[0] * gn[0] + direction[1] * gn[1] + direction[2] * gn[2])
+            if cos_inc >= cos_glare:
+                glare_scale = 0.25
+        m_cost = float((motion_costs or {}).get(view.label, 0.0))
+        score = glare_scale * raw_gain - motion_weight * m_cost
+        if score > best_score:
+            best_score = score
+            best_view = view
+            best_gain = raw_gain * glare_scale
+            best_post = post
+    return best_view, best_gain, best_post
+
+
 def write_metrics_csv(path, columns: Sequence[str], rows: Iterable[dict]) -> None:
     """Write rows (dicts keyed by ``columns``) to a CSV atomically."""
     destination = Path(path)

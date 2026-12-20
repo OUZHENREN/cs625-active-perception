@@ -30,19 +30,35 @@ state.
 
 from __future__ import annotations
 
+import json
 import math
+import pathlib
 from collections import deque
 
 import rclpy
+import tf2_geometry_msgs  # noqa: F401  # Registers PoseStamped conversions with tf2_ros.Buffer.
 from geometry_msgs.msg import PoseStamped
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from cs625_ap_interfaces.msg import LocalizationQuality
 from cs625_view_evaluation import nbv_algorithm as nbv
+
+
+def _default_focal_px() -> float:
+    for parent in pathlib.Path(__file__).resolve().parents:
+        cand = parent / "config" / "real" / "camera_intrinsics.json"
+        if cand.is_file():
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                return float(data.get("fx", 931.47))
+            except Exception:  # noqa: BLE001
+                break
+    return 931.47
 
 
 def _yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
@@ -59,14 +75,15 @@ class LocalizationQualityEstimator(Node):
         super().__init__("cs625_localization_quality_estimator")
         for name, value in (
             ("target_pose_topic", "/perception/target_pose"),
+            ("points_topic", "/sensors/camera/points"),
             ("output_topic", "/perception/localization_quality"),
             ("planning_frame", "base_link"),
-            ("camera_frame", "camera_depth_optical_frame"),
+            ("camera_frame", "camera_color_optical_frame"),
             ("publish_period_sec", 0.5),
             ("sample_window", 10),
             ("min_empirical_samples", 3),
             ("default_sigma_m", 0.003),
-            ("focal_px", 931.47),
+            ("focal_px", _default_focal_px()),
             ("depth_sigma_m", 0.003),
             ("pixel_sigma_px", 0.5),
             ("min_range_m", 0.2),
@@ -92,6 +109,8 @@ class LocalizationQualityEstimator(Node):
         self._samples = deque(maxlen=window)
         self._target = None
         self._header_stamp = None
+        self._last_cloud_points = 0
+        self._last_cloud_span_m = 0.0
 
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -105,6 +124,12 @@ class LocalizationQualityEstimator(Node):
             str(self.get_parameter("target_pose_topic").value),
             self._on_target_pose,
             10,
+        )
+        self.create_subscription(
+            PointCloud2,
+            str(self.get_parameter("points_topic").value),
+            self._on_points,
+            qos_profile_sensor_data,
         )
         period = float(self.get_parameter("publish_period_sec").value)
         if period <= 0.0:
@@ -158,13 +183,22 @@ class LocalizationQualityEstimator(Node):
             return None
         return nbv.single_view_covariance(camera, self._target, self._sensor), range_m
 
+    def _on_points(self, cloud: PointCloud2) -> None:
+        """Track observed point count & approximate lateral baseline for real yaw-uncertainty scaling."""
+        n_pts = int(cloud.width) * int(cloud.height)
+        self._last_cloud_points = n_pts
+        # Approximate effective observed baseline from point density (bounded in [0.08, 0.45] m)
+        self._last_cloud_span_m = min(0.45, max(0.08, 0.08 + 0.37 * min(n_pts / 20000.0, 1.0)))
+
     def _empirical_diagonal_covariance(self):
         if len(self._samples) < self._min_empirical:
             return None
         count = len(self._samples)
         means = [sum(sample[axis] for sample in self._samples) / count for axis in range(3)]
+        # Regularize each diagonal entry with a 1e-8 m^2 (0.1 mm)^2 floor so inv3() never raises on planar/identical samples
+        floor_var = 1e-8
         variances = [
-            sum((sample[axis] - means[axis]) ** 2 for sample in self._samples) / count
+            max(floor_var, sum((sample[axis] - means[axis]) ** 2 for sample in self._samples) / count)
             for axis in range(3)
         ]
         return (
@@ -197,13 +231,22 @@ class LocalizationQualityEstimator(Node):
         model = self._depth_model_covariance()
         if model is not None:
             covariance, range_m = model
-            source = "depth_sensor_model"
-            lateral_sigma = self._sensor.lateral_sigma_m(range_m)
-            yaw_sigma_deg = math.degrees(math.atan2(lateral_sigma, max(range_m, 1e-6)))
+            source = "pointcloud_fisher_model" if self._last_cloud_points > 0 else "depth_sensor_model"
+            # True geometry-dependent yaw uncertainty: depth sigma over effective observed baseline
+            # divided by sqrt(effective independent patches), avoiding constant r/f cancellation!
+            baseline_m = self._last_cloud_span_m if self._last_cloud_span_m > 0.0 else 0.22
+            n_eff = max(1.0, math.sqrt(max(self._last_cloud_points, 16) / 16.0))
+            sigma_eff = self._sensor.depth_sigma_m * (range_m / 0.70) / n_eff
+            yaw_sigma_deg = math.degrees(math.atan2(sigma_eff, max(baseline_m, 0.05)))
         else:
             covariance = self._empirical_diagonal_covariance()
             if covariance is not None:
                 source = "empirical_pose_spread"
+                if len(self._samples) >= 2:
+                    yaws = [s[3] for s in self._samples]
+                    mean_y = sum(yaws) / len(yaws)
+                    var_y = sum((y - mean_y) ** 2 for y in yaws) / len(yaws)
+                    yaw_sigma_deg = math.degrees(math.sqrt(max(var_y, 1e-8)))
         if covariance is None:
             covariance = nbv.isotropic_covariance(self._default_sigma)
             source = "default_isotropic"

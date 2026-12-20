@@ -1,5 +1,6 @@
 /cs625_candidate_generator:
   ros__parameters:
+    use_sim_time: true
     input_target_pose_topic: /perception/target_pose
     raw_candidates_topic: /view_planner/raw_candidates
     planning_frame: base_link
@@ -9,25 +10,30 @@
     max_elevation_rad: 1.05
     regenerate_on_target_update: false
 
+/cs625_localization_quality_estimator:
+  ros__parameters:
+    use_sim_time: true
+    planning_frame: base_link
+    camera_frame: camera_color_optical_frame
+
 /cs625_reachability_filter:
   ros__parameters:
+    use_sim_time: true
     raw_candidates_topic: /view_planner/raw_candidates
     reachable_candidates_topic: /view_planner/reachable_candidates
     motion_status_topic: /motion/status
     state_topic: /active_localization/state
     joint_states_topic: /joint_states
     planning_frame: base_link
-    camera_frame: camera_depth_optical_frame
-    tool_frame: tool0
+    camera_frame: camera_color_optical_frame
+    tool_frame: my_end_effector_link
     planning_group: cs625_arm
-    # The P3 simulation workspace is profile data, never a code literal.
-    workspace_min: [-1.20, -1.20, 0.05]
-    workspace_max: [1.80, 1.20, 1.80]
-    # Copied as application profile data from the underlay CS625 description;
-    # P5 uses these only to report a normalized configuration margin.
+    # Authoritative CS625 workspace & real safety joint limits (aligned with config/tasks/common.yaml:safety_limits)
+    workspace_min: [0.15, -0.75, 0.08]
+    workspace_max: [1.65, 1.10, 1.55]
     joint_limit_names: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
-    joint_limit_min: [-6.283185307, -6.283185307, -3.141592654, -6.283185307, -6.283185307, -6.283185307]
-    joint_limit_max: [6.283185307, 6.283185307, 3.141592654, 6.283185307, 6.283185307, 6.283185307]
+    joint_limit_min: [-1.919862, -2.356194, -2.792527, -2.792527, -2.792527, -2.792527]
+    joint_limit_max: [ 1.919862,  0.261799, -0.785398,  2.792527,  2.792527,  2.792527]
     ik_service: /compute_ik
     state_validity_service: /check_state_validity
     plan_service: /plan_kinematic_path

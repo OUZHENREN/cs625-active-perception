@@ -1,5 +1,6 @@
 /cs625_sim_episode_coordinator:
   ros__parameters:
+    use_sim_time: true
     reachable_candidates_topic: /view_planner/reachable_candidates
     selected_view_topic: /view_planner/selected_view
     execution_status_topic: /motion/execution_status
@@ -27,7 +28,7 @@
     execution_status_topic: /motion/execution_status
     points_topic: /sensors/camera/points
     planning_group: cs625_arm
-    tool_frame: tool0
+    tool_frame: my_end_effector_link
     ik_service: /compute_ik
     plan_service: /plan_kinematic_path
     controller_action: /joint_trajectory_controller/follow_joint_trajectory

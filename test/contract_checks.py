@@ -1110,8 +1110,8 @@ def main() -> int:
     for marker in (
         "candidate_count: 24",
         "planning_frame: base_link",
-        "camera_frame: camera_depth_optical_frame",
-        "tool_frame: tool0",
+        "camera_frame: camera_color_optical_frame",
+        "tool_frame: my_end_effector_link",
         "workspace_min:",
         "workspace_max:",
     ):

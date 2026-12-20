@@ -183,7 +183,11 @@ class ReachabilityFilter(Node):
             ViewCandidateArray,
             str(self.get_parameter("raw_candidates_topic").value),
             self._on_candidates,
-            10,
+            QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
         )
         self._joint_subscription = self.create_subscription(
             JointState,
@@ -308,6 +312,9 @@ class ReachabilityFilter(Node):
             if response.error_code.val != MoveItErrorCodes.SUCCESS:
                 self._finish_current("NO_IK")
                 return
+            if not self._solution_within_safe_limits(response.solution.joint_state):
+                self._finish_current("JOINT_LIMIT_OR_WRIST_FLIP")
+                return
             self._solution = response.solution
             request = GetStateValidity.Request()
             request.group_name = self._planning_group
@@ -339,6 +346,17 @@ class ReachabilityFilter(Node):
         candidate.joint_margin = self._joint_margin(self._solution.joint_state)
         candidate.planning_time_sec = time.monotonic() - self._future_started
         self._finish_current("")
+
+    def _solution_within_safe_limits(self, joint_state: JointState) -> bool:
+        """Enforce hard profile joint limits and reject flipped wrist_3 branches (|wrist_3| > 170 deg)."""
+        for name, pos in zip(joint_state.name, joint_state.position):
+            if name in self._joint_limits:
+                lo, hi = self._joint_limits[name]
+                if pos < lo - 1e-4 or pos > hi + 1e-4:
+                    return False
+            if name == "wrist_3_joint" and abs(math.degrees(pos)) > 170.0:
+                return False
+        return True
 
     def _goal_constraints(self, joint_state: JointState) -> Constraints:
         constraints = Constraints()

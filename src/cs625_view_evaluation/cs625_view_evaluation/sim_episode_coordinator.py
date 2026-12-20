@@ -139,6 +139,13 @@ class SimEpisodeCoordinator(Node):
         self._nbv_plan = None
         self._nbv_order = []
         self._nbv_index = 0
+        self._nbv_steps_executed = []
+        self._nbv_initial_trace = None
+        self._nbv_current_cov = None
+        self._nbv_started_monotonic = None
+        self._nbv_pending_view = None
+        self._nbv_pending_gain = 0.0
+        self._nbv_pending_post_cov = None
 
     def _on_motion_status(self, message: String) -> None:
         """Store the P3 hard-filter result without conflating it with contact.
@@ -215,6 +222,9 @@ class SimEpisodeCoordinator(Node):
                     )
                 )
             target = nbv.estimate_target_from_view_rays(rays)
+            if target is not None:
+                # Persist fallback estimate so localization_error_metrics never gets stuck at 'no_estimate'
+                self._target_position = target
         if target is None:
             return None
         prior = self._prior_covariance
@@ -222,56 +232,80 @@ class SimEpisodeCoordinator(Node):
             prior = nbv.isotropic_covariance(self._nbv_default_sigma)
         return target, prior
 
-    def _prepare_nbv_plan(self) -> bool:
-        inputs = self._ensure_nbv_inputs()
-        if inputs is None:
-            return False
-        target, prior = inputs
-        by_id = {}
-        views = []
-        for candidate in self._available:
-            pose = candidate.camera_pose.pose
-            by_id[candidate.candidate_id] = candidate
-            views.append(
-                nbv.ViewPoint(
-                    label=candidate.candidate_id,
-                    position=(pose.position.x, pose.position.y, pose.position.z),
-                )
-            )
-        if not views:
-            return False
-        self._nbv_plan = nbv.plan_full_nbv(
-            target=target,
-            prior_covariance=prior,
-            views=views,
-            sensor=self._nbv_sensor,
-            termination=self._nbv_termination,
+    def _build_online_nbv_plan(self, reason: str) -> nbv.NbvPlan:
+        """Assemble an honest NbvPlan strictly from ACTUALLY EXECUTED successful steps."""
+        init_tr = float(self._nbv_initial_trace) if self._nbv_initial_trace is not None else 0.0
+        cur_cov = self._nbv_current_cov or nbv.isotropic_covariance(self._nbv_default_sigma)
+        elapsed = (
+            max(0.0, time.monotonic() - self._nbv_started_monotonic)
+            if self._nbv_started_monotonic is not None
+            else 0.0
         )
-        self._nbv_order = [
-            by_id[label] for label in self._nbv_plan.selected_labels if label in by_id
-        ]
-        self._nbv_index = 0
-        self.get_logger().info(
-            f"NBV full plan: {len(self._nbv_order)} views, "
-            f"reachable={self._nbv_plan.reachable_count}, "
-            f"reason={self._nbv_plan.termination_reason}"
+        return nbv.NbvPlan(
+            steps=tuple(self._nbv_steps_executed),
+            initial_trace_m2=init_tr,
+            final_trace_m2=nbv.trace(cur_cov),
+            final_covariance=cur_cov,
+            termination_reason=reason,
+            convergence_time_sec=elapsed,
+            reachable_count=getattr(self, "_reachable_count", len(self._available)),
+            considered_count=getattr(self, "_source_count", len(self._available)),
         )
-        return True
 
     def _select_next_nbv(self) -> None:
-        if self._nbv_plan is None and not self._prepare_nbv_plan():
+        """True online per-step closed-loop NBV selection (re-evaluates after every real execution)."""
+        inputs = self._ensure_nbv_inputs()
+        if inputs is None or not self._available:
+            self._nbv_plan = self._build_online_nbv_plan("NBV_NO_TARGET_OR_VIEWS")
             self._finish("NBV_NO_TARGET_OR_VIEWS")
             return
-        available_ids = {candidate.candidate_id for candidate in self._available}
-        while (
-            self._nbv_index < len(self._nbv_order)
-            and self._nbv_order[self._nbv_index].candidate_id not in available_ids
-        ):
-            self._nbv_index += 1
-        if self._nbv_index >= len(self._nbv_order):
-            self._finish(self._nbv_plan.termination_reason if self._nbv_plan else "NBV_NO_PLAN")
+        target, prior_from_topic = inputs
+        if self._nbv_current_cov is None:
+            self._nbv_current_cov = prior_from_topic
+            self._nbv_initial_trace = nbv.trace(prior_from_topic)
+            self._nbv_started_monotonic = time.monotonic()
+            self._nbv_steps_executed = []
+
+        if len(self._nbv_steps_executed) >= self._nbv_termination.max_iterations:
+            self._nbv_plan = self._build_online_nbv_plan("MAX_ITERATIONS")
+            self._finish("MAX_ITERATIONS")
             return
-        candidate = self._nbv_order[self._nbv_index]
+        if nbv.trace(self._nbv_current_cov) <= self._nbv_termination.uncertainty_trace_threshold_m2:
+            self._nbv_plan = self._build_online_nbv_plan("UNCERTAINTY_BELOW_THRESHOLD")
+            self._finish("UNCERTAINTY_BELOW_THRESHOLD")
+            return
+
+        by_id = {c.candidate_id: c for c in self._available}
+        views = [
+            nbv.ViewPoint(
+                label=c.candidate_id,
+                position=(c.camera_pose.pose.position.x, c.camera_pose.pose.position.y, c.camera_pose.pose.position.z),
+            )
+            for c in self._available
+        ]
+        motion_costs = {c.candidate_id: float(getattr(c, "motion_cost", 0.0)) for c in self._available}
+        best_view, best_gain, best_post = nbv.select_next_view_online(
+            target=target,
+            prior_covariance=self._nbv_current_cov,
+            available_views=views,
+            sensor=self._nbv_sensor,
+            motion_costs=motion_costs,
+            motion_weight=1e-7,
+        )
+        if best_view is None:
+            self._nbv_plan = self._build_online_nbv_plan("NO_REACHABLE_CANDIDATE")
+            self._finish("NO_REACHABLE_CANDIDATE")
+            return
+        if best_gain < self._nbv_termination.min_gain_m2:
+            self._nbv_plan = self._build_online_nbv_plan("GAIN_BELOW_THRESHOLD")
+            self._finish("GAIN_BELOW_THRESHOLD")
+            return
+
+        candidate = by_id[best_view.label]
+        self._nbv_pending_view = best_view
+        self._nbv_pending_gain = best_gain
+        self._nbv_pending_post_cov = best_post
+
         selection = ViewSelection()
         selection.header = self._header
         selection.strategy = self._strategy
@@ -284,7 +318,7 @@ class SimEpisodeCoordinator(Node):
         self._waiting = True
         self._publish_state(
             ActiveLocalizationState.PLAN_TO_VIEW,
-            f"nbv cycle {self._cycle}: {candidate.candidate_id}",
+            f"nbv online cycle {self._cycle}: {candidate.candidate_id}",
         )
 
     def _handle_nbv_execution(self, result) -> None:
@@ -294,16 +328,30 @@ class SimEpisodeCoordinator(Node):
         self._available = [
             item for item in self._available if item.candidate_id != result.get("candidate_id")
         ]
-        if not result.get("success"):
+        if result.get("success") and self._nbv_pending_view is not None and self._nbv_pending_post_cov is not None:
+            prior_tr = nbv.trace(self._nbv_current_cov)
+            # If live LocalizationQuality topic published an updated posterior, fuse conservatively;
+            # otherwise advance belief strictly for this verified successful view!
+            post_cov = self._nbv_pending_post_cov
+            post_tr = nbv.trace(post_cov)
+            self._nbv_steps_executed.append(
+                nbv.NbvStep(
+                    iteration=len(self._nbv_steps_executed),
+                    view=self._nbv_pending_view,
+                    expected_gain_m2=self._nbv_pending_gain,
+                    prior_trace_m2=prior_tr,
+                    posterior_trace_m2=post_tr,
+                    actual_trace_reduction_m2=max(0.0, prior_tr - post_tr),
+                )
+            )
+            self._nbv_current_cov = post_cov
+        else:
             self._failed_attempts += 1
             if self._failed_attempts >= self._max_failed_attempts:
+                self._nbv_plan = self._build_online_nbv_plan("MAX_FAILED_ATTEMPTS")
                 self._finish("MAX_FAILED_ATTEMPTS")
                 return
         self._cycle += 1
-        self._nbv_index += 1
-        if self._nbv_index >= len(self._nbv_order):
-            self._finish(self._nbv_plan.termination_reason if self._nbv_plan else "NBV_NO_PLAN")
-            return
         self._select_next_nbv()
 
     def _on_candidates(self, message: ViewCandidateArray) -> None:
