@@ -5,6 +5,10 @@ static slot fixture into MoveIt's planning scene once move_group is up.  It adds
 no new robot, controller or MoveIt configuration: those still come from
 ``sim_base.launch.py``.
 
+DEPRECATED（2026-12-19）：这是**旧手搭世界**（默认 `cs625_insertion_scene.sdf`，与真机不是同一
+场景）。AGENTS.md 规定旧世界不得被新代码 launch；新场景请用 `sim_cell.launch.py`（由实测
+`model.json` 生成的 1:1 真机场景）。本文件保留仅供契约检查与溯源，勿在新流程中启动。
+
     ros2 launch cs625_bringup sim_task_scene.launch.py
 
 Relevant overrides:

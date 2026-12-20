@@ -149,27 +149,32 @@ class ForceGuardParams:
 
 def force_violation(baseline: list[float], samples: list[list[float]],
                     params: ForceGuardParams) -> str | None:
-    """返回触发原因（字符串）或 None。samples 为 [(fx,fy,fz), ...] 的近期采样。"""
+    """返回触发原因（字符串）或 None。samples 为 [(fx,fy,fz), ...] 的近期采样。
+
+    连续 ``params.hold`` 个采样**全部**超限才触发（抗单点尖峰误停）。
+    """
     if not baseline or not samples:
         return None
     base = [float(v) for v in baseline[:3]]
-    recent = samples[-max(1, params.hold):]
-    if len(recent) < params.hold:
+    need = max(1, int(params.hold))
+    recent = samples[-need:]
+    if len(recent) < need:
         return None
-    for sample in recent:
-        delta = [float(sample[i]) - base[i] for i in range(3)]
-        norm = math.sqrt(sum(d * d for d in delta))
-        if params.limit_n > 0 and norm > params.limit_n:
-            return (f"|ΔF|={norm:.1f} N > {params.limit_n:.1f} N "
-                    f"（Δ=({delta[0]:+.1f},{delta[1]:+.1f},{delta[2]:+.1f})）")
-        if params.limit_fz_n > 0 and abs(delta[2]) > params.limit_fz_n:
-            return f"|ΔFz|={abs(delta[2]):.1f} N > {params.limit_fz_n:.1f} N"
+    deltas = [[float(sample[i]) - base[i] for i in range(3)] for sample in recent]
+    norms = [math.sqrt(sum(d * d for d in delta)) for delta in deltas]
+    if params.limit_n > 0 and all(n > params.limit_n for n in norms):
+        last_d, last_n = deltas[-1], norms[-1]
+        return (f"|ΔF|={last_n:.1f} N > {params.limit_n:.1f} N（连续 {need} 帧）"
+                f"（Δ=({last_d[0]:+.1f},{last_d[1]:+.1f},{last_d[2]:+.1f})）")
+    if params.limit_fz_n > 0 and all(abs(d[2]) > params.limit_fz_n for d in deltas):
+        last_fz = abs(deltas[-1][2])
+        return f"|ΔFz|={last_fz:.1f} N > {params.limit_fz_n:.1f} N（连续 {need} 帧）"
     return None
 
 
 # 绝对力矩上限按负载工况分档（所有者 2026-12-15 批准 C 方案）：
 #   空载 25 N·m（原口径）；带件 35 N·m
-#   带件值 2026-12-15 由 30 提高到 35（所有者批准，永久）：16.26 kg 工件静态 Σ|effort|≈23.6，
+#   带件值 2026-12-15 由 30 提高到 35（所有者批准，永久）：16.26 kg 带件静态 Σ|effort|≈23.6，
 #   抬升 10 mm 时冲到 30.3 → 30 档会直接取消轨迹；机器人自身保护在 46。
 # 2026-12-18 所有者决定：带件档临时放宽到 45 N·m（机器人自身保护 46），
 # 起因：真机 lift 实测 Σ|effort| 达 35.0+，35 会当场取消轨迹。
@@ -208,22 +213,13 @@ def compute_effort_ceiling(
     return min(candidates) if candidates else None
 
 
-# 绝对安全关节区间（弧度）。超出即认为"不该在这里"，执行中立即取消。
-SAFE_JOINT_LIMITS = (
-    # 2026-12-18 所有者批准（依据：转运位实测 IK 解 pan=+33.3 / lift=-110.0 /
-    # elbow=-59.3 / w1=-100.4 / w2=+90.8 / w3=+65.4；旧 elbow 上限 -60 把转运卡在
-    # 差 0.7° 处，连续 REFUSED_OUT_OF_RANGE_PLAN）。这一版区间按"转运 + 插入"重新定，
-    # 不再只为视觉观察位服务。plan_pose_ik.ABSOLUTE_LIMITS 必须与此完全一致。
-    ("shoulder_pan_joint", math.radians(-110.0), math.radians(110.0)),
-    # 2026-11-24 与 plan_pose_ik 的 ABSOLUTE_LIMITS 对齐（所有者当天批准）：
-    # 肩部 -130、肘部 -60。旧值（-110/-100）比规划器严，已验证的抓取位姿
-    # （lift=-124.5°、elbow=-69~-102°）会在执行中被看门狗误判 JOINT_OUT_OF_RANGE。
-    ("shoulder_lift_joint", math.radians(-135.0), math.radians(15.0)),
-    ("elbow_joint", math.radians(-160.0), math.radians(-45.0)),
-    ("wrist_1_joint", math.radians(-160.0), math.radians(160.0)),
-    ("wrist_2_joint", math.radians(-160.0), math.radians(160.0)),
-    ("wrist_3_joint", math.radians(-160.0), math.radians(160.0)),
-)
+# 绝对安全关节区间（弧度），统一读取 config/tasks/common.yaml:safety_limits。
+_SCRIPTS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from safety_limits import load_joint_limits_rad as _load_joint_limits_rad  # noqa: E402
+
+SAFE_JOINT_LIMITS = _load_joint_limits_rad()
 MIN_SEGMENT_SEC = 0.25           # 每段最短时间，避免时间戳过密导致控制器插值抖动
 REPO = pathlib.Path(__file__).resolve().parents[1]
 LAST_COMMANDED = REPO / "runtime" / "last_commanded_pose.json"
@@ -551,6 +547,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-auto-recover", dest="auto_recover", action="store_false")
     parser.add_argument("--launch-hold", type=float, default=1.2,
                         help="每段开头原地保持的秒数，给伺服启动留时间（默认 1.2，0=关闭）")
+    parser.add_argument("--skip-effort-guard", action="store_true",
+                        help="跳过 Σ|effort| 绝对闸。**只允许仿真用**：gz 在位置接口下报的"
+                             "effort 是位置伺服约束力的副产物（实测腕部恰好卡在 100 N·m 上限），"
+                             "静态就有 29.4 N·m，不能当负载判据；真机绝不可跳过")
     parser.add_argument("--skip-command-sync", action="store_true",
                         help="跳过下发前的控制器记忆校正（不推荐）")
     parser.add_argument("--allow-large-move", action="store_true",
@@ -966,6 +966,8 @@ def main() -> int:
                 "refusing to execute a stale trajectory"
             )
             return 7
+        if args.skip_effort_guard:
+            print("[力矩闸] 已跳过（--skip-effort-guard：仿真位置接口下 effort 不是负载量）")
         effort_state, peak = effort_alive()
         effort_baseline = float(peak)   # 动作开始前的静态负载，供 --max-effort-rise 使用
         force_guard = ForceGuardParams(limit_n=args.force_guard_n,
@@ -977,7 +979,8 @@ def main() -> int:
             while len(wrenches) < 8 and time.time() < deadline:
                 rclpy.spin_once(node, timeout_sec=0.05)
             if len(wrenches) >= 3:
-                force_baseline = [sum(col) / len(wrenches) for col in zip(*wrenches[-20:])]
+                tail = wrenches[-20:]
+                force_baseline = [sum(col) / len(tail) for col in zip(*tail)]
                 print(f"[六维力卫士] 基线 F=({force_baseline[0]:.1f},{force_baseline[1]:.1f},"
                       f"{force_baseline[2]:.1f}) N｜阈值 |ΔF|>{force_guard.limit_n:.0f} N / "
                       f"|ΔFz|>{force_guard.limit_fz_n:.0f} N")
@@ -1077,7 +1080,7 @@ def main() -> int:
             # 而机器人自身的保护要到 46 才急停——中间这段会让机械臂把工件"翘起来"。
             # 因此这里用更低的阈值提前终止：连续 3 个采样超过阈值才判（避免单点噪声）。
             # 同时设定 --max-effort 与 --max-effort-rise 时取两者较严者，避免屏蔽绝对上限。
-            effort_ceiling = compute_effort_ceiling(
+            effort_ceiling = None if args.skip_effort_guard else compute_effort_ceiling(
                 args.max_effort, args.max_effort_rise, effort_baseline
             )
             if effort_ceiling is not None and len(efforts) >= 3:
@@ -1101,7 +1104,7 @@ def main() -> int:
                         pass
                     return EFFORT_LIMIT_EXIT_CODE
             if per_joint_limit > 0:
-                reason = joint_effort_violation(
+                reason = None if args.skip_effort_guard else joint_effort_violation(
                     {k: v for k, v in joint_efforts.items() if v}, per_joint_limit)
                 if reason:
                     cancel = handle.cancel_goal_async()

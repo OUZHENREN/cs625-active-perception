@@ -1,5 +1,6 @@
 scope: full
 mode: efficient
+skip_environment_model: true
 scopes:
 - load
 - unload

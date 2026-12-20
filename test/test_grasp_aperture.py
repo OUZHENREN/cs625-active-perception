@@ -21,12 +21,13 @@ def _grasp() -> dict:
     return data["cs625_task_scene"]["ros__parameters"]["grasp"]
 
 
-def test_contact_faces_give_240_inner_span():
+def test_contact_faces_give_244_inner_span():
     g = _grasp()
     left, right = g["contact_face_x_m"]
-    assert abs((right - left) * 1000.0 - 240.0) < 0.01
+    # 工件扶手内跨 = 244 mm；夹爪闭合 240 mm ⇒ 进槽 4 mm 间隙（每侧 2 mm）。
+    assert abs((right - left) * 1000.0 - 244.0) < 0.01
     ranges = g["handle_x_ranges_m"]
-    assert abs((ranges[1][1] - ranges[0][0]) * 1000.0 - 292.0) < 0.01
+    assert abs((ranges[1][1] - ranges[0][0]) * 1000.0 - 296.0) < 0.01  # 外跨 = 244 + 2×26
 
 
 def test_reference_span_is_240():
@@ -34,7 +35,7 @@ def test_reference_span_is_240():
     assert abs(g["arm_span_closed_m"] - 0.240) < 1e-9
     assert abs(g["arm_span_contact_m"] - 0.292) < 1e-9
     assert abs(g["arm_travel_per_side_m"] - 0.026) < 1e-9
-    assert abs(g["handle_inner_span_m"] - 0.240) < 1e-9
+    assert abs(g["handle_inner_span_m"] - 0.244) < 1e-9
 
 
 def test_deprecated_arm_span_is_archived_not_used():

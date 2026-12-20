@@ -16,6 +16,7 @@ step_mm 默认 300：它只是"每次笛卡尔规划的直线长度"，不是安
 
 
 import json
+import os
 import subprocess
 import pathlib
 import sys
@@ -162,7 +163,10 @@ def main() -> int:
         return 7
 
     # 速度上限：真机上限制在 0.03 以内（今天出现过"速度极快"的移动）
+    _v_in = velocity
     velocity = min(velocity, 0.03)
+    if velocity < _v_in - 1e-9:
+        print(f"[speed] move_tcp_linear 请求 {_v_in:.4f} → 实际 {velocity:.4f}（上限 0.03）")
 
     rclpy.init()
     node = Node("move_tcp_linear")
@@ -334,12 +338,29 @@ def main() -> int:
         }
         with open("/tmp/mtl.json", "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
-        run = subprocess.run(
-            [sys.executable, "-u", executor_script, "/tmp/mtl.json",
-             "--time-scale", str(time_scale), "--dwell", str(dwell),
-             "--goal-tolerance", "0.002"],
-            capture_output=True,
-        )
+        # 2026-12-19：**执行器必须知道用哪个 FollowJointTrajectory 动作服务器**。
+        # 真机是 /arm_controller/follow_joint_trajectory，仿真是
+        # /joint_trajectory_controller/follow_joint_trajectory；此前这里不传 --action，
+        # 执行器就退回真机默认名 → 仿真里 rc=3 NO_ACTION_SERVER，pre_grasp 的
+        # 第二段笛卡尔下降永远走不动。容差同理：仿真 0.02、真机 0.002。
+        _action = os.environ.get("CS625_ACTION_NAME", "").strip()
+        _tol = os.environ.get("CS625_GOAL_TOLERANCE", "").strip() or "0.002"
+        _cmd = [sys.executable, "-u", executor_script, "/tmp/mtl.json",
+                "--time-scale", str(time_scale), "--dwell", str(dwell),
+                "--goal-tolerance", _tol]
+        if _action:
+            _cmd += ["--action", _action]
+        # 2026-12-19：仿真里必须跳过"真机专用"的两道闸：
+        #   --skip-command-sync  比对真机上次指令 + 反控端口 ESTAB（仿真无端口，必 rc=18）
+        #   --skip-effort-guard  gz 位置接口下 Σ|effort| 不是负载量（静态就有 29 N·m）
+        for _flag in filter(None, os.environ.get("CS625_SIM_EXEC_FLAGS", "").split(",")):
+            _cmd.append(_flag.strip())
+        # 2026-12-19：仿真墙钟比真实时间慢（RTR≈0.4），执行器等轨迹完成的预算必须放大，
+        # 否则 rc=5 TIMEOUT（实测 pre_grasp 第二段在 49 s 就被判超时）。
+        _wait = os.environ.get("CS625_WAIT_SCALE", "").strip()
+        if _wait:
+            _cmd += ["--wait-scale", _wait]
+        run = subprocess.run(_cmd, capture_output=True)
         if run.returncode != 0 or b"ALL_ASSEMBLY_CHUNKS_OK" not in (run.stdout or b""):
             message = (run.stdout or b"").decode("utf-8", "replace").strip().splitlines()
             print(f"STEP_FAILED rc={run.returncode}",

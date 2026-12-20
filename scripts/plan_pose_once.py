@@ -271,14 +271,12 @@ def main() -> int:
         default=0.0)
     # 判据改为【终点构型的绝对安全区间】（见 agent_memory 136）：不再用"相对当前 ±45°"，
     # 那只是电缆缠绕的代理指标，会误杀"终点仍在安全区内"的移动（所有者 2026-11-13 追问）。
-    ABS_LIMITS = {
-        "shoulder_pan_joint": (-100.0, 100.0),
-        "shoulder_lift_joint": (-110.0, 10.0),
-        "elbow_joint": (-160.0, -100.0),   # 2026-11-18 所有者放宽（原 -150；硬件 ±180）
-        "wrist_1_joint": (-150.0, 150.0),
-        "wrist_2_joint": (-150.0, 150.0),
-        "wrist_3_joint": (-150.0, 150.0),
-    }
+    import pathlib as _pl
+    _sd = str(_pl.Path(__file__).resolve().parent)
+    if _sd not in sys.path:
+        sys.path.insert(0, _sd)
+    from safety_limits import load_joint_limits_deg
+    ABS_LIMITS = load_joint_limits_deg()
     final = dict(zip(trajectory.joint_names, points[-1].positions))
     for joint, (low, high) in ABS_LIMITS.items():
         if joint in final:

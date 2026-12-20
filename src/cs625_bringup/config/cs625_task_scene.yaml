@@ -110,11 +110,11 @@ cs625_task_scene:
     payload:
       rated_kg: 25.0
       module_kg: 9.85
-      gripper_kg: 4.580          # 旧件口径，仅溯源；实际以 URDF 5.8969 kg 为准
-      gripper_model: "夹持机构0228（旧件，溯源用）"
-      camera_kg_placeholder: 0.06
-      total_kg: 14.49
-      fraction_of_rating: 0.5796
+      gripper_kg: 6.409          # 2026-12-05 现行末端总重（上法兰+KWR75+tool0+双指；下游 5.897 kg）
+      gripper_model: "夹持机构_20261205 + KWR75"
+      camera_kg_placeholder: 0.0 # 2026-12-05 起相机及支架质量已计入 gripper_kg (6.409 kg)
+      total_kg: 16.259
+      fraction_of_rating: 0.6504
 
     # --- grasp ------------------------------------------------------------
     # The tool is an expanding brace, not an external parallel grip: the two
@@ -127,29 +127,25 @@ cs625_task_scene:
     # identical handles (61.583 cm^3 each, 26.0 x 55.0 x 146.0):
     #   left   handle X [-356.5, -330.5]
     #   right  handle X [ -86.5,  -60.5]      (CAD-derived: inner 244.3 / outer 295.8)
-    # 2026-12-19 所有者定案：抓取跨度**一律以 240 mm 为准**；此前按 SolidWorks
-    # 臂面间距给出的那个跨度值属过期数据，已作废，不再作为任何计算的输入。
+    # 2026-12-19 所有者最终口径（含 12-19 晚更正）：
+    #   · **工件扶手内跨 = 244 mm**（两扶手内面间距；CAD 244.3，取 244）；
+    #   · **夹爪闭合跨距 240 mm**（q=0 两臂端间距）⇒ 进槽时有 244−240 = **4 mm 间隙（每侧 2 mm）**；
+    #   · **撑住跨距 292 mm**：两指从 240 张到 292（每侧 26 mm，落在 0–30 mm 行程内）压住内面。
+    # 更早的跨距口径已归档（docs/archive/2026-12-19-stale-grasp-spans.md），不作输入。
     grasp:
       style: expanding_brace
-      # 2026-12-19 所有者两次纠正后的最终口径：
-      #   · **闭合跨距 240 mm**（q=0，两指不张开时的臂端间距；单指网格沿 Y 120 mm，2×120）；
-      #   · **接触跨距 292 mm**：两指要从 240 张到 292 才碰到扶手内壁 ⇒ 每侧 26 mm，
-      #     与所有者"左右各移动 26 mm"完全一致，且落在 0–30 mm 行程内；
-      #   · 240 = 进得去的开口跨度，292 = 撑住扶手时的跨度。
-      # 更早的跨距口径已归档（docs/archive/2026-12-19-stale-grasp-spans.md），不作输入。
       arm_span_closed_m: 0.240
       arm_span_contact_m: 0.292
       arm_travel_per_side_m: 0.026
       handle_pair: [left, right]
-      handle_inner_span_m: 0.240        # 旧键名保留给下游读；含义 = 入口跨度
-      handle_contact_span_m: 0.292      # 撑住时的跨度（= 接触面）
-      handle_centre_span_m: 0.266
-      handle_outer_span_m: 0.292
-      # 接触面与扶手范围：按 **240 mm 内跨**重算（两扶手中心仍在 −208.5 mm）：
-      #   内面 −328.5 / −88.5（跨 240）；每个扶手宽 26 mm ⇒ 外面 −354.5 / −62.5（外跨 292）
-      # 注：CAD 直接量得内跨 244.3 —— 与 240 差 4.3 mm，以所有者口径 240 为准。
-      contact_face_x_m: [-0.3285, -0.0885]
-      handle_x_ranges_m: [[-0.3545, -0.3285], [-0.0885, -0.0625]]
+      handle_inner_span_m: 0.244        # 工件扶手内跨（入口间隙 244−240=4 mm）
+      handle_contact_span_m: 0.292      # 撑住时的指令跨度
+      handle_centre_span_m: 0.270       # 两扶手中心间距（内跨 244 + 指宽 26）
+      handle_outer_span_m: 0.296        # 两扶手外面间距（内跨 244 + 2×26）
+      # 接触面与扶手范围（内跨 244，两扶手中心 −208.5 mm；每扶手宽 26 mm）：
+      #   内面 −330.5 / −86.5（跨 244）；外面 −356.5 / −60.5（外跨 296）。
+      contact_face_x_m: [-0.3305, -0.0865]
+      handle_x_ranges_m: [[-0.3565, -0.3305], [-0.0865, -0.0605]]
       handle_y_range_m: [-0.0220, 0.0330]
       handle_z_range_m: [-0.1720, -0.0260]
       contact_centre_z_m: -0.0990
@@ -158,14 +154,9 @@ cs625_task_scene:
       # 夹爪驱动坐标（EFG80 指令），**没有与臂跨的已知换算关系**，不要拿它推跨度。
       command_width_mm: 52.0
       command_limit_mm: 60.0
-
-      arm_retracted_span_m: 0.204
-      arm_closed_span_m: 0.24000
-      interference_fit: none_zero_preload
+      interference_fit: form_closure_no_preload
       preload_per_side_m: 0.0
       preload_total_m: 0.0
-      arm_span_open_m: 0.24000
-      arm_span_at_contact_m: 0.24000
       gripper_urdf: "cs625_parallel_gripper.xacro (contact plane, travel axis and cross-section measured; linkage simplified)"
       # Measured from 夹持机构0228.STL, which the tool owner exported in metres.
       # My enclosed volume agrees with SolidWorks to 0.007% (1710.978 against

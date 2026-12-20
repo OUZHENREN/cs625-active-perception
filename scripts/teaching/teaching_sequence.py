@@ -63,6 +63,16 @@ ENV_MODEL = REPO / "scripts" / "model_environment.py"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pose_math import grasp_from_box, insert_from_slot  # noqa: E402
 
+
+def _load_merged_teaching_config() -> dict:
+    import yaml as _yaml
+    out: dict = {}
+    for rel in ("config/tasks/legacy_teaching.yaml", "config/tasks/common.yaml"):
+        p = REPO / rel
+        if p.is_file():
+            out.update(_yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+    return out
+
 # --- speeds: (velocity, time_scale, tail_fraction, tail_scale) ------------------
 SPEED = {
     # Owner 2026-11-04 (corrected): slow only the FINAL approach, and the cruise must
@@ -105,7 +115,7 @@ def _observation_pose(name: str, fallback):
     """
     try:
         import yaml
-        config = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
+        config = _load_merged_teaching_config()
         entry = (config.get("teaching_observation_poses") or {}).get(name) or {}
         if entry.get("position") and entry.get("quat"):
             return ([float(v) for v in entry["position"]],
@@ -867,7 +877,7 @@ def load_observation_baselines() -> dict:
     """Both coarse-observation baselines from config, in A-then-B order."""
     import yaml
     try:
-        config = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
+        config = _load_merged_teaching_config()
         raw = config.get("teaching_observation_baselines") or {}
     except Exception:
         raw = {}
@@ -1069,7 +1079,7 @@ def view_pose_frame() -> str:
     """
     try:
         import yaml
-        config = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
+        config = _load_merged_teaching_config()
         value = str(config.get("rvs_view_pose_frame", "tcp")).strip().lower()
     except Exception:
         value = "tcp"
@@ -1206,7 +1216,7 @@ def taught_view_pose(name: str):
     """A taught view pose from config (rvs_taught_views), as (position, quat)."""
     import yaml
     try:
-        config = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
+        config = _load_merged_teaching_config()
         entry = (config.get("rvs_taught_views") or {}).get(name) or {}
         if entry.get("position") and entry.get("quat"):
             return ([float(v) for v in entry["position"]],
@@ -1228,7 +1238,7 @@ def view_drift_mm(command: str, xyz, quat) -> float | None:
     import yaml
     from scipy.spatial.transform import Rotation as R
     try:
-        config = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
+        config = _load_merged_teaching_config()
         taught = (config.get("rvs_taught_views") or {}).get(command)
     except Exception:
         taught = None

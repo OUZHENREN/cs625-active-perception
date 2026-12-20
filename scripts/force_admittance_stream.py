@@ -30,6 +30,8 @@
 from __future__ import annotations
 import argparse
 import math
+import pathlib
+import sys
 import time
 
 
@@ -58,14 +60,10 @@ def too_far(current, target, max_delta_rad: float = 0.02) -> tuple[bool, float]:
     return worst > max_delta_rad, worst
 
 
-SAFE_JOINT_LIMITS = {
-    "shoulder_pan_joint": (-1.9199, 1.9199),   # ±110°
-    "shoulder_lift_joint": (-2.3562, 0.2618),  # -135°..+15°
-    "elbow_joint": (-2.7925, -0.7854),         # -160°..-45°
-    "wrist_1_joint": (-2.7925, 2.7925),        # ±160°
-    "wrist_2_joint": (-2.7925, 2.7925),
-    "wrist_3_joint": (-2.7925, 2.7925),
-}
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from safety_limits import load_joint_limits_rad as _load_joint_limits_rad  # noqa: E402
+
+SAFE_JOINT_LIMITS = {name: (lo, hi) for name, lo, hi in _load_joint_limits_rad()}
 JOINT_EFFORT_LIMIT_NM = {"shoulder_pan_joint": 730.0, "shoulder_lift_joint": 730.0,
                          "elbow_joint": 430.0, "wrist_1_joint": 100.0,
                          "wrist_2_joint": 100.0, "wrist_3_joint": 100.0}
@@ -502,9 +500,12 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
     try:
         marks: list[float] = []
         period = cfg.dt
-        end = time.time() + seconds
+        end = time.perf_counter() + seconds
         next_tick = time.perf_counter()
         prev = list(latest["q"])
+        # 记录静止初始六维力基线，扣除末端静态重力分量（避免 62.8 N 空载自重首拍误触 25 N 保护）
+        f_base = list(latest["F"]) if "F" in latest else None
+        m_base = list(latest["M"]) if "M" in latest else None
         while time.perf_counter() < end:
             rclpy.spin_once(node, timeout_sec=0.001)
             target = list(latest["q"])
@@ -517,8 +518,13 @@ def run_hold_test(cfg: StreamConfig, seconds: float = 5.0,
             moment = None
             age = None
             if "F" in latest:
-                force = math.sqrt(sum(v * v for v in latest["F"]))
-                moment = math.sqrt(sum(v * v for v in latest["M"]))
+                if f_base is None:
+                    f_base = list(latest["F"])
+                    m_base = list(latest["M"])
+                df = [a - b for a, b in zip(latest["F"], f_base)]
+                dm = [a - b for a, b in zip(latest["M"], m_base)]
+                force = math.sqrt(sum(v * v for v in df))
+                moment = math.sqrt(sum(v * v for v in dm))
                 age = (time.time() - latest["w_t"]) * 1000.0
             reason = check_cycle(limits,
                                  joints=dict(zip(JOINTS, target)),

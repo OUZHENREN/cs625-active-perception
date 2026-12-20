@@ -48,15 +48,10 @@ PLAN_FILE = pathlib.Path("/tmp/j4_park_pose_plan.json")
 
 JOINT_ORDER = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
                "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
-# 与 plan_pose_ik 的绝对安全区间一致（2026-11-24 所有者批准：肩部 −130、肘部 −60）
-ABSOLUTE_LIMITS_DEG = {
-    "shoulder_pan_joint": (-100.0, 100.0),
-    "shoulder_lift_joint": (-130.0, 10.0),
-    "elbow_joint": (-160.0, -60.0),
-    "wrist_1_joint": (-150.0, 150.0),
-    "wrist_2_joint": (-150.0, 150.0),
-    "wrist_3_joint": (-150.0, 150.0),
-}
+sys.path.insert(0, str(REPO / "scripts"))
+from safety_limits import load_joint_limits_deg as _load_joint_limits_deg  # noqa: E402
+
+ABSOLUTE_LIMITS_DEG = _load_joint_limits_deg()
 
 
 def read_joints_and_tcp(timeout: float = 15.0):

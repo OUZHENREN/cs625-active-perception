@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Derive (and check) the grasp poses from a MEASURED workpiece pose.
 
+非权威声明（2026-12-19）：运行时抓取位姿的**唯一权威**是 `config/tasks/common.yaml`
+的 `grasp_in_workpiece_frame`（`run_pick_and_place.grip_targets` 用它推导）；本脚本内的
+2026-10-27 `PART_POINT` / `REFERENCE_*` 仅是该旧工具自洽的历史常数，**不得**据此改运行配置。
+位姿一致性由 `test/test_grasp_pose_consistency.py` 锁定。
+
 Why this exists
 ---------------
 `config/tasks/common.yaml` stores ``pre_grasp`` / ``grasp`` as constants that were

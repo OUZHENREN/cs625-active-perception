@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把实测工件作为 **attached collision object** 挂到工具上（或摘下）。
 
-为什么必须做：规划只校验机械臂与夹爪，工件（实测 454.6×131×465 mm、16.26 kg）
+为什么必须做：规划只校验机械臂与夹爪，工件（实测 454.6×131×465 mm、9.85 kg）
 不在场景里，J4 转动扫过插槽时离线校验看不到 → 2026-12-15 剐蹭且不停机。
 
 工件在 TCP 系的位姿来自 config/tasks/common.yaml:grasp_in_workpiece_frame 的逆
@@ -39,6 +39,23 @@ def mesh_bbox(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
     tris = np.frombuffer(data[84:84 + n * 50], dtype=np.uint8).reshape(n, 50)
     v = tris[:, 12:48].copy().view("<f4").reshape(-1, 3)
     return v.min(0), v.max(0)
+
+
+def tcp_offset_in_link(link_name: str) -> np.ndarray:
+    """返回 link_name -> my_end_effector_link (TCP) 的平移偏置（米）。
+
+    2026-12-05 URDF 中 tool0 位于 flange + (0, 0, 45.0) mm，而 TCP(my_end_effector_link)
+    位于 flange + tool_tcp_in_flange_mm = (-30.5, 0, 99.5) mm，两者相差 (-30.5, 0, +54.5) mm
+    （62.5 mm 欧氏距离）。此前直接把 TCP 系坐标赋给 tool0 会产生 62.5 mm 碰撞体错位。
+    """
+    if link_name == "my_end_effector_link":
+        return np.zeros(3, dtype=float)
+    cfg = yaml.safe_load(COMMON.read_text(encoding="utf-8"))
+    tcp_flange = np.array(cfg.get("tool_tcp_in_flange_mm", [-30.5, 0.0, 99.5]), float) / 1000.0
+    if link_name == "flange":
+        return tcp_flange
+    # tool0 / ft_sensor 原点位于 flange + (0, 0, 45.0) mm，姿态与 flange/TCP 一致
+    return tcp_flange - np.array([0.0, 0.0, 0.045], dtype=float)
 
 
 def workpiece_in_tcp() -> tuple[np.ndarray, np.ndarray]:
@@ -81,11 +98,14 @@ def main() -> int:
     lo, hi = mesh_bbox(STL)
     size = hi - lo
     centre_mesh = (lo + hi) / 2.0
-    t_w, q_w = workpiece_in_tcp()                     # 工件原点在 TCP 系
+    t_w_tcp, q_w = workpiece_in_tcp()                 # 工件原点在 TCP 系
+    link_to_tcp = tcp_offset_in_link(a.link)          # 修正 tool0 vs TCP 62.5 mm 偏移
+    t_w = t_w_tcp + link_to_tcp                       # 工件原点在 a.link 系
     Rw = R.from_quat(q_w).as_matrix()
-    centre_tcp = t_w + Rw @ centre_mesh
+    centre_link = t_w + Rw @ centre_mesh
     print(f"工件外形 {np.round(size*1000,1).tolist()} mm，质量来自 common.yaml")
-    print(f"工件原点(TCP系) {np.round(t_w*1000,1).tolist()} mm，中心 {np.round(centre_tcp*1000,1).tolist()} mm")
+    print(f"挂载连杆 {a.link}（link→TCP 偏移 {np.round(link_to_tcp*1000,1).tolist()} mm）")
+    print(f"工件原点({a.link}系) {np.round(t_w*1000,1).tolist()} mm，中心 {np.round(centre_link*1000,1).tolist()} mm")
     if a.dry_run or not (a.attach or a.detach):
         print("（dry-run：不修改规划场景）"); return 0
     import rclpy
@@ -108,7 +128,7 @@ def main() -> int:
         box = SolidPrimitive(); box.type = SolidPrimitive.BOX
         box.dimensions = [float(size[0]), float(size[1]), float(size[2])]
         pose = Pose()
-        pose.position.x, pose.position.y, pose.position.z = [float(v) for v in centre_tcp]
+        pose.position.x, pose.position.y, pose.position.z = [float(v) for v in centre_link]
         pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = [float(v) for v in q_w]
         if a.mesh:
             from shape_msgs.msg import Mesh, MeshTriangle

@@ -36,7 +36,7 @@ from rclpy.node import Node
 sys.stdout.reconfigure(line_buffering=True)
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-CONFIG = REPO / "config" / "tasks" / "common.yaml"
+CONFIG = REPO / "config" / "tasks" / "legacy_teaching.yaml"
 NAMES = ("A", "B")
 BLOCK_KEY = "teaching_observation_baselines:"
 

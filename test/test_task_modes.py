@@ -258,7 +258,8 @@ def test_full_efficient_step_phases_aligned_with_mainline(run_task, tmp_path, mo
 
     merged_full = run_task.merge_configs(common, full_eff)
     _, step_load = run_task.effective_for_step("full", "efficient", merged_full, "load")
-    assert step_load["phases"] == load_eff["phases"]
+    expected_load = [p for p in load_eff["phases"] if not p.startswith("model:")]
+    assert step_load["phases"] == expected_load
     _, step_unload = run_task.effective_for_step("full", "efficient", merged_full, "unload")
     assert step_unload["phases"] == unload_eff["phases"]
 

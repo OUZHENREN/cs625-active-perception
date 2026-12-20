@@ -41,10 +41,15 @@ def test_fz_breach_is_reported_even_when_norm_is_small():
 
 
 def test_hold_requires_consecutive_samples():
-    """hold=3 时，只有 2 个超限采样还不够，避免单点噪声误停。"""
+    """hold=3 时，不仅样本不足 3 个不触发，单帧/两帧尖峰混入正常帧也不得误触发。"""
     params = ex.ForceGuardParams(limit_n=10.0, limit_fz_n=0.0, hold=3)
     base = [0.0, 0.0, 0.0]
     assert ex.force_violation(base, [[50.0, 0.0, 0.0], [50.0, 0.0, 0.0]], params) is None
+    # 回归锁：原实现用 for+return 把"全部超限"写成了"任一超限"，[50, 0, 0] 会误停
+    assert ex.force_violation(
+        base, [[50.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], params) is None
+    assert ex.force_violation(
+        base, [[50.0, 0.0, 0.0], [50.0, 0.0, 0.0], [1.0, 0.0, 0.0]], params) is None
     assert ex.force_violation(
         base, [[50.0, 0.0, 0.0], [50.0, 0.0, 0.0], [50.0, 0.0, 0.0]], params) is not None
 

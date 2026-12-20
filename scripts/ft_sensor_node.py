@@ -115,7 +115,7 @@ class FrameParser:
                 del self.buffer[:1]        # 尾部不对：只丢一个字节，继续找
                 self.bad_frames += 1
                 continue
-            parsed = parse_frame(frame, self.gravity)
+            parsed = parse_frame(frame, self.gravity, self.raw_unit)
             del self.buffer[:FRAME_LEN]
             if parsed is None:
                 self.bad_frames += 1
@@ -133,6 +133,31 @@ class FrameParser:
 
 ZERO_FILE = REPO / "config" / "real" / "ft_sensor_calibration.json"
 STREAM_PS = r"C:\Users\Public\kwr75_stream.ps1"
+
+
+def compensate_gravity(
+    force_n: list[float] | tuple[float, ...],
+    torque_nm: list[float] | tuple[float, ...],
+    rot_base_to_sensor,
+    mass_kg: float,
+    cog_sensor_m: list[float] | tuple[float, ...],
+    zero_force_n: list[float] | tuple[float, ...] = (0.0, 0.0, 0.0),
+    zero_torque_nm: list[float] | tuple[float, ...] = (0.0, 0.0, 0.0),
+    gravity: float = G,
+) -> tuple[list[float], list[float]]:
+    """实时在线重力补偿（传感器坐标系）：扣除零点偏置与当前姿态下的负载重力/弯矩。
+
+    符号约定（2026-12-15 实测）：F_s = F0 + m * g_s, M_s = M0 + r_s x (m * g_s)，
+    其中 g_s = R_base_sensor^T @ [0, 0, -g]。返回净外部接触力与力矩 (F_ext, M_ext)。
+    """
+    import numpy as np
+    R_bs = np.asarray(rot_base_to_sensor, dtype=float).reshape(3, 3)
+    g_s = R_bs.T @ np.array([0.0, 0.0, -float(gravity)], dtype=float)
+    fg = float(mass_kg) * g_s
+    mg = np.cross(np.asarray(cog_sensor_m, dtype=float), fg)
+    f_ext = np.asarray(force_n, dtype=float) - np.asarray(zero_force_n, dtype=float) - fg
+    m_ext = np.asarray(torque_nm, dtype=float) - np.asarray(zero_torque_nm, dtype=float) - mg
+    return [float(v) for v in f_ext], [float(v) for v in m_ext]
 
 
 def load_zero(path: pathlib.Path = ZERO_FILE) -> tuple[list[float], list[float]]:

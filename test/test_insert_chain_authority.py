@@ -47,11 +47,8 @@ def _manual_chain(slot_xyz, slot_quat):
 
 
 def test_derivation_fallback_still_follows_the_slot_origin(tmp_path, monkeypatch):
-    """config 缺显式位姿键时，推导路径仍要工作，并且跟随 slot_origin（不能写死）。
-
-    2026-12-01 之后 config 的定案位姿优先，但推导作为**回退**必须继续有效：
-    把 slot_origin 整体平移 20 mm，回退推导的结果应当跟着动 20 mm。
-    """
+    """无当次实测且 config 缺显式位姿键时，推导回退仍跟随 slot_origin（不能写死）。"""
+    monkeypatch.setattr(rpp, "latest_slot_pose", lambda: (None, None, "no live measurement"))
     cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
     stripped = {k: v for k, v in cfg.items()
                 if k not in ("pre_insert", "pre_insert_q", "insert", "insert_q",
@@ -71,20 +68,31 @@ def test_derivation_fallback_still_follows_the_slot_origin(tmp_path, monkeypatch
     assert np.allclose(delta, [0.020, 0.0, 0.0], atol=1e-6), delta
 
 
-def test_config_poses_win_and_derivation_is_only_a_cross_check():
-    """2026-12-01 起：config 的真机定案位姿是权威，slot_origin 推导只报偏差、不覆盖。
+def test_live_slot_measurement_wins_over_static_config(monkeypatch):
+    """2026-12-20 所有者最终口径：只要有当次实测 slot_origin，预插入/插入/转正一律实时推导，
+    config 静态位姿仅作无实测时的兜底参考。"""
+    cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
+    live_slot = [float(cfg["slot_origin"][0]) + 0.015,
+                 float(cfg["slot_origin"][1]) - 0.008,
+                 float(cfg["slot_origin"][2]) + 0.004]
+    live_quat = list(cfg["slot_origin_q"])
+    monkeypatch.setattr(rpp, "latest_slot_pose", lambda: (live_slot, live_quat, "live test"))
+    chain = rpp.reference_insert_chain()
+    exp_pre, exp_ins, exp_str = _manual_chain(live_slot, live_quat)
+    assert np.allclose(np.asarray(chain["pre_insert"][0], float), exp_pre, atol=1e-6)
+    assert np.allclose(np.asarray(chain["insert"][0], float), exp_ins, atol=1e-6)
+    assert np.allclose(np.asarray(chain["straighten"][0], float), exp_str, atol=1e-6)
 
-    原因（手册第 88 条）：插槽位姿会漂移，推导值只能是参考；
-    而真机目视定案过的位姿才代表"今天这个槽"的实际状态。
-    """
+
+def test_static_config_is_fallback_when_no_live_slot(monkeypatch):
+    """无当次实测 slot_origin 时，安全回退到 config 参考位姿。"""
+    monkeypatch.setattr(rpp, "latest_slot_pose", lambda: (None, None, "missing"))
     cfg = yaml.safe_load((ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
     chain = rpp.reference_insert_chain()
     for key in ("pre_insert", "insert", "straighten"):
         assert key in chain, f"缺少 {key}"
         assert np.allclose(np.asarray(chain[key][0], float),
-                           np.asarray(cfg[key], float), atol=1e-6), (
-            f"{key} 没有返回 config 的定案值 —— config 应当优先于推导"
-        )
+                           np.asarray(cfg[key], float), atol=1e-6)
 
 
 def test_efficiency_load_main_does_not_shadow_detail_or_use_unload_insert_tcp_q():

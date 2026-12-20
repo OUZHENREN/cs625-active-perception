@@ -142,26 +142,31 @@ def bottom_verdict(metrics: dict, rules: dict, streak: int) -> tuple[str, list[s
     return "ok", [f"已到位（ΔFz={dfz:.1f} N，自由转角 {theta_max:.2f}°）"]
 
 
-def tcp_box_violation(tcp_xyz, slot_xyz, box: dict) -> str | None:
-    """槽系包络盒：TCP 相对槽口中心的偏移是否越界（位置流没有 MoveIt 避碰）。
+def tcp_box_violation(tcp_xyz, ref_xyz, box: dict, ref_quat=None) -> str | None:
+    """插装参考系包络盒：TCP 相对当前实时推导的插装轴参考点 ref_xyz 的偏移是否越界。
 
-    tcp_xyz / slot_xyz 单位米；box 的 dx/dy/up/down 单位毫米。
-    返回 None 表示在盒内，否则返回中文原因。
+    tcp_xyz / ref_xyz 单位米；若提供 ref_quat (xyzw)，先将偏移旋转至参考系局部坐标；
+    box 的 dx/dy/up/down 单位毫米。返回 None 表示在盒内，否则返回中文原因。
     """
     try:
-        dx = (float(tcp_xyz[0]) - float(slot_xyz[0])) * 1000.0
-        dy = (float(tcp_xyz[1]) - float(slot_xyz[1])) * 1000.0
-        dz = (float(tcp_xyz[2]) - float(slot_xyz[2])) * 1000.0
+        delta = [float(tcp_xyz[i]) - float(ref_xyz[i]) for i in range(3)]
+        if ref_quat is not None:
+            import numpy as _np
+            from scipy.spatial.transform import Rotation as _R
+            local = _R.from_quat([float(v) for v in ref_quat]).inv().apply(_np.asarray(delta, float))
+            dx, dy, dz = [float(v) * 1000.0 for v in local]
+        else:
+            dx, dy, dz = [v * 1000.0 for v in delta]
     except (TypeError, IndexError, ValueError):
         return "位姿缺失，无法做包络检查"
     if abs(dx) > float(box.get("dx_mm", 6.0)):
-        return f"X 偏槽口 {dx:+.1f} mm 超出 ±{float(box['dx_mm']):.0f} mm"
+        return f"X 偏槽口参考轴 {dx:+.1f} mm 超出 ±{float(box['dx_mm']):.0f} mm"
     if abs(dy) > float(box.get("dy_mm", 6.0)):
-        return f"Y 偏槽口 {dy:+.1f} mm 超出 ±{float(box['dy_mm']):.0f} mm"
+        return f"Y 偏槽口参考轴 {dy:+.1f} mm 超出 ±{float(box['dy_mm']):.0f} mm"
     if dz > float(box.get("up_mm", 40.0)):
-        return f"高于槽口 {dz:+.1f} mm 超出 +{float(box['up_mm']):.0f} mm"
+        return f"高于槽口参考点 {dz:+.1f} mm 超出 +{float(box['up_mm']):.0f} mm"
     if -dz > float(box.get("down_mm", 35.0)):
-        return f"低于槽口 {-dz:+.1f} mm 超出 -{float(box['down_mm']):.0f} mm"
+        return f"低于槽口参考点 {-dz:+.1f} mm 超出 -{float(box['down_mm']):.0f} mm"
     return None
 
 

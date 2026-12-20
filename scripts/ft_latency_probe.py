@@ -43,6 +43,21 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 JOINTS = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
           "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
 MAX_STEP_DEG = 0.3          # 探针幅度硬上限（按当前 TCP 力臂折算，见 _tcp_lever_mm）
+
+
+def _tcp_lever_mm() -> float:
+    """从 config/tasks/common.yaml 读取当前法兰→TCP 距离（mm），失败回落 99.5 mm。"""
+    try:
+        import yaml
+        cfg = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8")) or {}
+        if "tool_flange_to_tcp_mm" in cfg:
+            return float(cfg["tool_flange_to_tcp_mm"])
+        vec = cfg.get("tool_tcp_in_flange_mm")
+        if isinstance(vec, list) and len(vec) == 3:
+            return math.sqrt(sum(float(v) ** 2 for v in vec))
+    except Exception:  # noqa: BLE001
+        pass
+    return 99.5
 MAX_SPEED_RAD_S = 0.10
 
 
@@ -153,6 +168,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--steps", type=int, default=10, help="切片频率测试的条数")
+    parser.add_argument("--out-csv", default="", help="可选：将实测延迟写入 CSV 文件")
     args = parser.parse_args()
     print(f"探针幅度上限 {MAX_STEP_DEG}°（约 {MAX_STEP_DEG/57.2958*_tcp_lever_mm():.2f} mm @{_tcp_lever_mm():.1f} mm），"
           f"速度按 {MAX_SPEED_RAD_S} rad/s 治理")
@@ -193,6 +209,16 @@ def main() -> int:
         print("没有测到响应，放弃")
         return 4
     med = statistics.median(lat)
+    if args.out_csv:
+        import csv as _csv
+        out_p = pathlib.Path(args.out_csv)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        with out_p.open("w", newline="", encoding="utf-8") as fh:
+            w = _csv.writer(fh)
+            w.writerow(["trial", "goal_to_motion_ms"])
+            for idx, val in enumerate(lat, 1):
+                w.writerow([idx, f"{val:.3f}"])
+        print(f"延迟明细已写入 {out_p}")
     print(f"\n① 中位延迟 {med:.1f} ms → 建议切片频率 "
           f"{'20–30 Hz' if med <= 30 else ('10 Hz' if med <= 120 else '不可行（改走厂商力控）')}")
     print("② 停止延迟请在有负载工况下用 --apply --measure-stop 另测（当前版本未实现，"

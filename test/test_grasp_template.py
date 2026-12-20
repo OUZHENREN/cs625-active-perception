@@ -86,13 +86,11 @@ def test_arm_sequence_spans_the_handle_gap(assets):
     parameters, module, gripper = assets
     template = grasp_template.derive(parameters, module, gripper)
     arm = template["arm"]
-    assert arm["retracted_span_m"] < parameters["grasp"]["handle_inner_span_m"]
-    assert arm["contact_span_m"] == pytest.approx(
-        parameters["grasp"]["handle_inner_span_m"]
-    )
-    # Zero interference was chosen deliberately, so the contact span must equal the
-    # handle span exactly and the command must be the half-travel.
-    assert parameters["grasp"]["interference_fit"] == "none_zero_preload"
+    grasp = parameters["grasp"]
+    # 2026-12-19 所有者定案：闭合 240（入槽）→ 接触/撑住 292（每侧 26 mm）。
+    assert arm["retracted_span_m"] == pytest.approx(grasp["arm_span_closed_m"])
+    assert arm["contact_span_m"] == pytest.approx(grasp["arm_span_contact_m"])
+    assert arm["retracted_span_m"] < arm["contact_span_m"]
     assert arm["contact_command_m"] == pytest.approx(
         (arm["contact_span_m"] - arm["retracted_span_m"]) / 2.0
     )

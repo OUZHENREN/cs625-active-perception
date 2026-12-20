@@ -40,7 +40,7 @@ class AdmittanceController:
         self.depth_mm = 0.0
         self.cycles = 0
         self._hold = 0
-        self._step_mm = p.step_max_mm      # 自适应步长：硬面上自动减半，避免极限环
+        self._step_mm = self.p.step_max_mm  # 自适应步长：硬面上自动减半，避免极限环
         self.history: list[tuple[float, float, float]] = []   # (depth, F, dz)
 
     def step(self, f_meas: float, contact_threshold_n: float = 0.5) -> tuple[float, str]:
@@ -145,16 +145,19 @@ def run_real(a) -> int:
     fz0 = float(F.read_mean(600)[2])
     print(f"[基线] Fz0 = {fz0:+.2f} N（带件自由悬垂）；目标 ΔFz = {c.p.target_n:.1f} N")
     base = xyz.copy()
+    aborted = False
     while True:
         f = F.read_mean(400)
         dz, st = c.step(float(f[2] - fz0))
         print(f"  [{c.cycles}] ΔFz={f[2]-fz0:+6.2f} N  dz={dz:+.3f} mm  depth={c.depth_mm:.3f} mm  {st}")
         if st in ("DONE", "ABORT"):
             print(f"结束：{st}（周期 {c.cycles}，深度 {c.depth_mm:.3f} mm）")
+            aborted = (st == "ABORT")
             break
         if abs(dz) < 1e-9:
             continue
-        target = base - tool_z * (c.depth_mm / 1000.0)   # 绝对目标（沿工具 −Z 累计）
+        # 插入姿态下 tool_z 指向下方入槽方向（+tool_z 为前进下压，-tool_z 为退出）
+        target = base + tool_z * (c.depth_mm / 1000.0)
         plan = "/tmp/admittance_step.json"
         r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
                             *[f"{v:.6f}" for v in target], *[f"{v:.6f}" for v in quat],
@@ -169,16 +172,18 @@ def run_real(a) -> int:
         if e.returncode != 0:
             print("  执行失败，ABORT:", (e.stdout or "")[-200:]); return 5
         time.sleep(0.2)
-    print("回退到起点")
-    plan = "/tmp/admittance_back.json"
-    r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
-                        *[f"{v:.6f}" for v in base], *[f"{v:.6f}" for v in quat],
-                        "--ik-seeds", "24", "--output", plan], capture_output=True, text=True, timeout=600)
-    if r.returncode == 0:
-        subprocess.run([sys.executable, "scripts/execute_assembly_chunks.py", plan,
-                        "--max-joint-speed", "0.05", "--max-effort-rise", "8.0",
-                        "--payload-profile", a.payload_profile], capture_output=True, text=True, timeout=900)
-        print("已回起点")
+    if aborted:
+        print("力控触发 ABORT：安全回退到起点并返回非零退出码")
+        plan = "/tmp/admittance_back.json"
+        r = subprocess.run([sys.executable, "scripts/plan_pose_ik.py",
+                            *[f"{v:.6f}" for v in base], *[f"{v:.6f}" for v in quat],
+                            "--ik-seeds", "24", "--output", plan], capture_output=True, text=True, timeout=600)
+        if r.returncode == 0:
+            subprocess.run([sys.executable, "scripts/execute_assembly_chunks.py", plan,
+                            "--max-joint-speed", "0.05", "--max-effort-rise", "8.0",
+                            "--payload-profile", a.payload_profile], capture_output=True, text=True, timeout=900)
+            print("已回起点")
+        return 6
     return 0
 
 

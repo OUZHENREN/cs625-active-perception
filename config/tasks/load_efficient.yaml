@@ -112,6 +112,10 @@ observe_checks:
 observe_settle_sec: 3.0
 process_images: false
 environment_gate: measurement
+# 2026-12-19 所有者：效率模式默认跳过"环境模型重建(model:* 重测台面)"——桌子碰撞体固定、不每次重测。
+# 碰撞体**不跳**：apply_environment_collision 用固定的 runtime/environment/latest/model.json 发布桌面碰撞体（防撞桌）。
+# 临时强制覆盖：环境变量 CS625_SKIP_ENV_MODEL=0 可恢复重建。
+skip_environment_model: true
 measurement_targets:
 - workpiece_fine
 - slot_coarse

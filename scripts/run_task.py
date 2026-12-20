@@ -116,14 +116,35 @@ def effective_for_step(scope: str, mode: str, merged: dict, step: str) -> tuple[
     key = f"phases_{step}"
     if key in data:
         data["phases"] = list(data[key])
-    # 2026-12-19 所有者批准：仿真跳过 observe:*（空转、无指标）。用环境变量控制，
-    # 因为 phases 来自模式配置的 phases_<step>，merged 里没有 "phases"。
-    if os.environ.get("CS625_SIM_SKIP_OBSERVE", "").strip().lower() in ("1", "true", "yes", "on"):
+    # 2026-12-19 所有者批准：仿真跳过 observe:*（空转/拍摄、无指标）。
+    # 单一来源二选一：环境变量 CS625_SIM_SKIP_OBSERVE 显式设置时以它为准（可临时强制 on/off）；
+    # 未设置时读配置键 sim_skip_observe（world_sim.yaml:true）——让配置真正生效，不再"改了不生效"。
+    _skip_env = os.environ.get("CS625_SIM_SKIP_OBSERVE")
+    if _skip_env is not None:
+        _skip_observe = _skip_env.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        _skip_observe = bool(data.get("sim_skip_observe", False))
+    if _skip_observe:
         names = list(data.get("phases") or [])
         kept = [n for n in names if not str(n).startswith("observe:")]
         if names and kept and len(kept) != len(names):
             data["phases"] = kept
             print(f"[sim] 跳过 observe:*：{len(names)} → {len(kept)} 相")
+    # 2026-12-19 所有者：效率模式默认跳过环境模型重建（model:* 重测台面）——桌子碰撞体固定。
+    # 碰撞体不跳（apply_environment_collision 用固定 model.json 发布，防撞桌）。
+    # 环境变量 CS625_SKIP_ENV_MODEL 显式设置时优先；未设时读配置 skip_environment_model。
+    _em_env = os.environ.get("CS625_SKIP_ENV_MODEL")
+    if _em_env is not None:
+        _skip_env_model = _em_env.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        _skip_env_model = bool(data.get("skip_environment_model", False))
+    if _skip_env_model:
+        names = list(data.get("phases") or [])
+        kept = [n for n in names
+                if not (str(n).startswith("model:") or str(n).startswith("model_"))]
+        if names and kept and len(kept) != len(names):
+            data["phases"] = kept
+            print(f"[env] 跳过环境模型重建 model:*：{len(names)} → {len(kept)} 相")
     return write_effective(f"{scope}_{mode}_{step}", "", data), data
 
 
@@ -393,6 +414,10 @@ def main() -> int:
                 band = speed.get("slow_band_mm")
                 extra = f" band={band}" if band else ""
                 print(f"    {name:<28} v={velocity:<6} chunks={chunks}{extra}")
+        approach_cap = 0.12 if args.mode == "efficient" else 0.08
+        print(f"  [速度上限] 实际执行会按安全上限夹紧：approach≤{approach_cap:.2f}({args.mode})  assembly≤0.03  "
+              "insert/straighten≤0.005  pre_grasp≤0.02  grasp≤0.01  关节≤0.10 rad/s(硬上限0.20)；"
+              "上面 v= 是 config 规划值，执行时超上限会被夹并打日志")
         print("\ndry run: no motion, no planning")
         if not ok:
             print("dry run gate verdict: REJECT -- a real run would refuse here "

@@ -19,7 +19,8 @@ Design rules baked in (from the two E-stop incidents):
 * nothing is executed unless ``--confirm`` is passed.
 
 Usage:
-  python3 scripts/run_pick_and_place.py --config config/pick_place_real.yaml
+  # 用 run_task 生成的 effective 配置（不要直接拿 config/pick_place_real.yaml，它已弃用）
+  python3 scripts/run_pick_and_place.py --config runtime/effective_load_efficient.yaml
   python3 scripts/run_pick_and_place.py --config ... --confirm --phases pre_grasp,grasp
 """
 
@@ -166,7 +167,7 @@ def tilt_deg(quat) -> float:
 def corrected_quat(desired, achieved):
     """按"实测 - 指令"的误差反推一个指令角，使执行后落到 desired。
 
-    2026-12-18：insert 指令 9.98°，实测只有 8.4°（16.26 kg / 270 mm 力臂下的
+    2026-12-18：insert 指令 9.98°，实测只有 8.4°（16.26 kg 带件 / 270 mm 力臂下的
     伺服下垂）。误差按世界系乘法表示 Δ = R_ach · R_des⁻¹，
     则下发 R_des · Δ⁻¹ 时实际 ≈ Δ · R_des · Δ⁻¹ ... 取一阶近似为 R_des 的
     世界系前乘修正，实测可把误差压到 0.3° 内（本机验证）。
@@ -333,11 +334,8 @@ class Config:
     dwell_sec: float = 1.0
     goal_tolerance: float = 0.002
     # 关节目标容差（rad）：传给 MoveIt 的 JointConstraint.tolerance_above/below。
-    # 默认 0.02 = 真机一直用的值；仿真覆盖层会把它收紧（见 config/tasks/world_sim.yaml
-    # 的 goal_joint_tolerance），原因：仿真靠"位姿跟随"表达夹持，抓取时工具停在哪里、
-    # 工件就带着那个相对位姿走，规划端点偏差会一直传到插槽；真机是物理夹紧，夹爪夹到
-    # 哪儿就是哪儿。
-    goal_joint_tolerance: float = 0.02
+    # 真机默认严格 0.002 rad；仿真叠加层 config/tasks/world_sim.yaml 放宽至 0.02 rad。
+    goal_joint_tolerance: float = 0.002
     max_chunks: int = 7
     phases: list[str] = field(default_factory=list)
     speeds: dict = field(default_factory=dict)
@@ -347,9 +345,11 @@ class Config:
     mode: str = "safe"
     scope: str = ""
     world: str = "real"
-    gripper_max_opening_mm: float = 50.0
+    # 仿真专用：传给 execute_assembly_chunks 的跳过开关（真机专用闸在仿真里必须关掉）
+    sim_exec_flags: str = ""
+    gripper_max_opening_mm: float = 52.0
     gripper_span_min_mm: float = 240.0
-    gripper_span_max_mm: float = 246.57
+    gripper_span_max_mm: float = 292.0
     action: str = "/arm_controller/follow_joint_trajectory"
     observe: dict = field(default_factory=dict)
     observe_settle_sec: float = 10.0
@@ -368,7 +368,7 @@ class Config:
     # 真值位姿，模型名由 config/tasks/world_sim.yaml 在 --world sim 时下发；
     # 真机不使用本字段（真机判据仍是 verify_pose.py 的 TCP 位姿）。
     sim_workpiece_model: str = "shielding_module"
-    # 仿真夹爪预压行程（米/侧）。0 = 用 EFG 开度的线性映射（21.285 mm 满行程）。
+    # 仿真夹爪外撑行程（米/侧）。0 = 用闭合 240→292 mm（每侧 26.0 mm）线性映射。
     sim_gripper_stroke_m: float = 0.0
 
 
@@ -391,7 +391,7 @@ def load_config(path: str) -> Config:
         baseline=g("baseline"),
         baseline_q=q("baseline_q"),
         advance_axis=axis / np.linalg.norm(axis),
-        grip_width_mm=float(raw.get("grip_width_mm", 52.2)),
+        grip_width_mm=float(raw.get("grip_width_mm", 52.0)),
         grip_current=float(raw.get("grip_current", 0.1)),
         workpiece_measurement=str(raw.get("workpiece_measurement")
                                   or "runtime/measurements/workpiece_latest.json"),
@@ -407,16 +407,18 @@ def load_config(path: str) -> Config:
         time_scale=float(raw.get("time_scale", 2.0)),
         dwell_sec=float(raw.get("dwell_sec", 1.0)),
         goal_tolerance=float(raw.get("goal_tolerance", 0.002)),
-        goal_joint_tolerance=float(raw.get("goal_joint_tolerance", 0.02)),
+        goal_joint_tolerance=float(raw.get("goal_joint_tolerance", 0.002)),
         max_chunks=int(raw.get("max_chunks", 7)),
         phases=list(raw.get("phases", [])),
         speeds=dict(raw.get("phase_speeds", {}) or {}),
         mode=str(raw.get("mode", "safe")),
         scope=str(raw.get("scope", "")),
         world=str(raw.get("world", "real")),
-        gripper_max_opening_mm=float(raw.get("gripper_max_opening_mm", 50.0)),
+        sim_exec_flags=("--skip-command-sync,--skip-effort-guard"
+                        if str(raw.get("world", "real")) == "sim" else ""),
+        gripper_max_opening_mm=float(raw.get("gripper_max_opening_mm", 52.0)),
         gripper_span_min_mm=float(raw.get("gripper_span_min_mm", 240.0)),
-        gripper_span_max_mm=float(raw.get("gripper_span_max_mm", 246.57)),
+        gripper_span_max_mm=float(raw.get("gripper_span_max_mm", 292.0)),
         action=str(raw.get("action", "/arm_controller/follow_joint_trajectory")),
         observe=dict(raw.get("observe", {}) or {}),
         observe_settle_sec=float(raw.get("observe_settle_sec", 10.0)),
@@ -457,9 +459,8 @@ NO_COLLISION_CHECK_PHASES = TIGHT_CLEARANCE_PHASES | {"d2b_entrance_tilted"}
 MAX_TIGHT_CLEARANCE_VELOCITY = 0.005
 MIN_SAFE_CLEAR_MM = 100.0         # axial clearance before any rotation
 MAX_GOAL_TOLERANCE = 0.005        # rad; loose tolerances fake success
-# Joint-goal tolerance is what MoveIt accepts as "at the goal" for every planned
-# phase.  The real cell uses 0.02 rad and the simulation overlay tightens it to
-# 0.002; anything looser than this makes "planned" meaningless.
+# Joint-goal tolerance accepted by MoveIt: real cell uses 0.002 rad (strict),
+# simulation overlay relaxes to 0.02 rad; anything above 0.05 rad is rejected.
 MAX_GOAL_JOINT_TOLERANCE = 0.05
 # Upper bound for per-phase chunk counts; a typo used to slip through validation.
 MAX_CHUNKS = 12
@@ -787,7 +788,7 @@ class Runner(Node):
         self.grasp_baseline: dict | None = None
         # 仿真夹爪预压行程（来自 config/tasks/world_sim.yaml 的 sim_gripper_stroke_m）
         self.sim_gripper_stroke_m: float = 0.0
-        self.gripper_geometry: dict = {"max": 50.0, "min": 240.0, "max_span": 246.57}
+        self.gripper_geometry: dict = {"max": 52.0, "min": 240.0, "max_span": 292.0}
         # rad; how far a chunk endpoint may sit from the plan before we call it a
         # block.  0.05 rad is ~3 deg at the wrist, a few millimetres at the tool.
         self.chunk_endpoint_error: float = 0.05
@@ -995,9 +996,9 @@ class Runner(Node):
         from std_msgs.msg import Float64MultiArray
 
         if command == "grip" and value is not None:
-            # 仿真里外撑夹爪是刚体：满行程（21.285 mm/侧）会把 7~16 mm 干涉量全部
-            # 变成侧向推力，把工件推开。用配置里的"刚好压住"行程（默认 11.5 mm ≈
-            # 1.5 mm 预压）；真机路径不走这个函数（真机是 EFG 的 PowerShell 桥）。
+            # 仿真里外撑夹爪是刚体：满行程（0–30 mm/侧）会把干涉量全部变成侧向推力、
+            # 把工件推开。用配置里的"刚好压住"行程（world_sim 的 sim_gripper_stroke_m
+            # 默认 26 mm/侧，= 240→292）；真机路径不走这个函数（真机是 EFG 的 PowerShell 桥）。
             stroke = float(self.sim_gripper_stroke_m) if self.sim_gripper_stroke_m else None
             if stroke:
                 position = stroke
@@ -1583,6 +1584,7 @@ class Runner(Node):
             # 2026-12-19 所有者批准"快速档"：仿真里关节速度上限 0.10 → **0.30 rad/s**
             # （真机仍是 0.10，红线不动；仿真只是把视觉速度提上来）。
             command += ["--max-joint-speed", "0.30"]
+            # 注意：执行器 HARD_MAX_JOINT_SPEED_RAD_S=0.20 会把它夹到 0.20（生效值=0.20，不是 0.30）。
             command += ["--skip-command-sync"]
             # 2026-12-19：仿真里**跳过 Σ|effort| 绝对闸**。
             # gz 在位置接口下报的 effort 是位置伺服约束力的副产物（实测腕部恰好卡在
@@ -1741,6 +1743,10 @@ class UnloadConfig:
     slot_origin: np.ndarray
     grip_width_mm: float
     grip_current: float = 0.1
+    # 夹爪几何（与 load 同权威：common.yaml 的 gripper_* 键，2026-12-19 补，消除卸载静默回退 246.57）
+    gripper_max_opening_mm: float = 52.0
+    gripper_span_min_mm: float = 240.0
+    gripper_span_max_mm: float = 292.0
     # 测量结果参与抓取点修正（见 Config 里同名字段的说明）。
     workpiece_measurement: str = "runtime/measurements/workpiece_latest.json"
     workpiece_frame_offset: list = field(default_factory=list)
@@ -1759,11 +1765,8 @@ class UnloadConfig:
     dwell_sec: float = 1.0
     goal_tolerance: float = 0.002
     # 关节目标容差（rad）：传给 MoveIt 的 JointConstraint.tolerance_above/below。
-    # 默认 0.02 = 真机一直用的值；仿真覆盖层会把它收紧（见 config/tasks/world_sim.yaml
-    # 的 goal_joint_tolerance），原因：仿真靠"位姿跟随"表达夹持，抓取时工具停在哪里、
-    # 工件就带着那个相对位姿走，规划端点偏差会一直传到插槽；真机是物理夹紧，夹爪夹到
-    # 哪儿就是哪儿。
-    goal_joint_tolerance: float = 0.02
+    # 真机默认严格 0.002 rad；仿真叠加层 config/tasks/world_sim.yaml 放宽至 0.02 rad。
+    goal_joint_tolerance: float = 0.002
     max_chunks: int = 7
     speeds: dict = field(default_factory=dict)
     axis: np.ndarray = field(default_factory=lambda: np.zeros(3))
@@ -1799,7 +1802,10 @@ def load_unload_config(path: str) -> UnloadConfig:
         baseline_q=q("baseline_q"),
         box_in_slot=g("box_in_slot"),
         slot_origin=g("slot_origin"),
-        grip_width_mm=float(raw.get("grip_width_mm", 52.2)),
+        grip_width_mm=float(raw.get("grip_width_mm", 52.0)),
+        gripper_max_opening_mm=float(raw.get("gripper_max_opening_mm", 52.0)),
+        gripper_span_min_mm=float(raw.get("gripper_span_min_mm", 240.0)),
+        gripper_span_max_mm=float(raw.get("gripper_span_max_mm", 292.0)),
         grip_current=float(raw.get("grip_current", 0.1)),
         workpiece_measurement=str(raw.get("workpiece_measurement")
                                   or "runtime/measurements/workpiece_latest.json"),
@@ -1815,7 +1821,7 @@ def load_unload_config(path: str) -> UnloadConfig:
         time_scale=float(raw.get("time_scale", 2.0)),
         dwell_sec=float(raw.get("dwell_sec", 1.0)),
         goal_tolerance=float(raw.get("goal_tolerance", 0.002)),
-        goal_joint_tolerance=float(raw.get("goal_joint_tolerance", 0.02)),
+        goal_joint_tolerance=float(raw.get("goal_joint_tolerance", 0.002)),
         max_chunks=int(raw.get("max_chunks", 7)),
         speeds=dict(raw.get("phase_speeds", {}) or {}),
         axis=axis / np.linalg.norm(axis),
@@ -1943,6 +1949,32 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
 
     def start_positions() -> list[float] | None:
         return list(node.sim_q) if plan_only and node.sim_q else None
+
+    def place_targets() -> tuple[np.ndarray, tuple, np.ndarray, str]:
+        """放回位：上次记录的工件桌抓取位（workpiece_measurement × grasp_in_workpiece_frame）。
+        与 load 的 grip_targets 同一套推导；无记录测量时退回 config 的 place_* 兜底。"""
+        gp = np.asarray(cfg.place_grasp, dtype=float)
+        gq = tuple(float(v) for v in cfg.place_grasp_q)
+        pp = np.asarray(cfg.place_pre_grasp, dtype=float)
+        note = "place=config 标定值兜底（无可用工件记录测量）"
+        try:
+            from scipy.spatial.transform import Rotation as _R
+            meas = measured_box_pose(str(getattr(cfg, "workpiece_measurement", "") or ""),
+                                     getattr(cfg, "workpiece_frame_offset", None))
+            rel = getattr(cfg, "grasp_in_workpiece_frame", None) or {}
+            if meas is not None and rel.get("translation") and rel.get("quaternion"):
+                T_rel = np.eye(4)
+                T_rel[:3, :3] = _R.from_quat(rel["quaternion"]).as_matrix()
+                T_rel[:3, 3] = np.asarray(rel["translation"], dtype=float)
+                T_g = meas @ T_rel
+                gp = np.array(T_g[:3, 3], dtype=float)
+                gq = tuple(float(v) for v in _R.from_matrix(T_g[:3, :3]).as_quat())
+                pp = gp + (np.asarray(cfg.place_pre_grasp, float)
+                           - np.asarray(cfg.place_grasp, float))
+                note = "place=上次记录工件桌抓取位推导（grasp_in_workpiece_frame）"
+        except Exception as exc:  # noqa: BLE001
+            note = f"place 推导异常，退回标定值：{exc}"
+        return gp, gq, pp, note
 
     def step(name: str, ok: bool, detail: str = "") -> bool:
         record.append({"phase": name, "ok": ok, "detail": detail,
@@ -2107,12 +2139,15 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
     lift = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
     if not cart("d6a_lift", lift, cfg.entrance_q, cfg.assembly_velocity_scale):
         return record
-    if not joint("d6b_transit", cfg.transit, cfg.place_grasp_q):
+    # 2026-12-19 所有者：place = 放回"上次记录的工件桌抓取位"（不再用 place_* 标定值）。
+    P_GRASP, P_Q, P_PRE, P_NOTE = place_targets()
+    step("d7_place_target", True, P_NOTE)
+    if not joint("d6b_transit", cfg.transit, P_Q):
         return record
     # D7 place: approach the original table pose
-    if not joint("d7a_place_pre_grasp", cfg.place_pre_grasp, cfg.place_grasp_q):
+    if not joint("d7a_place_pre_grasp", P_PRE, P_Q):
         return record
-    if not cart("d7b_place_grasp", cfg.place_grasp, cfg.place_grasp_q,
+    if not cart("d7b_place_grasp", P_GRASP, P_Q,
                 cfg.assembly_velocity_scale):
         return record
     # D8 release — never release without explicit approval for this run.
@@ -2137,13 +2172,13 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         if node.ensure_control_ready() and node.ensure_gripper_initialized():
             step("d8b_init_before_retreat", True)
     # D9 retreat: pure translation, then lift, then baseline
-    approach_dir = cfg.place_grasp - cfg.place_pre_grasp
+    approach_dir = P_GRASP - P_PRE
     approach_dir = approach_dir / np.linalg.norm(approach_dir)
     back = current_tcp() - approach_dir * 0.120
-    if not cart("d9a_withdraw", back, cfg.place_grasp_q, cfg.assembly_velocity_scale):
+    if not cart("d9a_withdraw", back, P_Q, cfg.assembly_velocity_scale):
         return record
     lift2 = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
-    if not cart("d9b_lift", lift2, cfg.place_grasp_q, cfg.assembly_velocity_scale):
+    if not cart("d9b_lift", lift2, P_Q, cfg.assembly_velocity_scale):
         return record
     joint("d9c_baseline", cfg.baseline, cfg.baseline_q)
     return record
@@ -2757,26 +2792,28 @@ def reference_insert_chain() -> dict:
     # 参考文件仍保留为**回退**，并在使用回退时打印原因。
     slot_xyz = slot_quat = None
     _common = None
-    # ① 最新一次插槽精测（所有者 2026-12-18：历史位姿不可信，以最新实测为准）
+    live_slot_used = False
+    # ① 最新一次插槽精测（所有者 2026-12-18 / 2026-12-20 最终拍板：预插入/插入/转正位姿一律以当次实测为准，静态配置仅作参考兜底）
     slot_xyz, slot_quat, why = latest_slot_pose()
     if slot_xyz is not None:
-        print(f"[insert] 插入链来源：**最新实测** slot_latest {[round(v, 4) for v in slot_xyz]} ← {why}")
+        live_slot_used = True
+        print(f"[insert] 插入链来源：**当次实测推导** slot_latest {[round(v, 4) for v in slot_xyz]} ← {why}")
         try:
             import yaml as _yaml
             _common = _yaml.safe_load(COMMON_CONFIG.read_text())
             cfg_xyz = [float(v) for v in _common["slot_origin"]]
             delta = sum((a - b) ** 2 for a, b in zip(slot_xyz, cfg_xyz)) ** 0.5 * 1000.0
-            print(f"[insert] 与 config slot_origin 相差 {delta:.1f} mm（config 仅作交叉核对）")
+            print(f"[insert] 与 config slot_origin 参考值相差 {delta:.1f} mm（config 仅作交叉核对）")
         except Exception:  # noqa: BLE001
             pass
     else:
-        print(f"[insert] 用不了最新实测（{why}）→ 回退 config slot_origin")
+        print(f"[insert] 无可用当次实测（{why}）→ 回退 config 参考位姿/slot_origin")
         try:
             import yaml as _yaml
             _common = _yaml.safe_load(COMMON_CONFIG.read_text())
             slot_xyz = [float(v) for v in _common["slot_origin"]]
             slot_quat = [float(v) for v in _common["slot_origin_q"]]
-            print(f"[insert] 插入链来源：config slot_origin {[round(v, 4) for v in slot_xyz]}（历史值）")
+            print(f"[insert] 插入链参考来源：config slot_origin {[round(v, 4) for v in slot_xyz]}（无当次实测兜底）")
         except Exception as error:  # noqa: BLE001
             print(f"[insert] 读 config slot_origin 失败（{error}）→ 回退 {SLOT_REFERENCE.name}")
     if slot_xyz is None:
@@ -2796,29 +2833,32 @@ def reference_insert_chain() -> dict:
         print(f"[insert] 参考位姿推导失败（{error}），回落 config 常量")
         return {}
 
-    # 2026-12-01 真机定案（所有者）：**config 里显式给定的三个位姿优先**，推导只作交叉校验。
-    # 依据：
-    #   · `insert` 与 `straighten` **不在同一位置** —— 平放转正必须退让，
-    #     实测退让 ΔX=−5.7 mm / ΔY=+0.9 mm（原地转平在 2 mm 间隙内挤压工件）；
-    #   · `insert_q` 是 −10° 倾斜（约 10.00°，所有者判定优于推导的 9.51°），
-    #     而推导出来的 flat 是平放 —— 两者不能互相替代；
-    #   · 手册第 88 条：插槽位姿会漂移，推导值只能当参考，不能覆盖真机定案值。
     derived = {
         "pre_insert": _retract_along_tool_x(pre, INSERT_TOOL_X_BACKOFF_M),
         "insert": _retract_along_tool_x(tilted, INSERT_TOOL_X_BACKOFF_M),
         "straighten": _retract_along_tool_x(flat, INSERT_TOOL_X_BACKOFF_M),
     }
     explicit_keys = ("pre_insert", "insert", "straighten")
-    if all(k in (_common or {}) and k + "_q" in (_common or {}) for k in explicit_keys):
+    has_explicit = all(k in (_common or {}) and k + "_q" in (_common or {}) for k in explicit_keys)
+    # 2026-12-20 所有者最终口径：只要有当次实测 slot_origin，一律采用实时推导链（静态配置仅打印偏差供参考）；
+    # 仅在无当次实测时，回退到 config 参考位姿（若 config 缺显式键则用 config slot_origin 推导）。
+    if live_slot_used:
+        if has_explicit:
+            drift = {k: round(float(np.linalg.norm(
+                np.asarray(derived[k][0]) - np.asarray(_common[k], float)) * 1000), 1)
+                for k in explicit_keys}
+            print(f"[insert] 生效链=当次实测推导；相对 config 参考位姿偏差 {drift} mm")
+        return derived
+    if has_explicit:
         chain = {}
         for key in explicit_keys:
             chain[key] = ([float(v) for v in _common[key]],
                           [float(v) for v in _common[key + "_q"]])
         drift = {k: round(float(np.linalg.norm(
             np.asarray(chain[k][0]) - np.asarray(derived[k][0])) * 1000), 1) for k in explicit_keys}
-        print(f"[insert] 插入链来源：config 真机定案位姿；与 slot_origin 推导的偏差 {drift} mm")
+        print(f"[insert] 无当次实测，回退 config 参考位姿；与 config slot_origin 推导偏差 {drift} mm")
         return chain
-    print("[insert] config 缺少显式位姿键，回落到 slot_origin 推导")
+    print("[insert] 无当次实测且 config 缺少显式参考键，使用 slot_origin 推导")
     return derived
 
 
@@ -2835,7 +2875,9 @@ def approach_staging_point(pre_xyz, radius_m: float) -> np.ndarray:
     return point
 
 
-def cartesian_move(xyz, velocity: float, time_scale: float) -> bool:
+def cartesian_move(xyz, velocity: float, time_scale: float,
+                   action_name: str = "", goal_tolerance: float | None = None,
+                   sim_flags: str = "") -> bool:
     """用 move_tcp_linear.py 走一段笛卡尔直线（保持当前工具姿态）。
 
     选它而不是 node.plan_cartesian，是因为只有它带**工件点云间隙闸**
@@ -2848,10 +2890,26 @@ def cartesian_move(xyz, velocity: float, time_scale: float) -> bool:
         step_mm = float(_am.get("cartesian_step_mm", 300))
     except Exception:  # noqa: BLE001 - 默认值兜底
         step_mm = 300.0
+    # 2026-12-19 所有者定：**仿真笛卡尔段降到 0.15 rad/s 换精度**。
+    # 实测 0.30 rad/s 下稳态误差 elbow 0.057 / wrist_1 0.051 rad，超过 0.02 rad 容差；
+    # 降速后位置伺服跟得上，真机口径不受影响（真机仍按 cfg 的 cartesian_velocity）。
+    if sim_flags:
+        velocity = min(float(velocity), 0.15)
     command = [sys.executable, "-u", str(REPO / "scripts" / "move_tcp_linear.py"),
                *[f"{float(v):.6f}" for v in xyz],
                f"{step_mm:.0f}", f"{float(velocity):.3f}", f"{float(time_scale):.2f}"]
-    code, text = run(command, timeout=900.0)
+    # 2026-12-19：把动作服务器名与端点容差传给笛卡尔执行段（仿真与真机不同名）
+    _env = dict(os.environ)
+    if action_name:
+        _env["CS625_ACTION_NAME"] = action_name
+    if goal_tolerance is not None:
+        _env["CS625_GOAL_TOLERANCE"] = str(goal_tolerance)
+    if sim_flags:
+        _env["CS625_SIM_EXEC_FLAGS"] = sim_flags
+        # 仿真墙钟慢，执行器等待预算放大（与 _exec_chunk 的 --wait-scale 一致）
+        _env["CS625_WAIT_SCALE"] = "3.0"
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=900.0, env=_env)
+    code, text = completed.returncode, (completed.stdout or "") + (completed.stderr or "")
     for line in (text or "").strip().splitlines()[-8:]:
         print("   ", line)
     return code == 0
@@ -2980,9 +3038,9 @@ def main() -> int:
         node.sim_model = getattr(ucfg, "sim_workpiece_model", SIM_WORKPIECE_MODEL)
         node.sim_gripper_stroke_m = getattr(ucfg, "sim_gripper_stroke_m", 0.0)
         node.gripper_geometry = {
-            "max": getattr(ucfg, "gripper_max_opening_mm", 50.0),
+            "max": getattr(ucfg, "gripper_max_opening_mm", 52.0),
             "min": getattr(ucfg, "gripper_span_min_mm", 240.0),
-            "max_span": getattr(ucfg, "gripper_span_max_mm", 246.57),
+            "max_span": getattr(ucfg, "gripper_span_max_mm", 292.0),
         }
         if not args.confirm and not args.plan_only:
             node.get_logger().warn("dry run: pass --confirm to execute motion "
@@ -3053,20 +3111,23 @@ def main() -> int:
 
     collision_applied = {"done": False}
 
-    def ensure_workpiece_collision() -> bool:
-        """把【实测】工件位姿发布到 MoveIt 规划场景。
+    def ensure_environment_collision() -> bool:
+        """把实测**环境**（model.json 的桌面表带体素 `env_voxel_*`）发布到 MoveIt。
 
-        为什么必须做：run_pick_and_place 从不发布碰撞场景，MoveIt 在"空世界"里规划，
-        路径可以贴着工件甚至穿过它（2026-11-11 真机差点撞上工件就是这么来的）。
-        apply_environment_collision.py 的 --workpiece-xyz/quat 正好吃【CAD 系】位姿，
-        和测量管线输出一致。
+        名字历史遗留（原 `ensure_workpiece_collision` 名实不符，2026-12-19 更正）：
+        本函数**不发工件**——`apply_environment_collision.py` 的 docstring 明写
+        "workpiece deliberately NOT published"，它发的是桌面表带体素。
+        工件碰撞保护另有其道：`run_pick_and_place.sync_attached_workpiece`
+        (`scene_attach_workpiece.py --attach`) + `check_carried_clearance.py`。
+        本函数发的桌面体素供桌面碰撞 + carried-workpiece 几何 clearance 作障碍参考，
+        因此**保留**（不删，见 QUESTIONS 2026-12-19 决定）。
         """
         if collision_applied["done"]:
             return True
         measured = measured_box_pose(
             str(getattr(cfg, "workpiece_measurement", "") or ""), None)
         if measured is None:
-            node.get_logger().warn("[collision] 没有测量结果，跳过工件碰撞体发布")
+            node.get_logger().warn("[collision] 没有测量结果，跳过环境/桌面碰撞体发布")
             return False
         from scipy.spatial.transform import Rotation as _R
         quat = _R.from_matrix(measured[:3, :3].copy()).as_quat()
@@ -3078,7 +3139,7 @@ def main() -> int:
                          timeout=180.0)
         tail = (text or "").strip().splitlines()
         node.get_logger().info(
-            f"[collision] 工件碰撞体 {'已发布' if code == 0 else '发布失败'}："
+            f"[collision] 环境/桌面体素碰撞体 {'已发布' if code == 0 else '发布失败'}："
             f"{tail[-1] if tail else 'no output'}")
         collision_applied["done"] = code == 0
         return code == 0
@@ -3369,7 +3430,7 @@ def main() -> int:
                     break
             elif name == "pre_grasp":
                 if cfg.world == "real" and not plan_only:
-                    ensure_workpiece_collision()
+                    ensure_environment_collision()
                 # 抓取点先算出来：压垂直 + 沿工具 x 回退（与示教流程一致），
                 # 预抓取点取"正上方 150 mm"，而不是配置里那个横向 120 mm 的旧位姿。
                 grasp_xyz, grasp_quat, pre, note = grip_targets()
@@ -3380,7 +3441,11 @@ def main() -> int:
                 here = current_tcp()
                 distance = (float(np.linalg.norm(staging_point - here))
                             if here is not None else 1.0)
-                velocity = proximity_velocity(distance, min(profile.velocity, 0.02))
+                _cap_pg = min(profile.velocity, 0.02)
+                if profile.velocity > _cap_pg + 1e-9:
+                    node.get_logger().warn(
+                        f"[speed] pre_grasp config {profile.velocity:.3f} → 实际 {_cap_pg:.3f}（安全上限 0.02）")
+                velocity = proximity_velocity(distance, _cap_pg)
                 # 2026-11-24（三次碰撞后）：关节空间只走到"预抓取位正上方 radius"，
                 # 这一段的高处离工件 >cartesian_radius_m，弧线扫不到工件；
                 # 最后 radius 米改用笛卡尔直线（move_tcp_linear，点云间隙闸在线）。
@@ -3391,7 +3456,9 @@ def main() -> int:
                     mark_exec(name)
                 ok = deliver(points, profile)
                 if ok and not plan_only:
-                    ok = cartesian_move(pre, velocity, max(2.0, cfg.time_scale))
+                    ok = cartesian_move(pre, velocity, max(2.0, cfg.time_scale),
+                                        action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
+                                        sim_flags=cfg.sim_exec_flags)
                 step(name, ok, f"v={velocity:.3f} ts={profile.time_scale}"
                                f" 关节到上方{radius*1000:.0f}mm + 笛卡尔{radius*1000:.0f}mm"
                                f" {detail(goal, points)}")
@@ -3407,14 +3474,20 @@ def main() -> int:
                                       cfg.time_scale, 4)
                 here = current_tcp()
                 distance = float(np.linalg.norm(grasp_xyz - here)) if here is not None else 1.0
-                velocity = proximity_velocity(distance, min(profile.velocity, 0.01))
+                _cap_g = min(profile.velocity, 0.01)
+                if profile.velocity > _cap_g + 1e-9:
+                    node.get_logger().warn(
+                        f"[speed] grasp config {profile.velocity:.3f} → 实际 {_cap_g:.3f}（安全上限 0.01）")
+                velocity = proximity_velocity(distance, _cap_g)
                 # 2026-11-24（三次碰撞后）：最后这段必须是笛卡尔直线 + 点云间隙闸。
                 # 原来用 node.plan_joint(...)：150 mm 的"垂直下降"在关节空间里是弧线，
                 # TCP 会横摆几十毫米直接扫到工件（手册第 48 条）。半速下降（所有者认可）。
                 ok = True
                 if not plan_only:
                     mark_exec(name)
-                    ok = cartesian_move(grasp_xyz, velocity, max(2.0, cfg.time_scale))
+                    ok = cartesian_move(grasp_xyz, velocity, max(2.0, cfg.time_scale),
+                                        action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
+                                        sim_flags=cfg.sim_exec_flags)
                 step(name, ok, f"v={velocity:.3f} 笛卡尔下降 "
                                f"{distance*1000:.0f}mm (半速, 间隙闸在线)"
                                + ("" if not plan_only else " [plan-only 未执行]"))

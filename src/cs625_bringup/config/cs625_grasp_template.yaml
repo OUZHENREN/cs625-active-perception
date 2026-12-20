@@ -15,13 +15,9 @@ cs625_grasp_template:
     - -0.10000275072455406
     - -0.099
     arm:
-      retracted_command_m: 0.0     # 退让态 = 闭合基准 240 mm
-      # 2026-12-19 所有者定案：接触跨距 = **240 mm**（与 handle_inner_span_m 一致，零过盈贴合）。
-      # 2026-12-19 所有者定案：接触跨距 **292 mm**（闭合 240），命令量 = (292-240)/2 = **26 mm/侧**；
-      # 行程上限 30 mm/侧，够用。
-      # 注：CAD 面位置反推的内跨见归档（不作口径）：docs/archive/2026-12-19-stale-grasp-spans.md
+      retracted_command_m: 0.0
       contact_command_m: 0.026
-      retracted_span_m: 0.240
+      retracted_span_m: 0.24
       contact_span_m: 0.292
     approach:
       axis_module:
@@ -119,17 +115,17 @@ cs625_grasp_template:
         module-frame transform with that pose instead of reusing these numbers
     clearance_profile_arms_retracted:
     - standoff_m: 0.0
-      minimum_clearance_m: 0.001039489
+      minimum_clearance_m: 0.001384501
     - standoff_m: 0.01
       minimum_clearance_m: 0.002154179
     - standoff_m: 0.02
-      minimum_clearance_m: 0.001316794
+      minimum_clearance_m: 0.004409755
     - standoff_m: 0.03
-      minimum_clearance_m: 0.002015818
+      minimum_clearance_m: 0.005103904
     - standoff_m: 0.04
-      minimum_clearance_m: 0.001537074
+      minimum_clearance_m: 0.002971101
     - standoff_m: 0.05
-      minimum_clearance_m: 0.002243443
+      minimum_clearance_m: 0.002953821
     - standoff_m: 0.06
       minimum_clearance_m: 0.003877941
     - standoff_m: 0.07
@@ -145,16 +141,16 @@ cs625_grasp_template:
     - standoff_m: 0.12
       minimum_clearance_m: 0.054024802
     - standoff_m: 0.13
-      minimum_clearance_m: 0.057168518
+      minimum_clearance_m: 0.059310762
     - standoff_m: 0.14
-      minimum_clearance_m: 0.059680561
+      minimum_clearance_m: 0.061346718
     - standoff_m: 0.15
-      minimum_clearance_m: 0.063486601
+      minimum_clearance_m: 0.064800015
     - standoff_m: 0.16
-      minimum_clearance_m: 0.068380168
+      minimum_clearance_m: 0.069531749
     clearance_summary:
-      grasp_minimum_m: 0.001039489
-      approach_minimum_m: 0.001039489
+      grasp_minimum_m: 0.001384501
+      approach_minimum_m: 0.001384501
       approach_minimum_standoff_m: 0.0
       arms_extended_worst_m: 0.000482586
       arms_extended_worst_standoff_m: 0.03
@@ -162,7 +158,7 @@ cs625_grasp_template:
         travel to approximate the retracted state the approach actually uses
       finding: with the arms extended the gripper grazes the module at 0.483 mm, which
         is what a rigid mesh must report; retracting them leaves nothing closer than
-        1.039 mm, so the graze was an artefact of the mesh's single state rather than
+        1.385 mm, so the graze was an artefact of the mesh's single state rather than
         a real obstruction
       remaining_risk: the retracted state is an approximation, and the contact itself
         is not modelled because zero interference was chosen

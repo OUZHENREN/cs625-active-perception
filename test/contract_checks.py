@@ -364,20 +364,26 @@ def check_cs625_task_scene() -> None:
             f"{total:.2f}; update the record"
         )
 
-    # 4) Grasp geometry must be internally consistent.
+    # 4) Grasp geometry must be internally consistent (authoritative 240 -> 292 mm, inner 244 mm).
     grasp = parameters["grasp"]
     inner = float(grasp["handle_inner_span_m"])
-    open_span = float(grasp["arm_span_open_m"])
-    preload = float(grasp["preload_total_m"])
-    if abs((open_span - inner) - preload) > 1e-9:
+    closed_span = float(grasp["arm_span_closed_m"])
+    contact_span = float(grasp["arm_span_contact_m"])
+    travel = float(grasp["arm_travel_per_side_m"])
+    if abs((contact_span - closed_span) - 2.0 * travel) > 1e-9:
         fail(
-            f"grasp preload does not reconcile: open span {open_span} minus "
-            f"inner span {inner} is {open_span - inner}, not {preload}"
+            f"grasp span/travel mismatch: contact {contact_span} - closed {closed_span} "
+            f"!= 2 * {travel}"
         )
+    if closed_span >= inner:
+        fail(f"grasp arm_span_closed_m ({closed_span}) must be smaller than handle_inner_span_m ({inner})")
+    if contact_span <= inner:
+        fail(f"grasp arm_span_contact_m ({contact_span}) must exceed handle_inner_span_m ({inner})")
+    if abs(float(grasp["handle_contact_span_m"]) - contact_span) > 1e-9:
+        fail("grasp handle_contact_span_m must equal arm_span_contact_m")
+    preload = float(grasp["preload_total_m"])
     if abs(float(grasp["preload_per_side_m"]) * 2.0 - preload) > 1e-9:
         fail("grasp preload_per_side_m does not sum to preload_total_m")
-    if abs(float(grasp["arm_span_at_contact_m"]) - inner) > 1e-9:
-        fail("grasp arm_span_at_contact_m must equal handle_inner_span_m")
     faces = [float(value) for value in grasp["contact_face_x_m"]]
     if abs(abs(faces[1] - faces[0]) - inner) > 1e-9:
         fail("grasp contact faces do not span handle_inner_span_m")

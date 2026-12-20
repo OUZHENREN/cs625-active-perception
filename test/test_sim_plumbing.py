@@ -149,7 +149,7 @@ def test_world_sim_config_is_minimal_and_matches_controller():
     #   sim_workpiece_model   仿真阶段验收要 `gz model -m <model> --pose` 读工件真值
     #                         （仿真没有 /tcp_pose_broadcaster），真机判据不走这条
     #   goal_joint_tolerance  仿真的"夹住"是物理外撑，规划端点偏差会一路传到插槽，
-    #                         所以规划端点精度比真机收紧（真机 0.02 不变）
+    #                         所以仿真放宽到 0.02（真机 = 0.002，见 common.yaml）
     #   sim_gripper_stroke_m  仿真夹爪预压行程（刚体外撑需要"刚好压住"，真机走 EFG 桥）
     #   environment           环境模型门的仿真专用放宽（2026-12-19 所有者批准方案 A）：
     #                         时效 2h→48h（仿真场景由固定实测数据生成、不漂移）、

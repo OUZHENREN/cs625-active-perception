@@ -132,11 +132,14 @@ def derive(parameters: dict, module: np.ndarray, gripper: np.ndarray) -> dict:
         "translation_module_m": [float(v) for v in translation],
         "arm": {
             "retracted_command_m": 0.0,
+            # 2026-12-19 所有者定案（唯一口径）：闭合 240（入槽）→ 接触/撑住 292，
+            # 命令量 = (292-240)/2 = 26 mm/侧。旧键 arm_span_at_contact_m/arm_retracted_span_m
+            # 属过期语义，不再作为生成输入（否则重生成会把 292/26 静默回退成 240/18）。
             "contact_command_m": round(
-                (grasp["arm_span_at_contact_m"] - grasp["arm_retracted_span_m"]) / 2.0, 9
+                (grasp["arm_span_contact_m"] - grasp["arm_span_closed_m"]) / 2.0, 9
             ),
-            "retracted_span_m": grasp["arm_retracted_span_m"],
-            "contact_span_m": grasp["arm_span_at_contact_m"],
+            "retracted_span_m": grasp["arm_span_closed_m"],
+            "contact_span_m": grasp["arm_span_contact_m"],
         },
         "approach": {
             "axis_module": [0.0, -1.0, 0.0],

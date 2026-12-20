@@ -15,6 +15,8 @@
   <xacro:arg name="cs_type" default="cs625"/>
   <!-- The senior simulation launch passes `prefix`; the official real driver
        passes `tf_prefix`. Supporting both keeps one application description. -->
+  <xacro:arg name="gripper_actuated" default="false"/>
+  <xacro:arg name="gripper_span_mm" default="240.0"/>
   <xacro:arg name="tf_prefix" default=""/>
   <xacro:arg name="prefix" default="$(arg tf_prefix)"/>
   <xacro:arg name="joint_limit_params" default="$(find eli_cs_robot_description)/config/$(arg cs_type)/joint_limits.yaml"/>
@@ -340,6 +342,7 @@
   <!-- 左右可动手指（含滑块与 PTFE 支撑臂）：真机用 fixed 固定在 240.0 mm 闭合基准以提供真实防碰撞，
        仅仿真模式实例化为 prismatic 关节并绑定 ros2_control。 -->
   <xacro:cs625_parallel_gripper parent="$(arg prefix)tool0" prefix="$(arg prefix)"
+      gripper_actuated="$(arg gripper_actuated)" gripper_span_mm="$(arg gripper_span_mm)"
       sim_gazebo="$(arg sim_gazebo)" sim_ignition="$(arg sim_ignition)"/>
 
   <!-- 相机光学系：外壳实体已并入 tool0，此处仅保留无几何/无质量的标定光学参考系与 Gazebo 传感器，

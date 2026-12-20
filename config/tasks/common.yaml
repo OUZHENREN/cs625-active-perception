@@ -6,6 +6,11 @@ grasp:
 - 0.850999
 - 0.600503
 - 0.215631
+# 2026-12-19 所有者最终口径：抓取"从上方往下进入"（工具 +Z ≈ 世界 −Z）。
+# 抓取姿态的唯一权威 = config 下方 grasp_in_workpiece_frame（2026-11-24 手验，工具轴朝下）：
+#   grasp_q 必须 = T_工件参考 · grasp_in_workpiece_frame.quaternion（本值即该推导结果）。
+# 曾一度误改成"水平从 +Y 进入"（工具 +Z→工件 +Y），会使姿态偏 120.3°，已撤回。
+# 一致性由 test/test_grasp_pose_consistency.py 锁定，改一处漏一处会 FAIL。
 grasp_q:
 - -0.629305
 - 0.777157
@@ -50,11 +55,9 @@ transit:
 - 0.942879
 - 0.432777
 - 0.825806
-transit_q:
-- -0.4835
-- 0.8753
-- 0.0075
-- 0.0018
+# transit_q 已于 2026-12-19 删除：无任何消费者（transit/lift 姿态实际取 cfg.grasp_q，
+# 见 run_pick_and_place.py 的 transit 分支）。旧值 [-0.4835,0.8753,0.0075,0.0018]
+# 属 2026-10-22 遗留口径，已作废、不再使用。
 staging:
 - 1.011590
 - -0.011305
@@ -279,241 +282,7 @@ tool_safety_note: The 2026-12-05 upgraded tool spans flange-frame Z 38.0..229.5 
   pivot sits at (-46.0, 0.0, 375.5) mm. Any TCP path whose z drops below
   (table_top + 0.15) must run scripts/check_tool_envelope.py (envelope constants
   updated on 2026-12-05 to match the new TCP).
-rvs_view_pose_frame: tcp
-rvs_taught_reference:
-  project: CS625_SlotBox_VisualGuidance_RVS20260627-01_WSL.rvs
-  project_mtime: 2026-11-02T20:17
-  r1_taught:
-  - - 1.256059
-    - 0.195993
-    - 0.442693
-  - - 1.232115
-    - 0.159616
-    - 0.443912
-  - - 1.189329
-    - 0.154476
-    - 0.444371
-  s0_taught:
-  - - 1.084404
-    - 0.04897
-    - 0.614883
-  - - 1.059446
-    - 0.025854
-    - 0.611218
-  r1_span_y_mm: 41.5
-rvs_taught_views:
-  S0:
-    position:
-    - 0.888012
-    - 0.081923
-    - 0.806614
-    quat:
-    - -0.0266
-    - -0.9304
-    - 0.0535
-    - -0.3617
-  S2:
-    position:
-    - 0.730181
-    - 0.058763
-    - 0.709063
-    quat:
-    - -0.5935
-    - 0.6472
-    - 0.2667
-    - 0.3971
-rvs_view_drift_warn_mm: 10.0
-rvs_view_drift_refuse_mm: 20.0
-teaching_observation_poses:
-  slot_coarse:
-    position:
-    - 0.558954
-    - -0.250744
-    - 0.926871
-    quat:
-    - 0.1834
-    - -0.8502
-    - -0.1133
-    - -0.4803
-  workpiece_coarse:
-    position:
-    - 0.397225
-    - 0.150863
-    - 0.736654
-    quat:
-    - 0.2954
-    - -0.7023
-    - -0.2539
-    - -0.5958
-teaching_observation_candidates:
-  a:
-    position:
-    - 0.274813
-    - 0.056849
-    - 0.708403
-    quat:
-    - 0.8719
-    - 0.3976
-    - 0.2609
-    - -0.1164
-    joints_deg:
-    - 120.7
-    - -18.8
-    - -119.2
-    - -120.6
-    - 58.6
-    - -21.5
-  b:
-    position:
-    - 0.197800
-    - 0.357831
-    - 0.708419
-    quat:
-    - 0.9164
-    - 0.2804
-    - 0.2738
-    - -0.0814
-    joints_deg:
-    - 101.0
-    - -51.4
-    - -122.5
-    - -82.0
-    - 59.6
-    - -26.9
-  c:
-    position:
-    - 0.202030
-    - 0.560864
-    - 0.621294
-    quat:
-    - 0.9064
-    - 0.2771
-    - 0.3055
-    - -0.0917
-    joints_deg:
-    - 97.4
-    - -71.1
-    - -123.9
-    - -56.4
-    - 57.2
-    - -32.1
-teaching_observation_baselines:
-  A:
-    note: 2026-11-04 重设：相机 z=0.758（旧 0.883）、距离 0.77 m（旧 0.93）、 俯角 46.7°；T2 实测 2/2
-      帧 0.9 mm（旧 A 连续 3 次失败）
-    position:
-    - 0.390945
-    - 0.298731
-    - 0.864985
-    quat:
-    - -0.4616
-    - 0.8075
-    - 0.0912
-    - 0.3559
-    joints_deg:
-    - 63.6
-    - -55.1
-    - -119.1
-    - -54.3
-    - 76.8
-    - 89.1
-  B:
-    note: promoted from a successful fine capture
-    position:
-    - 0.624675
-    - 0.184509
-    - 0.711177
-    quat:
-    - -0.5202
-    - 0.7091
-    - 0.2209
-    - 0.4217
-  C:
-    note: previous B (demoted)
-    position:
-    - 0.621764
-    - 0.183667
-    - 0.709407
-    quat:
-    - -0.519
-    - 0.709
-    - 0.2218
-    - 0.4228
-teaching_insert_end:
-  tcp:
-  - 1.083405
-  - -0.053577
-  - 0.341092
-  tcp_repeat:
-  - 1.078205
-  - -0.054577
-  - 0.339992
-  quat:
-  - -0.0047
-  - -0.9961
-  - 0.0021
-  - -0.0881
-  flat_quat:
-  - 0.0048
-  - 1.0
-  - -0.0017
-  - 0.0008
-  formula_end_tcp:
-  - 1.072505
-  - -0.053177
-  - 0.301392
-  depth_below_fixture_mm: 371
-  travel_along_tool_mm: 352
-  verdict: protective stop under the single-direction strategy; NOT the physical bottom
-  owner_correction: '2026-11-05: this depth is not the physical bottom -- the part
-    jammed because the rotation space had closed; the real strategy rotates about
-    x while inserting'
-  repeatability_mm: 1.1
-  obstructions: workpiece touches the slot bottom AND two side walls at this depth
-  stamp: '2026-11-04T16:42:00'
-teaching_insert_lateral_shift:
-  total_mm: 45.5
-  increments_mm:
-  - 8.0
-  - 5.0
-  - 27.5
-  - 5.0
-  axis: world -x (toward the robot base)
-  stamp: '2026-11-04T16:20:00'
-teaching_rotation_policy:
-  step_deg: 1.5
-  max_step_deg: 1.5
-  note: rotate only after backing the gripper out of the slot; 2 deg was already too
-    much
-  stamp: '2026-11-04T17:00:00'
-teaching_assembly_strategy:
-  early_rotation:
-    axis: world x
-    note: rotate about x during the early insert stage to gain a looser region
-  angle_space_shrinks: as depth grows the free rotation space closes to almost nothing
-  steady_free_rotation_deg:
-  - 0.5
-  - 1.0
-  at_bottom:
-    motion: lateral y sweep
-    side_gap_mm: 2.0
-    note: the two side gaps unbalance easily; use that to widen the clearance
-  verdict: this sequence is what completes the assembly; position accuracy alone cannot
-  stamp: '2026-11-05T16:48:00'
-teaching_grasp_geometry:
-  surface_clearance_mm: 10.0
-  clearance_scope:
-  - grasp
-  - pre_insert
-  - insert
-  - straighten
-  clearance_axis: tool x (retract)
-  snap_grasp_vertical: true
-  snap_note: tool z axis forced to world -z, measured yaw kept; costs the measured
-    0.8 deg
-  why: RVS box attitude is ~0.8 deg off vertical and the gripper's motor-protection
-    seat then clips the workpiece groove; 1.5, 3 and 6 mm all failed on 2026-11-05
-  stamp: '2026-11-05T21:34:00'
+# 已停用示教/RVS 历史键已拆分至 config/tasks/legacy_teaching.yaml（2026-12-20）
 teaching_slot_reference:
   slot:
   - 1.219397
@@ -1011,6 +780,25 @@ workpiece_views:
       family=taught 同上：独立示教站位，不与 0° 推导做一致性门。
     validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
       --groups 3 --prior runtime/measurements/workpiece_coarse.json
+# 2026-12-20 单一权威安全限位表（execute_assembly_chunks / plan_pose_ik / goto_park_pose /
+# record_insert_poses / plan_pose_once / force_admittance_stream 统一经 scripts/safety_limits.py 读取）
+safety_limits:
+  joint_limits_deg:
+    shoulder_pan_joint: [-110.0, 110.0]
+    shoulder_lift_joint: [-135.0, 15.0]
+    elbow_joint: [-160.0, -45.0]
+    wrist_1_joint: [-160.0, 160.0]
+    wrist_2_joint: [-160.0, 160.0]
+    wrist_3_joint: [-160.0, 160.0]
+  planning_recommended_j4_deg: [-120.0, 120.0]
+  planning_max_wrist_delta_deg: 45.0
+  max_joint_speed_rad_s: 0.10
+  hard_max_joint_speed_rad_s: 0.20
+  max_joint_delta_rad: 0.44
+  effort_cap_empty_nm: 25.0
+  effort_cap_workpiece_nm: 45.0
+  efficiency_step_speed_tiers_rad_s: [0.20, 0.35, 0.50, 0.70]
+
 workspace_bounds:
   x:
   - 0.22

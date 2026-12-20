@@ -42,8 +42,10 @@ import numpy as np
 REPO = pathlib.Path(__file__).resolve().parents[1]
 HANDEYE = REPO / "config" / "handeye" / "tcp_to_camera.json"
 RUNTIME = REPO / "runtime"
-K = np.array([[931.4730834960938, 0.0, 648.6952514648438],
-              [0.0, 931.5953369140625, 449.3193359375],
+# 内参单一来源：config/real/camera_intrinsics.json（勿在脚本里再写一份副本）。
+_INTR = json.loads((REPO / "config" / "real" / "camera_intrinsics.json").read_text(encoding="utf-8"))
+K = np.array([[_INTR["fx"], 0.0, _INTR["cx"]],
+              [0.0, _INTR["fy"], _INTR["cy"]],
               [0.0, 0.0, 1.0]])
 D = np.zeros(5)
 

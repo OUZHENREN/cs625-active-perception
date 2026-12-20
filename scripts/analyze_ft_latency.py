@@ -81,7 +81,7 @@ def estimate_delay(t_force: list[float], force_z: list[float],
             break
         corr = _pearson(f[:-shift] if shift else f,
                         p[shift:] if shift else p)
-        if corr > best_corr:
+        if abs(corr) > abs(best_corr):
             best_lag, best_corr = shift * dt * 1000.0, corr
     return {"lag_ms": round(best_lag, 1), "corr": round(best_corr, 4),
             "corr_at_zero": round(corr_zero, 4), "samples": len(grid)}

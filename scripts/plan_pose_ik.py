@@ -207,22 +207,11 @@ def acceptable(candidate: list[float], names=None) -> bool:
       · 危险组合：肩抬接近水平（> −20°）且肘大角度伸展（|肘| > 100°）→ 手臂横在桌面高度；
       · 危险组合：腕部三个关节都接近极限（任两个 |角度| > 140°）。
     """
-    limits = {
-        "shoulder_pan_joint": (-110.0, 110.0),
-        # 2026-11-24 所有者批准：下限从 -110 放宽到 -130。
-        # 依据：所有者亲手摆出并验证可抓取的位姿 shoulder_lift = -124.52°，
-        # 以及真机长期执行的 pre_grasp(-120.3°) / grasp(-123.0°)。旧限位把这些全挡住。
-        "shoulder_lift_joint": (-135.0, 15.0),
-        # 2026-11-24 所有者批准：上限从 -100 放宽到 -60。真机验证过的姿态肘部到
-        # -107.2(pre_grasp)/-101.7(grasp)/-91.9(baseline)，本次预抓取所需 IK 解为
-        # -69.2；旧上限全部挡掉，表现为"能看见工件但抓不到"。
-        # 2026-12-18 所有者批准：上限 -60 → -45。依据是转运位实测 IK 解 elbow=-59.3°，
-        # 旧上限差 0.7° 直接挡住整条转运；区间改为按"转运+插入"优化，不再只服务观察位。
-        "elbow_joint": (-160.0, -45.0),
-        "wrist_1_joint": (-160.0, 160.0),
-        "wrist_2_joint": (-160.0, 160.0),
-        "wrist_3_joint": (-160.0, 160.0),
-    }
+    _sd = str(Path(__file__).resolve().parent)
+    if _sd not in sys.path:
+        sys.path.insert(0, _sd)
+    from safety_limits import load_joint_limits_deg
+    limits = load_joint_limits_deg()
     order = list(names or CANONICAL_JOINTS)
     degrees = [math.degrees(candidate[i]) for i in range(len(candidate))]
     by_name = {name: degrees[i] for i, name in enumerate(order[:len(degrees)])}
@@ -302,21 +291,8 @@ def main() -> int:
                  ("wrist_1_joint", "wrist_2_joint", "wrist_3_joint")]
     # 绝对安全区间（见 agent_memory 136）：这是"关节能不能待在那儿"的硬约束。
     # 之前用的"相对当前 ±45°"其实是电缆缠绕的代理指标，会误杀"终点仍在安全区内"的移动。
-    ABSOLUTE_LIMITS = {
-        # 2026-12-18 所有者批准：区间按"转运 + 插入"重新标定（原值只为视觉观察位服务）。
-        # 依据：转运位实测 IK 解 pan=+33.3 / lift=-110.0 / elbow=-59.3 / w1=-100.4。
-        "shoulder_pan_joint": (-110.0, 110.0),
-        # 2026-11-24 所有者批准：下限从 -110 放宽到 -130。
-        # 依据：所有者亲手摆出并验证可抓取的位姿 shoulder_lift = -124.52°，
-        # 以及真机长期执行的 pre_grasp(-120.3°) / grasp(-123.0°)。旧限位把这些全挡住。
-        "shoulder_lift_joint": (-135.0, 15.0),
-        # 2026-11-24 所有者批准：-100 → -60（真机 pre_grasp -107.2 / grasp -101.7）。
-        # 2026-12-18 所有者批准：-60 → -45（转运 IK 解 -59.3 差 0.7° 被挡）。
-        "elbow_joint": (-160.0, -45.0),
-        "wrist_1_joint": (-160.0, 160.0),
-        "wrist_2_joint": (-160.0, 160.0),
-        "wrist_3_joint": (-160.0, 160.0),
-    }
+    from safety_limits import load_joint_limits_deg
+    ABSOLUTE_LIMITS = load_joint_limits_deg()
 
     # 同一个位姿有多组 IK 解；按"构型分支 + 腕部变化最小"挑一个。
     # 只用当前构型做种子通常会给出腕部变化最大的那个解，所以这里扰动种子多试几次。

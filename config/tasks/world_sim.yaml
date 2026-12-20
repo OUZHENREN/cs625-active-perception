@@ -25,18 +25,13 @@ sim_workpiece_model: shielding_module
 sim_skip_observe: true
 
 # 规划端点精度（rad）：传给 MoveIt JointConstraint 的 tolerance_above/below。
-# 真机用默认 0.02（一直如此）；仿真收紧到 0.002，原因不是"放宽容差凑通过"，而是：
-# 仿真的"夹住"是 scripts/sim_carry_workpiece.py 的 DetachableJoint 位姿跟随，抓取
-# 时工具停在哪里、工件就带着**那个**相对位姿走，规划端点偏差会一路传到插槽；真机是
-# 物理夹紧，夹爪夹到哪儿就是哪儿，所以真机不需要这个值。
-# 2026-10-26 实测：0.02 时计划终点 TCP 偏离 IK 解 10~15 mm（叠加关节容差后可到 30 mm），
-# 会让"工件进 1 mm 间隙插槽"这一段的相对位姿整段偏掉。
+# 真机保持严格 0.002 rad（config/tasks/common.yaml，所有者 2026-12-19）；
+# 仿真叠加层放宽为 0.02 rad，避免 Gazebo gz_ros2_control 静态跟踪残差频繁触发 GOAL_TOLERANCE_VIOLATED。
 goal_joint_tolerance: 0.02
 
-# 仿真夹爪的工作行程（米/侧）：2026-12-19 所有者定案 = **25 mm/侧**
-# （闭合 240 mm → 接触/撑住 **292 mm**，每侧 26 mm）。旧值 3.285 mm 来自过期的 246.57，已归档：
-# docs/archive/2026-12-19-stale-grasp-spans.md
-# 旧 204 mm 模型的 0.0115 m 留档于 docs/archive/2026-12-05-pre-kwr75-upgrade/world_sim.yaml。
+# 仿真夹爪的工作行程（米/侧）：2026-12-19 所有者定案 = 每侧 26 mm
+# （闭合 240 mm → 接触/撑住 292 mm，每侧 26 mm，双指总行程 52 mm）。
+# 旧值 3.285 mm 来自过期的 246.57，已归档：docs/archive/2026-12-19-stale-grasp-spans.md
 # 可用 --gripper-stroke 覆盖。
 sim_gripper_stroke_m: 0.0260
 
