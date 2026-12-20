@@ -1,0 +1,6 @@
+# 2026-12-20 已替代交接计划归档清单
+
+经所有者 2026-12-20 批准，以下两份存在口径冲突的 2026-12-19 交接文档归档，统一由 `docs/plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md` 与 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md` 替代：
+
+- `docs/plans/2026-12-19_HANDOFF_SIM_REPRODUCTION_BRIEF.md` → `docs/archive/2026-12-20-handoffs-superseded/2026-12-19_HANDOFF_SIM_REPRODUCTION_BRIEF.md`
+- `docs/plans/2026-12-19_HANDOFF_NBV_AND_FORCECONTROL_PROMPTS.md` → `docs/archive/2026-12-20-handoffs-superseded/2026-12-19_HANDOFF_NBV_AND_FORCECONTROL_PROMPTS.md`

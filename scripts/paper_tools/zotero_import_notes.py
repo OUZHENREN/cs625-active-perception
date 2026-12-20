@@ -37,7 +37,7 @@ import sys
 
 sys.stdout.reconfigure(line_buffering=True)
 
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(__file__).resolve().parents[2]
 NOTES = REPO / "docs" / "literature" / "notes"
 NOTE_ITEMTYPE_ID = 28
 KEY_CHARS = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
@@ -117,9 +117,9 @@ def main() -> int:
             target = windows / "zotero_notes_manifest.json"
             _shutil.copy2(local, target)
             print(f"已复制到：{target}")
-            print("接下来：Zotero → 工具 → 开发者 → Run JavaScript → 粘贴 scripts/zotero_import.js")
+            print("接下来：Zotero → 工具 → 开发者 → Run JavaScript → 粘贴 scripts/paper_tools/zotero_import.js")
         else:
-            print("Windows 临时目录不可用，请手动把清单复制过去后运行 scripts/zotero_import.js")
+            print("Windows 临时目录不可用，请手动把清单复制过去后运行 scripts/paper_tools/zotero_import.js")
         return 0
 
     copy_db = pathlib.Path("/tmp/zotero_import_copy.sqlite")

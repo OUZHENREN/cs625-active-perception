@@ -11,8 +11,8 @@
 3. 每个小节输出一行：`- **<节名>**：`KEY1`、`KEY2`、`KEY3` —— 详见 CITATION_MATRIX.md。
 
 用法：
-    python3 scripts/outline_inject_refs.py
-    python3 scripts/outline_inject_refs.py --outline docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md
+    python3 scripts/paper_tools/outline_inject_refs.py
+    python3 scripts/paper_tools/outline_inject_refs.py --outline docs/plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md
 退出码：0 成功；2 输入缺失。
 """
 
@@ -24,7 +24,7 @@ import re
 import sys
 
 sys.stdout.reconfigure(line_buffering=True)
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(__file__).resolve().parents[2]
 MATRIX = REPO / "docs" / "literature" / "CITATION_MATRIX.md"
 OUTLINE = REPO / "docs" / "plans" / "2026-11-26_THESIS_OUTLINE_V2.md"
 MARK = "## 附录 A：每节的文献支撑（自动生成）"
@@ -62,7 +62,7 @@ def main() -> int:
             return 2
     sections = parse_matrix()
     block = [MARK, "",
-             "> 由 `scripts/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；",
+             "> 由 `scripts/paper_tools/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；",
              "> 每条给出该节最相关的 3–4 篇精读文献（Zotero itemKey），对应章节与页码证据见矩阵；",
              "> 库外补入标准/原文见 `docs/literature/2026-11-29_missing_refs_to_zotero.ris`。", ""]
     empty = 0

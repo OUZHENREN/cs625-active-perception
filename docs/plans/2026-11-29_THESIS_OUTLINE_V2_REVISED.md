@@ -133,7 +133,7 @@
 
 ## 附录 A：每节的文献支撑（自动生成）
 
-> 由 `scripts/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；
+> 由 `scripts/paper_tools/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；
 > 每条给出该节最相关的 3–4 篇精读文献（Zotero itemKey），对应章节与页码证据见矩阵；
 > 库外补入标准/原文见 `docs/literature/2026-11-29_missing_refs_to_zotero.ris`。
 

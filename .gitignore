@@ -33,3 +33,7 @@ docs/evidence/**/*.ppm
 *.local.yml
 *.secret
 runtime/
+
+# Third-party agent harness plugin caches
+.dsh-created-plugins/
+.dsh-vision-toolkit/

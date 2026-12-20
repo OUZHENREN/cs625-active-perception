@@ -1,3 +1,7 @@
+# DEPRECATED（2026-12-19，所有者：旧位姿仅作参考）：**不得直接 --config 使用**（且其速度
+# 0.05 > assembly 0.03，会被配置校验直接拒绝）。现行流程用 run_task 生成的 effective 配置。
+# 本文件保留供溯源。
+#
 # Unload (取出) flow parameters — derived from the fixed slot pose.
 # Because the slot is mechanically fixed, the inserted workpiece pose is also
 # fixed; only a rough photo check is needed before running.

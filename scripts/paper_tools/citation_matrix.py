@@ -15,8 +15,8 @@
 4. 同时建议一批"值得升 T1 的 T2 文献"（当某节候选不足时，从 runtime/lit_triage/all.json 里按关键词找）。
 
 用法：
-    python3 scripts/citation_matrix.py            # 生成/更新矩阵
-    python3 scripts/citation_matrix.py --min 3    # 每节最少条数（默认 3）
+    python3 scripts/paper_tools/citation_matrix.py            # 生成/更新矩阵
+    python3 scripts/paper_tools/citation_matrix.py --min 3    # 每节最少条数（默认 3）
 退出码：0 成功；2 笔记目录为空。
 """
 
@@ -30,7 +30,7 @@ import sys
 
 sys.stdout.reconfigure(level=__import__("logging").INFO) if False else None
 sys.stdout.reconfigure(line_buffering=True)
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(__file__).resolve().parents[2]
 NOTES = REPO / "docs" / "literature" / "notes"
 TRIAGE = REPO / "runtime" / "lit_triage" / "all.json"
 OUT = REPO / "docs" / "literature" / "CITATION_MATRIX.md"
@@ -273,7 +273,7 @@ def main() -> int:
         triage = json.loads(TRIAGE.read_text(encoding="utf-8"))
 
     out = ["# 引用矩阵：每一节 → 可引文献（含章节/页码证据）", "",
-           f"由 `scripts/citation_matrix.py` 从 `docs/literature/notes/` 的 **{len(notes)} 篇精读笔记**自动生成。",
+           f"由 `scripts/paper_tools/citation_matrix.py` 从 `docs/literature/notes/` 的 **{len(notes)} 篇精读笔记**自动生成。",
            "每节列前 3 名候选；`⚠` 表示候选不足 3 篇（需补检索或升 T1）。", ""]
     gaps = 0
     for section, (keywords, kind, required) in SECTIONS.items():
@@ -287,7 +287,7 @@ def main() -> int:
             ranked = sorted(((score(n, keywords), n) for n in eligible), key=lambda x: -x[0])
             ranked = [(s, n) for s, n in ranked if s > 0][: max(args.min, 3)]
         out.append(f"## {section}")
-        out.append(f"**需要的支撑类型**：{kind}" + ("（候选为人工复核，见 `scripts/citation_matrix.py` 的 MANUAL_OVERRIDE）" if manual else ""))
+        out.append(f"**需要的支撑类型**：{kind}" + ("（候选为人工复核，见 `scripts/paper_tools/citation_matrix.py` 的 MANUAL_OVERRIDE）" if manual else ""))
         out.append("")
         if len(ranked) < args.min:
             gaps += 1

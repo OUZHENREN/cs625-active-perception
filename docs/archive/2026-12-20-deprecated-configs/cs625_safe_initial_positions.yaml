@@ -1,3 +1,6 @@
+# DEPRECATED（2026-12-19）：无任何 launch 引用（sim_base 用的是 sim_initial_positions.yaml）。
+# 保留供溯源，不参与运行；如需清理须走 owner 批准的归档流程。
+#
 # Simulation-only start pose (renamed from p7_safe_initial_positions.yaml on
 # 2026-11-13 when the P7 pipeline was archived; the values are unchanged).
 #

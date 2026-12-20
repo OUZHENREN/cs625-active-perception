@@ -6,8 +6,8 @@ Obsidian `04-课题与项目/04_文献与研究问题`。
 
 用法
 ----
-    python3 scripts/literature_index.py                 # 生成/更新 docs/literature/NOTES_INDEX.md
-    python3 scripts/literature_index.py --to-obsidian   # 同时复制到 Obsidian 文献目录
+    python3 scripts/paper_tools/literature_index.py                 # 生成/更新 docs/literature/NOTES_INDEX.md
+    python3 scripts/paper_tools/literature_index.py --to-obsidian   # 同时复制到 Obsidian 文献目录
 
 笔记约定（由 docs/literature/templates/PAPER_NOTE_TEMPLATE.md 规定）：
     文件名 `<itemKey>_<短标题>.md`
@@ -26,10 +26,10 @@ import time
 
 sys.stdout.reconfigure(line_buffering=True)
 
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(__file__).resolve().parents[2]
 NOTES = REPO / "docs" / "literature" / "notes"
 INDEX = REPO / "docs" / "literature" / "NOTES_INDEX.md"
-VAULT = pathlib.Path("/mnt/g/我的云端硬盘/Obsidian_Vault/OY/Do be do be do/04-课题与项目/04_文献与研究问题")
+VAULT = pathlib.Path("/mnt/h/我的云端硬盘/Obsidian_Vault/OY/Do be do be do/04-课题与项目/04_文献与研究问题")
 
 
 def field(text: str, pattern: str) -> str:
@@ -99,7 +99,7 @@ def main() -> int:
         by_rel.setdefault(row["relevance"] or "未标注", []).append(row)
     out = ["# 文献精读索引（自动生成）", "",
            f"生成时间：{time.strftime('%Y-%m-%d %H:%M')}｜共 **{len(rows)}** 篇",
-           "", "> 由 `scripts/literature_index.py` 从 `docs/literature/notes/` 汇总；"
+           "", "> 由 `scripts/paper_tools/literature_index.py` 从 `docs/literature/notes/` 汇总；"
                "笔记格式见 `docs/literature/templates/PAPER_NOTE_TEMPLATE.md`。", ""]
     rel_rank = {cat: idx for idx, cat in enumerate(REL_ORDER)}
     for rel in sorted(by_rel, key=lambda r: (rel_rank.get(r, 98), r)):
@@ -118,7 +118,7 @@ def main() -> int:
         if not VAULT.is_dir():
             print(f"Obsidian 目录不存在，跳过复制：{VAULT}")
             return 0
-        # G 盘挂载不支持 chmod/utime（9p），只能做纯内容复制。
+        # H 盘挂载不支持 chmod/utime（9p），只能做纯内容复制。
         def _content_copy(src: pathlib.Path, dst: pathlib.Path) -> None:
             dst.write_bytes(src.read_bytes())
         _content_copy(INDEX, VAULT / INDEX.name)

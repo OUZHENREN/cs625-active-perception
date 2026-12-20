@@ -1,3 +1,7 @@
+# DEPRECATED（2026-12-19，所有者：旧位姿仅作参考）：**不得直接 --config 使用**——位姿是
+# pre-2026-12-05 旧口径。现行流程由 run_task 生成 runtime/effective_*.yaml；位姿换算链见
+# config/tasks/common.yaml（工件→抓取、插槽→插入/预插入/转正）。本文件保留供溯源。
+#
 # Pick-and-place flow parameters for the real CS625 cell (2026-10-22 verified run).
 # Poses are world-frame TCP positions in metres.
 

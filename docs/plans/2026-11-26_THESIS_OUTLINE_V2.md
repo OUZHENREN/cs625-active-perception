@@ -184,7 +184,7 @@
 
 ## 附录 A：每节的文献支撑（自动生成）
 
-> 由 `scripts/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；
+> 由 `scripts/paper_tools/outline_inject_refs.py` 从 `docs/literature/CITATION_MATRIX.md` 生成；
 > 每条给出该节最相关的 3 篇精读文献（Zotero itemKey），对应章节与页码证据见矩阵。
 
 - **3.1 手眼标定与残差评价**：`N7KRDULX`、`RGBUCYKU`、`8G2H64GR`

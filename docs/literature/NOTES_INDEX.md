@@ -2,7 +2,7 @@
 
 生成时间：2026-11-29 21:09｜共 **110** 篇
 
-> 由 `scripts/literature_index.py` 从 `docs/literature/notes/` 汇总；笔记格式见 `docs/literature/templates/PAPER_NOTE_TEMPLATE.md`。
+> 由 `scripts/paper_tools/literature_index.py` 从 `docs/literature/notes/` 汇总；笔记格式见 `docs/literature/templates/PAPER_NOTE_TEMPLATE.md`。
 
 ## 直接对象证据 + 方法迁移（7 篇）
 

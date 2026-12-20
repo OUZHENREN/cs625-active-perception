@@ -13,8 +13,8 @@
   runtime/lit_triage/summary.md   统计：各线数量、有/无摘要、T1 候选列表
 
 用法：
-    python3 scripts/lit_triage.py --db "/mnt/g/我的云端硬盘/Zotero/zotero.sqlite"
-    python3 scripts/lit_triage.py --db ... --top 60      # 只列最值得升 T1 的 60 篇
+    python3 scripts/paper_tools/lit_triage.py --db "/mnt/e/Desktop/Recent/Zotero/zotero.sqlite"
+    python3 scripts/paper_tools/lit_triage.py --db ... --top 60      # 只列最值得升 T1 的 60 篇
 退出码：0 成功；2 参数/文件问题。
 """
 
@@ -29,7 +29,7 @@ import sqlite3
 import sys
 
 sys.stdout.reconfigure(line_buffering=True)
-REPO = pathlib.Path(__file__).resolve().parents[1]
+REPO = pathlib.Path(__file__).resolve().parents[2]
 OUT = REPO / "runtime" / "lit_triage"
 
 LINES = {

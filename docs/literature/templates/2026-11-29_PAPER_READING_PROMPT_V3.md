@@ -54,7 +54,7 @@
 
 ## 阶段 E：精读归档
 
-统一按 [PAPER_NOTE_TEMPLATE.md](PAPER_NOTE_TEMPLATE.md) 的 9 节结构输出，命名 `<Zotero_8位Key>_<短标题>.md`，保证 `scripts/literature_index.py` 与 `scripts/citation_matrix.py` 可自动解析元数据、相关性分类与带页码可核查论断；若跨 3 篇同主题论文对比，须按同一机械任务变量（间隙、行程、接口、延迟、误判率）横评，严禁把方法拼接写成创新。
+统一按 [PAPER_NOTE_TEMPLATE.md](PAPER_NOTE_TEMPLATE.md) 的 9 节结构输出，命名 `<Zotero_8位Key>_<短标题>.md`，保证 `scripts/paper_tools/literature_index.py` 与 `scripts/paper_tools/citation_matrix.py` 可自动解析元数据、相关性分类与带页码可核查论断；若跨 3 篇同主题论文对比，须按同一机械任务变量（间隙、行程、接口、延迟、误判率）横评，严禁把方法拼接写成创新。
 
 ## 现有标签白名单（沿用 v2 字典，未覆盖项用正文中文说明）
 
