@@ -87,3 +87,16 @@
 - **历史旧 UI 归档与入口更新**：
   - 将原 8 份分裂旧 UI 脚本与 4 份纯旧 UI 单测完整归档至 `docs/archive/2026-12-20-legacy-uis/`（配齐 `MANIFEST.md`），保留 `src/cs625_rviz_panel` 以维持 12 包 ROS 边界；
   - 同步更新 `.vscode/tasks.json`、`scripts/README.md`、`docs/README.md`、`docs/reference/architecture_current.md`、`docs/reference/project_layout.md`、`docs/agent_memory.md`、`test/test_safety_audit_fixes.py`，新增 `test/test_cs625_hmi.py` 全部通过。
+
+
+## 17:10 阶段六收口：论文 5.5 节被动变阻尼 RL 消融、真机迁移手册与全仓终验
+
+- **论文 5.5 节被动变阻尼 RL 消融**（`sim_mujoco/rl_variable_damping.py`、`test/test_phase6_rl_ablation.py`）：
+  - 严格保持惯量 $M$ 与刚度 $K$（含 $K_z=0$）固定，以 8 参数可解释物理特征策略（`f_xy_norm, f_z_abs, m_y_abs, depth_ratio, v_xy_norm, v_ry_abs, deep_f_xy, bias`）输出受被动性边界 $\alpha_t \in [0.40, 2.50]$ 与速率限幅 $|\dot{\alpha}_t| \le 4.0\text{ s}^{-1}$ 约束的阻尼缩放系数；
+  - 24 核 CPU 分层 8 样本 CEM 训练 6 代 + N=30 留出配对 Common Random Numbers 评估（总耗时 **68.04 s**，保存 `runtime/sim_mujoco/rl_var_damping_policy.npz` 与 `runtime/sim_mujoco/rl_variable_damping_report.json`）：
+    - `B_fixed_damping`（固定阻尼解析基线）：**29/30 (96.7%, 95% CI [0.8333, 0.9941])**，平均深度 450.44 mm，峰值 $F_z=36.25\text{ N}$ / $F_y=3.53\text{ N}$ / $M_y=4.055\text{ N}\cdot\text{m}$；
+    - `C_rl_variable_damping`（被动变阻尼 RL）：**27/30 (90.0%, 95% CI [0.7438, 0.9654])**，平均深度 450.37 mm，峰值 $F_z=36.34\text{ N}$ / $F_y=3.41\text{ N}$ / $M_y=4.024\text{ N}\cdot\text{m}$，实际运行区间 $\alpha_t \in [0.916, 1.396]$；
+  - 实证结论：RL 自动学到了“浅口低阻尼、深槽大接触力增阻尼”的物理直觉（`depth_ratio=+0.199`、`f_z_abs=+0.176`、`bias=-0.142`）并略微压低侧向力与俯仰力矩峰值，但在解析基线已达 96.7% 的留出扰动集上，固定阻尼解析导纳方差更小、成功率更高，仍作为真机上机主方案，变阻尼 RL 如实定位为第 5.5 节消融与扩展。
+- **真机迁移、数字孪生与阶梯提速操作手册**（`docs/reference/real_transfer_and_speedup_guide.md`）：
+  - 明确列出「仿真/C++17 已实测通过」与「仍需现场实机确认」边界表，给出四项就绪检查、Web HMI (`:7800`)、MuJoCo 数字孪生 (`:8766`)、5 个 C++17 实时节点、`0.10 → 0.70 rad/s` 五档阶梯提速、空载拖拽（`freedrive_guard.py` 与 KWR75 导纳）及未来 60 fps USB 相机四点单应标定的完整上机步骤。
+- **全仓终验与同步**：更新 `docs/TODO.md` 与 `docs/README.md`，通过 `scripts/sync_worklog.sh` 镜像日志至 Obsidian，并跑通全量 `pytest`、`check_docs.py`、`contract_checks.py` 与 12 包 ROS 边界核验。

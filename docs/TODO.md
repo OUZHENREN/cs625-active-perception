@@ -14,11 +14,10 @@
 
 ## ⚠️ 下一步就做
 
-- [ ] **阶段二：MuJoCo 4.1 形锁抓取、绕枢轴 444.6 mm 分段导纳插装、提速验证与柔顺拖拽**（总计划 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`）：Gate-0 最小形锁抓持抬升（`<1 mm / <0.5°`）→ 整机 444.6 mm 绕 `(-46,0,375.5) mm` 枢轴边转边插 + A1/A2/B 30 次 24 核扰动对照与接触混淆矩阵 + 长距离不分段高速轨迹预验证 + 空载 KWR75 导纳拖拽与官方 `freedrive_guard.py`
-- [ ] **阶段三：MuJoCo 双相机闭环 NBV（眼在手外粗定位/动态避障 + 眼在手上 6-DOF 遮挡闭环）与 ROS 2 NBV 包 10 处缺陷修复**：输出论文 3.4/3.5 四组对照矩阵与真机严格限值复筛率，一镜到底端到端演示目标 `<120 s`
-- [ ] **阶段四：C++17 实时运行时重构 + MuJoCo 真机实时数字孪生监测器**：在既有 ROS 2 包落地常驻 MoveIt 规划执行器（消 19 处 `subprocess` 冷启动）、125–1000 Hz C++ 实时导纳/拖拽与 KWR75 重力补偿、Eigen 3.4 `<150 ms` 点到面 ICP，以及 100+ Hz MuJoCo Studio 真机数字孪生镜像
-- [ ] **阶段五：统一 Web 工业控制台（`cs625_hmi`，单端口 `:7800`）**：浅灰工业仪器 / 深岩灰 SCADA 一键切换、4 档统一字号与 60 fps 示波器，整合 5 个工程工作区并归档旧 5 套割裂 UI
-- [ ] **阶段六（选做）：论文 5.5 节 24 核 CPU 低维状态变阻尼 RL 消融**（前置：阶段二解析导纳达标）
+- [ ] **离线联调确认 Web 工业控制台与数字孪生监测器**（见 `docs/reference/real_transfer_and_speedup_guide.md`）：启动 `python3 -m cs625_hmi.server --source sim --port 7800` 与 `python3 sim_mujoco/digital_twin_monitor.py --port 8766` 确认界面、急停、示波器与幽灵臂预演符合操作习惯
+- [ ] **上机第一步（零运动只读/标定）**：真机四门全绿后接入 `cs625_hmi --source ros2` 与 `digital_twin_monitor.py --ros2`，并运行已修复的 `scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv` 与 `scripts/ft_contact_test.py --profile identify` 标定真机控制延迟与薄壁接触刚度 $k_c$
+- [ ] **上机第二步（实测推导 `--plan-only` + 空载拖拽）**：验证实测 `slot_origin` 推导链在 3–5 位置的重复性（`<1 mm`），并按 `scripts/freedrive_guard.py --dry-run` → `--apply` 验收空载柔顺拖拽
+- [ ] **上机第三步（阶梯提速 + 力控 P1/P2）**：在所有者在场确认下按 `0.20 → 0.35 → 0.50 → 0.70 rad/s` 阶梯验证自由空间转运提速，随后开展 P1/P2 实机力控与第 3 章 D1–D4 数据采集
 
 ---
 
@@ -73,6 +72,11 @@
 
 ## 九、本周已完成
 
+- [x] **阶段六收口：论文 5.5 节被动变阻尼 RL 消融与真机迁移提速手册（2026-12-20）**：`sim_mujoco/rl_variable_damping.py` 完成 24 核可解释 8 参数被动变阻尼策略训练与 N=30 留出配对对照（固定阻尼 `B_klat0` 29/30 = 96.7%，被动变阻尼 RL 27/30 = 90.0%、$\alpha_t \in [0.916, 1.396]$、峰值侧力/俯仰力矩小幅下降）；落地真机迁移与阶梯提速操作手册 `docs/reference/real_transfer_and_speedup_guide.md`
+- [x] **阶段五收口：统一 Web 工业控制台（`cs625_hmi/` :7800）与 5 套旧 UI 归档（2026-12-20）**：Starlette+Uvicorn+WebSockets 20 Hz 遥测、浅色工业/深色 SCADA 双主题、4 档字号、60 fps Canvas 双示波器、带 9.85 kg 工件松爪 HTTP 403 / 未归零拖拽 HTTP 409 服务端硬互锁；8 份旧 UI 脚本与 6 份纯旧 UI 单测归档至 `docs/archive/2026-12-20-legacy-uis/`
+- [x] **阶段四收口：C++17 实时核心与 25 kHz MuJoCo 实时数字孪生监测（2026-12-20）**：不新增 ROS 2 包（保持 12 包边界），在 `cs625_motion_adapter`/`cs625_sensor_adapter`/`cs625_target_perception` 落地 5 个 C++17+Eigen 3.4+OpenCV 4 实时节点（导纳 `p50=0.062 µs`、KWR75 10 万帧 1.75 ms、CAD-ICP 2.44 ms）与 `sim_mujoco/digital_twin_monitor.py`（无头 25,137 Hz、支持真机 `/joint_states` 镜像与运动前幽灵臂预演）
+- [x] **阶段三收口：MuJoCo 双相机闭环 NBV、端到端 39.08 s 演示与 ROS 2 NBV 10 项修复（2026-12-20）**：眼在手外 60 fps USB 粗定位/动态避障 + 腕部真实遮挡/12° 炫光 6-DOF Fisher NBV（5 方案对照，2 视角 3.8–4.6 s 收敛至 3.12–3.27 mm / 0.14–0.15°，100% 通过 `real_strict`）；全流程端到端含动态障碍绕行耗时 39.08 s（`<120 s` 目标）；修复 ROS 2 NBV 栈 10 处缺陷
+- [x] **阶段二收口：MuJoCo 4.1 形锁抓取、444.6 mm 绕枢轴导纳插装、提速预演与空载拖拽（2026-12-20）**：FK 对齐 ROS 0.104 mm / 0.009°；Gate-0 9.85 kg 形锁抬升滑移 0.003 mm / `-154.47 N`（含 $\mu=0.02$ 纯形锁与未撑开负对照）；全臂物理抓—运—插—放 32.56 s；24 核 N=30 配对基准 A1/A2 0/30 vs 解析导纳 B 26/30（86.7%）vs `B_klat0` 29/30（96.7%）；`0.10→0.70 rad/s` 五档全部通过 `real_strict`；空载拖拽与 `scripts/freedrive_guard.py` 通过验证
 - [x] **阶段一深度重构与高危安全漏洞修复（2026-12-20）**：总方案与统一规格落盘；`AGENTS.md` 瘦身至 ≤15 KB 且安全红线置顶；清理 `.dsh*` 污染并归档 17 个孤儿脚本、3 份弃用配置与 2 份冲突交接；7 个论文工具迁至 `scripts/paper_tools/`；拆分 `common.yaml` 235 行旧示教键至 `legacy_teaching.yaml`；统一 6 处运动脚本读取 `common.yaml:safety_limits`；修复 `run_pick_and_place.py` 实测 `slot_origin` 优先与仿真容差、`execute_assembly_chunks.py` 六维力卫士连续帧与基线分母、`scene_attach_workpiece.py` 62.5 mm 错位、`ft_sensor_node.py` 单位参数与重力补偿、`ft_latency_probe.py` 崩溃、`force_control_admittance.py` 方向与退出码、`force_admittance_stream.py` 死循环与重力扣除；清理全部核心文档过期坐标与 `check_docs.py` 加固
 - [x] **手眼重标定（2026-12-14）**：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm，写入 `config/handeye/tcp_to_camera.json`
 - [x] **KWR75 力传感器标定（2026-12-15）**：零点/质量/CoG/符号/温漂/大角度全部完成，写入 `config/real/ft_sensor_calibration.json`

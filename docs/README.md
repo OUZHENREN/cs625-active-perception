@@ -22,6 +22,7 @@
 |---|---|
 | [`plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`](plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md) | **六阶段总实施方案（现行权威）**：深度重构 → MuJoCo 抓取/力控/拖拽 → 双相机 NBV → C++17 实时核与数字孪生 → 统一 Web 工业控制台 → 5.5 节选做 RL |
 | [`plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md`](plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md) | **统一仿真与真机迁移权威规格（现行）**：取代 2026-12-19 三份冲突交接文档 |
+| [`reference/real_transfer_and_speedup_guide.md`](reference/real_transfer_and_speedup_guide.md) | **真机迁移、实时监测与效率提速操作手册**：C++17 节点、MuJoCo 数字孪生、Web HMI `:7800`、阶梯提速与空载拖拽上机规程 |
 | [`decisions/ADR-006-efficiency-mainline-and-single-authority.md`](decisions/ADR-006-efficiency-mainline-and-single-authority.md) | **架构决策**：效率唯一主线与单一权威源 |
 | [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：6 章学术骨架与实验矩阵 |
 | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月力控计划**：P1 力控路径与 P2 A/B 配对对照 |
@@ -63,6 +64,7 @@ docs/
 │   ├── architecture_current.md      架构 + 12 包现状 + 主线边界
 │   ├── experiment_metrics.md        实验指标体系
 │   ├── real_cell.md                 真机工位 + 就绪检查 + 网络排障
+│   ├── real_transfer_and_speedup_guide.md 真机迁移、C++17 节点、数字孪生、HMI 与提速手册
 │   ├── simulation.md                仿真环境说明（历史 Gazebo 说明与 MuJoCo 切换记录）
 │   ├── pose_conventions.md          相机系/对象系/内参/模板单位
 │   ├── robot_status_codes.md        safety_mode / robot_mode 取值与处置
