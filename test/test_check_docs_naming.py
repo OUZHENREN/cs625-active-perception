@@ -30,6 +30,7 @@ def test_find_doc_naming_violations_catches_common_mistakes(tmp_path: pathlib.Pa
     valid = [
         docs / "README.md",
         docs / "TODO.md",
+        docs / "QUESTIONS.md",
         docs / "worklogs" / "README.md",
         docs / "worklogs" / "2026-12" / "2026-12-05_WORKLOG_SAMPLE.md",
         docs / "reference" / "elite_cs625_manual_spec.md",
@@ -37,6 +38,7 @@ def test_find_doc_naming_violations_catches_common_mistakes(tmp_path: pathlib.Pa
         docs / "plans" / "2026-12.md",
         docs / "plans" / "2026-12_PLAN_SAMPLE.md",
         docs / "todos" / "2026-W49_2026-12-01_2026-12-07.md",
+        docs / "questions" / "2026-W50_2026-12-07_2026-12-13.md",
         docs / "literature" / "NOTES_INDEX.md",
         docs / "literature" / "notes" / "ABCD1234_示例笔记.md",
         docs / "literature" / "notes" / "arXiv-2501-18037_示例.md",
@@ -121,3 +123,45 @@ def test_check_docs_rejects_done_items_above_section_9(tmp_path: pathlib.Path, m
     mod.check_todo_structure()
     assert any("above '九、本周已完成'" in p for p in mod.PROBLEMS)
 
+
+def test_check_docs_rejects_questions_problems(tmp_path: pathlib.Path, monkeypatch):
+    mod = _load_check_docs()
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    (docs_dir / "QUESTIONS.md").write_text(
+        "# 问题台账（待扫清）\n\n"
+        "**本周**：2026-12-14（周一）～ 2026-12-20（周日）\n\n"
+        "## 一、定义冲突\n\n"
+        "- [x] 残留已扫清项\n\n"
+        "## 九、本周已扫清\n\n"
+        "- [x] 正常已扫清项\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "REPO", tmp_path)
+    monkeypatch.setattr(mod, "PROBLEMS", [])
+    mod.check_question_structure()
+    joined = "\n".join(mod.PROBLEMS)
+    assert "missing the '⚠️ 待扫清' block" in joined
+    assert "above '九、本周已扫清'" in joined
+
+
+def test_check_question_structure_accepts_wellformed(tmp_path: pathlib.Path, monkeypatch):
+    mod = _load_check_docs()
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    (docs_dir / "QUESTIONS.md").write_text(
+        "# 问题台账（待扫清）\n\n"
+        "**本周**：2026-12-14（周一）～ 2026-12-20（周日）\n\n"
+        "## ⚠️ 待扫清\n\n"
+        "- [ ] 待解决 A\n"
+        "- [?] 待确认 B\n\n"
+        "## 一、定义冲突\n\n"
+        "- [ ] 待解决 C\n\n"
+        "## 九、本周已扫清\n\n"
+        "- [x] 已扫清 D\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "REPO", tmp_path)
+    monkeypatch.setattr(mod, "PROBLEMS", [])
+    mod.check_question_structure()
+    assert mod.PROBLEMS == [], mod.PROBLEMS

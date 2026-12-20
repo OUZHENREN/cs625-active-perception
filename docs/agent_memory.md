@@ -8,14 +8,18 @@
   规则和数值；每个数字都能在原文件对应小节里查到。
 - 需要看某条旧结论的完整上下文、事故经过或旧口径写法时，按小节编号去 history 里查，
   原编号与标题保持不变。
-最后更新：2026-12-15
+最后更新：2026-12-20
 
 
 ## 夹爪跨距口径（所有者 2026-12-19 定案）
 
-- **闭合 240.0 mm → 接触/撑住 292.0 mm**，每侧 **26 mm**（指令 52 mm / 2）；关节可动范围 **0–30 mm/侧**。
-- 旧的 244 / 246.57 / 1.285 / 3.285 / 8.425 全部作废，已归档 `docs/archive/2026-12-19-stale-grasp-spans.md`，
-  **不得再作为任何计算输入**。
+- **工件扶手内跨 244.0 mm**；夹爪**闭合 240.0 mm**（进槽 **4 mm 间隙**，每侧 2 mm）→ **撑住/指令跨距 292.0 mm**（每侧 26 mm，指令 52 mm / 2）；关节可动 **0–30 mm/侧**。
+- 旧的 246.57 / 1.285 / 3.285 / 8.425 全部作废，已归档 `docs/archive/2026-12-19-stale-grasp-spans.md`，**不得再作为任何计算输入**。
+
+## 任务模式（所有者 2026-12-19 定）
+
+- **今后一律用 `--mode efficient`**（效率模式）：真机、仿真都是。`safe`/示教模式已冻结，只在复现历史问题时才用。
+- 效率模式 = 每相一段、无 dwell；`safe` 模式的多段+停顿是"涩、慢"的原因。
 
 ## 操作前先确认（所有者 2026-12-19 定，优先级最高）
 
@@ -142,13 +146,13 @@
 
 | 项目 | 当前权威值 | 出处 |
 |---|---|---|
-| 插槽参考位姿 | 2026-12-01 目视定案 L2 参考：`insert` `[1.17060, -0.04500, 0.02850]`（斜 10.00°）、`straighten` `[1.16492, -0.04413, 0.02850]`（平放，带退让 ΔX=−5.68 / ΔY=+0.87 mm）；仅作参考基准，每次插装须当次观测推导 | `config/tasks/common.yaml`、手册第 88/89 条、`pose_trust_hierarchy.md` |
-| 插入终点 | `pre_insert` → 竖直降 100 mm → `P0` → 沿倾斜轴降 350 mm → `insert`（−10° 斜插到位）→ 带退让转 +10°（ΔX≈−5.7 mm / ΔY≈+0.9 mm，原地转平会挤压工件）→ `straighten`；代码 `INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、手册第 87–89 条 |
-| 持件与插入限速 | 接触/装配段 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（近工件/近槽 `--max-joint-speed 0.02` rad/s，对齐 0.005 m/s 节奏）；示教侧 `CARRY_SPEED_CAP = 0.013` 已冻结 | `scripts/execute_assembly_chunks.py`、`config/tasks/load_efficient.yaml` |
+| 插槽与插入位姿权威 | **预插入 / 插入 / 转正一律以当次实测 `slot_origin` 实时推导为准**（所有者 2026-12-20 最终拍板）；`config/tasks/common.yaml` 静态位姿仅作无当次实测兜底参考，不再硬复制旧坐标 | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、`pose_trust_hierarchy.md` |
+| 插入行程与枢轴 | 450 mm 路径 / **ΔZ = 444.6 mm**（`pre_insert` → 竖直降 100 mm → 沿 −10° 倾斜轴边转边插 350 mm → 绕独立旋转枢轴 `(-46.0, 0.0, 375.5) mm` 转 `+10°` 至 `straighten`）；`INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`docs/reference/insertion_craft_to_force_control.md` |
+| 持件与插入限速 | 接触/装配段 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（近工件/近槽 `--max-joint-speed 0.02` rad/s，插入段 0.005 m/s）；示教侧 `CARRY_SPEED_CAP = 0.013` 已停用 | `scripts/execute_assembly_chunks.py`、`config/tasks/load_efficient.yaml` |
 | 安全高度 | `SAFE_HEIGHT_Z = 0.53` | 原 §4（2026-11-05 险情），代码 `lift_before_lateral()` |
-| 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（2026-11-10 验明链路；**2026-12-14 多姿态最小二乘重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
-| 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`，面板只在 `cs625_panel.py` `EfficiencyTab` 改动）；**示教模式（`scripts/teaching/*`、`SafeTab`）与六模式（`cs625_ui.py`、`cs625_rviz_panel`）均已冻结** | ADR-006、手册第 82 条 |
-| 工件粗观测基准点 | (0.62380, 0.37375, 0.50762)，效率模式起点，2026-11-13 所有者确认 | `config/tasks/common.yaml` 的 `observe.workpiece_coarse_efficient`、原 §139⑤ |
+| 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（**2026-12-14 彩色光学系重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**；`T_tcp_cam = [125.74, 43.01, 18.44] mm`） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
+| 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py --mode efficient` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）+ 统一 MuJoCo 4.1 仿真（`sim_mujoco/`）+ C++17 实时核心与统一 Web 控制台（见 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`） | ADR-006、2026-12-20 总计划 |
+| 工件粗观测基准点 | 以 `config/tasks/common.yaml:observe.workpiece_coarse_efficient` 为单一权威（不在此手写坐标） | `config/tasks/common.yaml` |
 | 力矩绝对上限（分档） | 空载 **25** / 带件 **45** N·m（`--payload-profile empty|workpiece`；带件 35→45 为 **2026-12-18 所有者批准（永久）**，机器人自身保护 46，余量仅 1 N·m）；带件 16.26 kg 抬升实测 Σ|τ| 达 35.0+ | `scripts/execute_assembly_chunks.py`、`scripts/set_payload.py` |
 | 粗观测阈值（从宽） | 覆盖率 ≥**0.50**、中心重复性 ≤**40 mm**、姿态重复性 ≤**40°**、**1 组**出位姿即可（2026-12-15 所有者：粗观测只做先验，不卡细节）；精观测保持 0.90/0.95 覆盖与 1 mm/1° 级 | `scripts/measure_object.py`、`config/tasks/load_efficient.yaml` |
 | 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（5.7°/s，2026-11-20 由 0.05 提高；2.86°/s 落在伺服死区，导致抖动与终点容差中止） | `scripts/execute_assembly_chunks.py:67`、手册第 34 条 |
@@ -159,8 +163,9 @@
 | 接近工件的运动方式 | **必须用 `scripts/move_tcp_linear.py`（笛卡尔直线）**；关节空间插值只用于远离工件的换位；<200 mm 内禁用关节空间运动 | 手册第 48 条 |
 | 规划场景现状 | **真实单元开机脚本已默认发布桌台/夹具碰撞体**（`apply_real_cell_scene.py --include-tables --table-margin-mm 20`，相机连杆已在 URDF 建模）；工件本体贴近动作仍用点云最近距离判断 | `scripts/start_real_stack.sh`、手册第 45 条 |
 | 抓取点权威定义 | `grasp = T_工件实测 @ grasp_in_workpiece_frame`（2026-11-24 所有者手工验证，往返误差 0.000 mm）；**不要**经过示教链的 box 系常数 | `config/tasks/common.yaml` 的 `grasp_in_workpiece_frame`、手册第 43 条 |
-| 肩部安全区间 | **(−130, 10)**（2026-11-24 批准，原 −110；验证过的抓取位姿肩部 −124.5） | `scripts/plan_pose_ik.py` 与 `SAFE_JOINT_LIMITS` |
-| TCP 作业空间框 | 分段 `workspace_bounds.zones`（覆盖工件/插槽/停放三区；桌面 z≈−0.11 m，抓取位 z=−0.060 m）；旧全局框仅对应工件区，不覆盖插槽/停放区 | `config/tasks/common.yaml` 的 `workspace_bounds` |
+| 定义唯一与改干净 | 任何常量/位姿/键全仓只允许**一处权威定义**；改定义必须全仓 grep 引用→更新每个消费方→归档旧值→退役旧定义，**禁止新旧并存**；生成器键改后要重生成；歧义登记 `docs/QUESTIONS.md` 并每周 `scripts/question_week.py --rollover` | `AGENTS.md`「定义唯一与改干净」、`scripts/check_docs.py` |
+| 肩部安全区间 | **(−135, 15)**（2026-12-18 重标定；旧 −130/+10 作废，与 `execute_assembly_chunks`/`plan_pose_ik` 一致） | `scripts/plan_pose_ik.py` 与 `SAFE_JOINT_LIMITS` |
+| TCP 作业空间框 | 分段 `workspace_bounds.zones`（覆盖工件/插槽/停放/拆装区，具体数值单一权威见 `config/tasks/common.yaml`） | `config/tasks/common.yaml` 的 `workspace_bounds` |
 | 数据在哪 | **先看 `docs/reference/data_map.md`**；一条命令 `python3 scripts/data_report.py` 列出全部数据产品（测量 JSON / 点云数据集 / 实验归档 timeseries.csv / 环境模型 / 标定）。关节力矩在归档 `timeseries.csv` 的 `joint_effort_1..6`（驱动器电流反推，没有单独 effort.csv）；六维力列 `fx fy fz tx ty tz` 已预留，接上 KWR75 后自动填充 | 手册第 70 条 |
 | 测量结果与数据集 | 测量 JSON 的 `dataset` 字段才是采集目录（目录名取采集时刻，**与 `stamp` 不同**）；按测量找数据集一律读该字段。`measure_object` 现在会顺带写 `metadata.jsonl` + 毫米深度，数据集可直接用于环境建模 | 手册第 62/64 条 |
 | 日期归属 | 连续跨零点的工作（晚上做到凌晨）**一律算到开始那一天**；00:00–06:00 新建日志默认沿用前一天 | `AGENTS.md` 第 13 条 |
@@ -179,7 +184,7 @@
 | 每阶段的固定开销 | `control_health.py --fix` 6.8 s（现缓存 30 s）、执行器子进程 4.2 s、`sync_command_position` 1.1 s、静置 10 s（现 3 s）——这些叠加就是"发命令一两分钟才动" | 手册第 54 条 |
 | 效率模式粗观测的先验 | 先验 = `runtime/measurements/workpiece_prior.json`（**一个工件位姿** + 时间戳，任何 OK 测量都会写回）。阶段命令为 `--prior auto --prior-max-age-min 0`（**2026-11-24 由 30 改为 0**）：先验只作配准引导，粗观测**一律实拍**（约 46 s）；万一再被顶替，占位记录写 `coverage_median = None` + `measured = false`，不再编造 0.97 | `config/tasks/{load,full}_efficient.yaml` 的 `observe_checks`、`scripts/measure_object.py` 的 `prior_stub_payload`、手册第 53 条 |
 | 真实桌面高度 | base 系 **z ≈ −0.11**（不是 0.12）；判断"低于桌面"前先看 `[table] 桌面在 base z=` | 手册第 43 条 |
-| 肘部安全区间 | **(−160, −60)**（2026-11-24 所有者批准，原 −100；真机验证过的姿态肘部到 −107/−102/−92，预抓取解为 −69） | `scripts/plan_pose_ik.py` 两处限位表、手册第 41 条 |
+| 肘部安全区间 | **(−160, −45)**（2026-12-18 上限 −60→−45；转运 IK 解 elbow −59.3°；与 `execute_assembly_chunks`/`plan_pose_ik` 一致） | `scripts/plan_pose_ik.py` 两处限位表、手册第 41 条 |
 | 预抓取位口径 | 示教链 = `pose_math.APPROACH_HEIGHT_M` 正上方 150 mm；效率模式 = config `pre_grasp`（= 抓取点 +150 mm 垂直 −10 mm 侧向，`grip_targets` 直接使用它并随实测工件位姿平移） | `scripts/teaching/pose_math.py`、`scripts/run_pick_and_place.py` 的 `grip_targets`、手册第 44 条 |
 | 示教位覆盖率门槛 | **0.95**（测量硬底线 0.90；0.90–0.95 只算"可接受但证据偏弱"，不得登记为示教位） | `scripts/add_station_from_measurement.py --min-coverage`、手册第 38 条 |
 | 新示教位（tier 1） | **10 个**：+27 / +23 / +18 / +13 / 0 / −9 / −19 / −29 / −36 / −44（实测 yaw，覆盖率均 ≥0.95）；旧站位为 tier 2 兜底 | `config/tasks/common.yaml` 的 `workpiece_views` |
@@ -193,9 +198,8 @@
 
 ## 4. 相机与视角约束（架构级，原 §137；观测位定调原 §138）
 
-- 相机安装位置：TCP 系 (0.143, 0.042, −0.255)——在法兰后再伸出约 0.3 m（TCP 后方 296 mm）。
-- 转动手腕时，相机不是"原地转"，而是被甩出一个半径约 0.3 m 的大圆弧；这就是"转动毫无意义、
-  伸出端差点撞上"的根本原因（所有者 2026-11-13 多次指出）。
+- 相机安装位置（2026-12-14 重标定）：彩色光学系相对新 TCP（`my_end_effector_link`）为 `[125.74, 43.01, 18.44] mm`（欧氏距离 `134.1 mm`，相对旋转枢轴约 `0.30 m`；工具实体前伸至法兰 `+229.5 mm`）。
+- 转动手腕时，相机与重型夹爪本体扫掠半径大，容易碰桌、碰插槽或绞线。
 - 换视角优先【平移】（前三轴带整臂移动），保持工具姿态基本不变。
 - 禁止为了"凑视角"去转 J6 或大幅度转 J5：相机扫过的空间比你想的大得多，而且转腕本身对视角的
   贡献很小（真正改变可见性的是相机的位置）。
@@ -237,10 +241,9 @@
 旧条目原文存放在 `docs/agent_memory_history.md`，但下面六条口径已经更正；与旧条目冲突时按本节与 `docs/decisions/ADR-006-efficiency-mainline-and-single-authority.md`。
 
 ```text
-① 插入位姿与序列（取代旧 RVS / 371 mm 口径）：
-   唯一权威源 = config/tasks/common.yaml（效率模式，ADR-006）；INSERT_TOOL_X_BACKOFF_M = 0.0。
-   当前 run_pick_and_place.py 走 pre_insert → insert → straighten 三段（物理四步含 P0 分段待实装）。
-   候选 A1 [1.17059, -0.048674, 0.031519]（视觉推导）与 B [1.1625, -0.0450, 0.0284]（手摆真值）待真机二选一，之后同步 slot_origin。
+① 插入位姿与序列（2026-12-20 最终拍板，取代旧 RVS / 371 mm 口径）：
+   全行程 450 mm / ΔZ = 444.6 mm；INSERT_TOOL_X_BACKOFF_M = 0.0；
+   运行时只要存在当次实测 slot_origin，预插入/插入/转正一律实时推导，common.yaml 静态位姿仅作无实测兜底参考。
 
 ② 速度与滑块（取代原 0.05 rad/s 与 14.3% 理论换算）：
    execute_assembly_chunks.py 硬上限 MAX_JOINT_SPEED_RAD_S = 0.10 rad/s（安全换位白名单 HARD_MAX_JOINT_SPEED_RAD_S = 0.20 rad/s），
@@ -259,11 +262,10 @@
    唯一活跃主线 = 效率模式（run_task.py + run_pick_and_place.py + load_efficient.yaml + EfficiencyTab）。
    示教模式（scripts/teaching/*、SafeTab）与六模式（cs625_ui.py、cs625_rviz_panel）均已冻结，不再修改。
 
-⑤ 工件粗观测位（取代"基准 B 待开发"）：
-   效率模式起点 = workpiece_coarse_efficient (0.62380, 0.37375, 0.50762)；
-   精观测视角见 config/tasks/common.yaml 的 workpiece_views。
+⑤ 工件粗观测位：单一权威见 config/tasks/common.yaml:observe.workpiece_coarse_efficient；
+   精观测视角见 config/tasks/common.yaml:workpiece_views（引入眼在手外 USB 相机后可解除固定角落限制）。
 
-⑥ 禁止构型（原 §133 的补充）：|wrist_3| > 150°（±170° 硬件缠绕高危）；J2 过低且肘伸展 >100° 禁止；
+⑥ 禁止构型：执行硬区间 ±160°（common.yaml:safety_limits，|wrist_3|>170° 禁止翻转）；J2 过低且肘伸展 >100° 禁止；
    大幅改构型前必须打印 6 个关节角并经所有者同意；手拖/切本地后走 rehang_after_manual.py --apply --accept-drift。
 ```
 
@@ -275,8 +277,8 @@
 
 **示教模式已冻结（所有者 2026-11-26）**：`scripts/teaching/teaching_sequence.py` 及其链路**不再修改**——那一侧用 RVS 走位；当前唯一开发主线是效率模式（`scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）。
 
-**插入链四步（2026-11-27 定；2026-12-01 修正转平退让）**：pre_insert(斜) → ①竖直降100 → P0(斜) → ②沿工具轴降350 → 插入位 `insert` [1.1706, −0.0450, 0.0285]（斜 10.00°）→ ③带退让（ΔX≈−5.7 mm / ΔY≈+0.9 mm）转平 → `straighten` [1.16492, −0.04413, 0.02850]（2 mm 间隙内原地转平会挤压工件）。**师兄 `insert`=平放=我们 `straighten`；我们 `insert`=斜−10°**。报告位姿必须给 (x,y,z,quat)。
+**插入链四步（450 mm 路径 / ΔZ = 444.6 mm）**：`pre_insert`(斜 −10°) → ①竖直降 100 mm → `P0` → ②沿倾斜轴边转边插 350 mm → `insert`（绕旋转枢轴 `(-46.0, 0.0, 375.5) mm`，随深度可转角递减至 `~1.5°`）→ ③触底转平 `+10°`（必要时 Y 向 ±1–2 mm 释放间隙）→ `straighten`；具体坐标以当次实测 `slot_origin` 推导为准，`common.yaml` 仅作参考。
 
-**插槽位姿会漂移，必须每次重新观测（所有者 2026-12-01）**：插槽/工件的绝对位姿存在轻微移动，`config/tasks/common.yaml:slot_origin` 等常量**只是参考基准，不是权威**。每次作业的顺序必须是：**当次观测 → 当次测量 → 当次推导 insert/straighten → 执行**；禁止直接复用上次或配置里的位姿做插入。旧值只能用来判断漂移量级。
+**插槽位姿以当次实测为准（所有者 2026-12-01 / 2026-12-20）**：插槽/工件绝对位姿会漂移，`config/tasks/common.yaml` 静态位姿**仅作无实测时的兜底参考**；`run_pick_and_place.py:reference_insert_chain()` 已改为有当次实测 `slot_origin` 时一律采用实时推导。
 
-**KWR75 双法兰实装几何与 URDF 接入定案（2026-12-05）**：六维力传感器 + 转接法兰 Z 向净长 **68.0 mm**（已剔除机械臂末端 **6.5 mm**），转接顶板到转轴 Z 向固定 **307.5 mm**，工件旋转枢轴在 `flange` 系下为 **`(-46.0, 0.0, 375.5) mm`**。新末端 URDF（`upper_adapter_link` `0.1522 kg` → `ft_sensor` `0.360 kg` → `tool0` `4.7921 kg` → 左右手指各 `0.5524 kg` / 闭合基准 `240.0 mm`）与新 TCP **`(-30.5, 0.0, 99.5) mm`** 已接入 `cs625_ap_description`，并已全量同步至示教模式、效率模式、`common.yaml` 全部位姿（按 `inv(T_tcp_pivot)` / 枢轴共轭旋转）及 `tcp_to_camera.json`（CAD 预平移 `+22.5 mm`）；升级前旧文件与旧模型留档于 `docs/archive/2026-12-05-pre-kwr75-upgrade/`（4 份旧 STL 原位保留）。装机后须同步示教器 TCP 并重做真实手眼标定覆盖 CAD 预平移值。
+**KWR75 与新末端装机标定（已完成，2026-12-05～12-15）**：新 TCP `(-30.5, 0.0, 99.5) mm`、工件旋转枢轴 `(-46.0, 0.0, 375.5) mm`、下游负载 `5.897 kg`（含上法兰/传感器 `6.409 kg`、工件 `9.85 kg`、带件 `16.259 kg`）；12-14 手眼重标留出 `0.50 mm` 已写入 `config/handeye/tcp_to_camera.json`，12-15 KWR75 六维力与重力辨识已写入 `config/real/ft_sensor_calibration.json`。

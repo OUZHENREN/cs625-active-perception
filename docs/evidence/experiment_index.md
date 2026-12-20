@@ -49,3 +49,12 @@
 | 20261219_130716_sim_load_safe | 2026-12-19 | sim | load | safe | 54.95 | ok | /home/oy/cs625_experiment_archive/20261219_130716_sim_load_safe |
 | 20261219_132327_sim_load_safe | 2026-12-19 | sim | load | safe | 57.67 | ok | /home/oy/cs625_experiment_archive/20261219_132327_sim_load_safe |
 | 20261219_132711_sim_load_safe | 2026-12-19 | sim | load | safe | 230.49 | ok | /home/oy/cs625_experiment_archive/20261219_132711_sim_load_safe |
+| 20261219_152300_sim_load_safe | 2026-12-19 | sim | load | safe | 854.10 | ok | /home/oy/cs625_experiment_archive/20261219_152300_sim_load_safe |
+| 20261219_154015_sim_load_safe | 2026-12-19 | sim | load | safe | 0.75 | ok | /home/oy/cs625_experiment_archive/20261219_154015_sim_load_safe |
+| 20261219_154538_sim_load_safe | 2026-12-19 | sim | load | safe | 222.01 | ok | /home/oy/cs625_experiment_archive/20261219_154538_sim_load_safe |
+| 20261219_161024_sim_load_safe | 2026-12-19 | sim | load | safe | 234.28 | ok | /home/oy/cs625_experiment_archive/20261219_161024_sim_load_safe |
+| 20261219_162400_sim_load_safe | 2026-12-19 | sim | load | safe | 242.12 | ok | /home/oy/cs625_experiment_archive/20261219_162400_sim_load_safe |
+| 20261219_163424_sim_load_safe | 2026-12-19 | sim | load | safe | 265.68 | ok | /home/oy/cs625_experiment_archive/20261219_163424_sim_load_safe |
+| 20261219_165203_sim_load_safe | 2026-12-19 | sim | load | safe | 25.97 | ok | /home/oy/cs625_experiment_archive/20261219_165203_sim_load_safe |
+| 20261219_170046_sim_load_safe | 2026-12-19 | sim | load | safe | 297.81 | ok | /home/oy/cs625_experiment_archive/20261219_170046_sim_load_safe |
+| 20261219_171352_sim_load_safe | 2026-12-19 | sim | load | safe | 379.74 | ok | /home/oy/cs625_experiment_archive/20261219_171352_sim_load_safe |

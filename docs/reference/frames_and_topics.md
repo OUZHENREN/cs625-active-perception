@@ -69,5 +69,17 @@ base_link → shoulder_link → upperarm_link → forearm_link
 · 位姿门只验证"与计算目标一致"，不验证"目标本身正确"
 ```
 
+## 7. 契约现状（2026-12-19 复核：producer / 多发布者）
+
+> `AGENTS.md`「Sim/real contract」必需话题的**当前实现状态**，2026-12-19 复核（以工作区代码为准，
+> 注意部分 NBV 文件尚未提交）。
+
+| 话题 | 现状 |
+|---|---|
+| `/perception/localization_quality` | **有生产者**：`cs625_view_evaluation/localization_quality_estimator.py` 发 `/perception/localization_quality`（消息 `LocalizationQuality.msg`）。但**两文件均未提交(`??`)、且估计器未接入任何 launch** → **运行时不生效**，需提交 + 接入 launch。 |
+| `/scene/fused_cloud` | **仍无 `create_publisher`**（测绘/融合层未实现）。 |
+| `/active_localization/state` | **已单一化（2026-12-19）**：仅 `sim_episode_coordinator` 发；`reachability_filter`、`baseline_selector` 已停发（原三发布者/QoS 冲突已消除）。 |
+| `/motion/status` | sim 由 `reachability_filter` 单发；real 由 `real_preflight`(一次性) + `real_readiness_monitor` 发，但全仓与 RViz 面板**无订阅者** → 保持现状。 |
+
 > 来源：由归档原件 `frames_and_topics.md` 更新，补入 tcp_pose_broadcaster、RVS 采集话题、
 > 状态/力矩话题与当前不变量。

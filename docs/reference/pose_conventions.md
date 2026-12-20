@@ -75,10 +75,14 @@ bbox 中心相对于【STL 原点】 = (-208.5, +43.5, -7.5) mm
 文档里长期挂着"`T_tcp_cam` vs `T_flange_cam` 未验证、差约 0.16 m"。现在有两条独立证据：
 
 ```text
-① TF：base → tool0   = [0.322, 0.072, 0.921]
-       base → tcp_pose = [0.563, 0.297, 0.787]
-       两者相差约 0.104 m = 法兰→TCP 的 104.1 mm（2026-12-14 重标定；旧 0.356/353 是师兄旧工具，已作废）
-   ⇒ /tcp_pose_broadcaster/pose 报的是【TCP】，tool0 才是法兰。
+① 2026-11-10 旧工具（353 mm 虚拟 TCP）现场校验：
+     base → flange  = [0.322, 0.072, 0.921]
+     base → tcp_old = [0.563, 0.297, 0.787]
+     欧氏距离 0.3559 m ≈ 旧工具 353 mm TCP（已于 2026-12-05 换装后退役）。
+   2026-12-05 新末端 URDF 现行口径：
+     flange → tool0 = (0, 0, +45.0) mm（KWR75 工具端面）
+     flange → my_end_effector_link (TCP) = (-30.5, 0, +99.5) mm（欧氏距离 104.1 mm）
+   ⇒ /tcp_pose_broadcaster/pose 报的是【TCP】，tool0 位于 KWR75 工具端面（+45 mm），不是法兰原点。
 
 ② 投影（实时图像 + model.json 的已知点）：
    A. T_base_tcp @ T_tcp_cam       → 工件中心投到 (581, 737)，落在工件表面上 ✅
@@ -106,6 +110,32 @@ bbox 中心相对于【STL 原点】 = (-208.5, +43.5, -7.5) mm
 > 留出重建 **0.50 mm / 0.043°**，三解法互差 ≤0.54 mm / 0.02°，与旧标定吻合 3 mm / 0.1°。
 > 详见 `docs/reference/handeye_20261214_result.md`；配置已更新 `config/handeye/tcp_to_camera.json`。
 复现：`scripts/verify_handeye_board.py --record A` → 移动/旋转 → `--record C` → `--consistency`。
+
+## 4.2 彩色 vs 深度光学帧（2026-12-19 澄清）
+
+相机是双目：`camera_link`（ROS 机体惯例）在**深度眼**，所以 `camera_depth_optical_frame`
+= 深度光学系；`camera_color_optical_frame` = 另一只彩色眼，二者物理相差约 **25 mm**。
+
+- **手眼标定 = 彩色光学系**：`config/handeye/tcp_to_camera.json` 的
+  `T_tcp_cam = inv(T_flange_tcp)·T_flange_cam_color_optical`，2026-12-14 重标（留出 0.50 mm）。
+- **深度光学系未随 2026-12-14 重标**（`camera_extrinsics_sim.yaml` 注明 depth optics unchanged）。
+- **测量/ICP 走彩色系且一致**：`icp_pose_once.py` 用 `/camera/color/image_raw` + 对齐深度 +
+  `/camera/color/camera_info`，点云在彩色光学系，配彩色系手眼 → **无 25 mm 偏差**。
+- **视角规划/定位质量估计**（`view_planning_sim.yaml`、`p6_readiness.yaml`、
+  `localization_quality_estimator.py`）配 `camera_frame = camera_depth_optical_frame`：
+  属**视角瞄准/质量估计**级，最多带来 ~25 mm 取景偏差，**不影响测量/抓取/插入精度**；
+  若要"全程统一彩色系"，把这几个配置改成 `camera_color_optical_frame` 即可（注意 sim 的
+  `camera_link` 就是深度眼）。
+
+**结论**：手眼没有"未完成"，这是"用哪个光学帧"的命名口径；测量链已一致，其余为视角级。
+
+**为什么前几天抓取/配准仍能成功（不矛盾）**：测量链从 mask → 点云 → 手眼**全程用同一个彩色光学系**
+（对齐深度经彩色内参投影成点云），内部自洽，所以 ICP 配准和抓取都对；"深度系没重标"不影响它，
+因为这条链**根本没拿深度光学系当位姿基准**。
+
+**要不要补深度系标定**：抓取/插入**不需要**。只有当你要把深度眼当**独立测量相机**、或把整条链
+换到深度光学系时，才用**同一块标定板**对深度眼单独做一次多姿态标定（得到
+`T_flange_cam_depth_optical`），与现有彩色系标定互不覆盖。
 
 ## 5. 禁止事项
 

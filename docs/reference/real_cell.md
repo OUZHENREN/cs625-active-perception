@@ -6,8 +6,8 @@
 
 | 项目 | 值 | 出处 |
 |---|---|---|
-| 插槽夹具位姿 `slot_origin`（夹具顶面高度） | z = **0.443245 m**（≈0.4432），xy = 1.241629, 0.181709 | 两份原件未记录；见 `sim_scene_from_real_runs.md` |
-| 插槽夹具朝向 | quat (-0.001629, 0.004253, 0.003384, 0.999984) | 同上 |
+| 插槽夹具位姿 `slot_origin`（夹具顶面高度） | **以 `config/tasks/common.yaml` 的 `slot_origin` = `1.257020, 0.150470, 0.444630` 为准**（旧 RVS 值 `1.241629, 0.181709, 0.443245` 已弃用、勿用） | `config/tasks/common.yaml`；旧值见 `sim_scene_from_real_runs.md` |
+| 插槽夹具朝向 | **以 `config/tasks/common.yaml` 的 `slot_origin_q` 为准**（旧 RVS 四元数已弃用） | `config/tasks/common.yaml` |
 | 工件桌顶面 z | −0.0910 m（点云拟合） | 同上 |
 | 插槽桌顶面 z | −0.0407 m（点云拟合） | 同上 |
 | `base_link` 坐标轴 | **两份原件未记录**；仓库其他文档记为 **+Z 竖直向上、右手系（ROS REP-103）** | `docs/manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md` 第 15 条、观测基线工作日志 |
@@ -148,7 +148,7 @@ New-NetFirewallRule -DisplayName "CS625 reverse control" -Direction Inbound -Pro
 
 | # | 项目 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | 取出流程的真机关节轨迹 | 未录到 | 10-22/10-23 只推进到 `d1 → d2c → d3(抓取 50mm) → d4(转倾斜) → d5 抽出 ~130 mm`，"放回工件桌"是所有者手动完成；取出段只能按 `config/unload_real.yaml` 的固定位姿链重新规划，不能原样回放 |
+| 1 | 取出流程的真机关节轨迹 | 未录到 | 10-22/10-23 只推进到 `d1 → d2c → d3(抓取 50mm) → d4(转倾斜) → d5 抽出 ~130 mm`，"放回工件桌"是所有者手动完成；取出段由 `config/tasks/common.yaml` 权威配置与最近实测链重新规划，旧 `docs/archive/2026-12-20-deprecated-configs/unload_real.yaml` 已归档 |
 | 2 | 手眼链口径（`T_tcp_cam` vs `T_flange_cam`） | **已验明（2026-11-10）** | 正确链路 = `T_base_tcp @ T_tcp_cam`（投影落在工件表面；当成 `T_flange_cam` 用会投到画面外）。原"差 0.16 m"是法兰系安装位 vs TCP 系 `T_tcp_cam` 的记账差，不是标定错。见 `pose_conventions.md` §4.1、`agent_memory.md` §131 |
 | 3 | 夹爪 `position_mm` ↔ 物理跨距 | 未标定 | 没有 0/10/20/30/40/50 mm 六点卡尺表，所以"position_mm 合理"只能定性判断 |
 | 4 | 夹持力与闭合/张开速度 | 未测 | 0.1 A 限流只知电流、不知 N；速度未测（仿真侧 `effort=80`、`velocity=0.02` 是假定） |

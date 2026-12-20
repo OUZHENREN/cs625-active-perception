@@ -1,6 +1,6 @@
 # CS625 视触融合精密装配 — 文档导航
 
-> 更新：**2026-12-05**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
+> 更新：**2026-12-20**。本页是**唯一入口**，其余文档按"现在有效 / 历史归档"分区。
 > 旧文档一律保留在 `archive/`，只读，不再维护。
 
 ---
@@ -8,11 +8,10 @@
 ## 一句话状态
 
 ```text
-硬件：Elite CS625 真机（J4 抱闸已修复）+ 图漾 PS800-E1 + KWR75D；新夹爪与双法兰已于 2026-12-05 下单（预计下周周中到货）
-主线：效率模式（run_task.py + run_pick_and_place.py + load_efficient.yaml，面板只在 EfficiencyTab 改动）
-冻结：示教模式（scripts/teaching/*、SafeTab、RVS 链路）、六模式（cs625_ui.py、cs625_rviz_panel）与纯视觉取出试凑实验均已冻结（新 TCP/URDF 已同步至双模式）
-已完成：效率模式抓取链（0.01 mm 到位）、插入/转正位目视定案、纯视觉 47 段/15 有效任务基线重洗、第 3 章离线基线与采集桥、2026-12-05 新末端 URDF/6-STL 接入 + 示教/效率双模式全量同步 + 1:1 仿真 21 阶段 --plan-only 全通过 + 冗余归档、463 项离线单测
-未完成：下周周中到货前力控 SIL 代码与台架零漂；到货后装机/新夹爪开合标定/手眼重标定/D1–D4/P1–P2（详见 docs/TODO.md）
+硬件：Elite CS625 真机（J4 抱闸已修复）+ 图漾 PS800-E1 + KWR75D 六维力 + 2026-12-05 新夹爪（均已装机完成手眼 0.50 mm 与重力补偿标定）
+主线：效率模式（run_task.py --mode efficient + run_pick_and_place.py + load_efficient.yaml）+ 统一 MuJoCo 4.1 仿真（sim_mujoco/）+ C++17 实时核心与统一 Web 控制台（见 2026-12-20 总方案）
+归档/停用：示教模式（scripts/teaching/*、SafeTab、RVS 链路）与六模式（safe / cs625_ui.py / cs625_rviz_panel）已停用不再迭代；Gazebo 退居接口兼容回归
+验证基线：动态校验命令见文末（不再在导航页手写易过期计数）
 ```
 
 ---
@@ -21,43 +20,33 @@
 
 | 文档 | 用途 |
 |---|---|
-| [`worklogs/2026-12/2026-12-05_WORKLOG_URDF_UPGRADE_AND_SIM_DIAGNOSIS.md`](worklogs/2026-12/2026-12-05_WORKLOG_URDF_UPGRADE_AND_SIM_DIAGNOSIS.md) | **最新日志**：2026-12-05 新末端 URDF/6-STL 接入审计修复与 `sim_base` Gazebo 报错根因定位 |
-| [`worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md`](worklogs/2026-12/2026-12-01_WORKLOG_J4_POST_REPAIR_AND_A1.md) | J4 探针、插入/转正定案、纯视觉 47 段重洗、第 3 章工具与晚间审计纠偏 |
-| [`decisions/ADR-006-efficiency-mainline-and-single-authority.md`](decisions/ADR-006-efficiency-mainline-and-single-authority.md) | **最新架构决策**：效率唯一主线与冻结边界 |
-| [`worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md`](worklogs/2026-11/2026-11-13_HANDOFF_VISION_MILESTONE.md) | **视觉里程碑交接**：可用能力表与未完成项基线 |
-| [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **本月做什么（12 月）**：KWR75 装机、P1 力控找路径与 P2 配对对照 |
-| [`plans/2026-12_PLAN_CH3_VISION_DATA.md`](plans/2026-12_PLAN_CH3_VISION_DATA.md) | **第 3 章视觉数据协议**：D1/D2/D3 采集清单、工具缺口与 3.1 纠偏记录 |
-| [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：6 章学术骨架与十二月工时排期 |
+| [`plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`](plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md) | **六阶段总实施方案（现行权威）**：深度重构 → MuJoCo 抓取/力控/拖拽 → 双相机 NBV → C++17 实时核与数字孪生 → 统一 Web 工业控制台 → 5.5 节选做 RL |
+| [`plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md`](plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md) | **统一仿真与真机迁移权威规格（现行）**：取代 2026-12-19 三份冲突交接文档 |
+| [`decisions/ADR-006-efficiency-mainline-and-single-authority.md`](decisions/ADR-006-efficiency-mainline-and-single-authority.md) | **架构决策**：效率唯一主线与单一权威源 |
+| [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：6 章学术骨架与实验矩阵 |
+| [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月力控计划**：P1 力控路径与 P2 A/B 配对对照 |
+| [`plans/2026-12_PLAN_CH3_VISION_DATA.md`](plans/2026-12_PLAN_CH3_VISION_DATA.md) | **第 3 章视觉数据协议**：D1/D2/D3/D4 采集清单 |
 
 ## 先看这几份（按顺序）
 
 | 顺序 | 文档 | 什么时候看 |
 |---|---|---|
-| 0a | [`TODO.md`](TODO.md) | **当前周待办（唯一入口）**：开工先看、完成即勾；每周 `scripts/todo_week.py --rollover` 归档到 `todos/` |
-| 0b | [`plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md`](plans/2026-11-29_THESIS_OUTLINE_V2_REVISED.md) | **大论文纲要 V2 修订版（现行）**：收敛实验口径与十二月力控主线（原 [V2](plans/2026-11-26_THESIS_OUTLINE_V2.md) 保留作基线） |
-| 0c | [`plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`](plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md) | **12 月力控计划（现行）**：力控找可靠插入路径 + A/B 配对对照实验 |
-| 0d | [`plans/2026-12_PLAN_CH3_VISION_DATA.md`](plans/2026-12_PLAN_CH3_VISION_DATA.md) | **第 3 章数据采集协议**：D1/D2/D3/D4 升级采集协议（含 [离线基线总表](reference/ch3_offline_baselines.md)） |
-| 0b | [`reference/flange_interface.md`](reference/flange_interface.md) | **★ 末端法兰接口规范**：法兰坐标系（销孔在 −Y）、图纸尺寸、KWR75 接口、转接盘约束、M6 旋入深度红线 |
-| 0c | [`plans/2026-12_PLAN_POST_RETROFIT_VALIDATION.md`](plans/2026-12_PLAN_POST_RETROFIT_VALIDATION.md) | **改装后收尾路线**：误差修复 → 传感器标定 → 手眼重标定 → 抓取与力控复验 |
-| 0a | [`reference/safety_zones_and_gates.md`](reference/safety_zones_and_gates.md) | **★★ 安全区间与闸门总表**：9 道闸、4 个工作空间分区、速度四档、逃生开关、"我想做什么会被哪道闸拦"速查表 |
-| 0e | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **加装 KWR75 后的输入清单**：6 项阻塞输入（3D TCP+示教器同步 / 传感器位姿 / 新手眼 / URDF / 质量 / 相机安装侧） |
-| 0f | [`plans/2026-11-26_PLAN_INSERTION_PROCESS.md`](plans/2026-11-26_PLAN_INSERTION_PROCESS.md) | **插入流程设计**（5 段：测量→接近→入口视觉→深插力觉→转正） |
-| 0g | [`reference/pose_trust_hierarchy.md`](reference/pose_trust_hierarchy.md) | **位姿可信度层级**：观测输出（会话内可信）vs 参考位姿（会过期） |
-| 0h | [`reference/slot_measurement_verdict.md`](reference/slot_measurement_verdict.md) | **插槽识别可用性判定**（同会话重复性 0.07 mm / 跨会话漂移 3.4 mm） |
-| 0i | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控实验设计**（手册第 23 条六条经验的力信号映射，第 5 章实验用） |
-| 0j | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | **文献空白与我们的增量点**（手眼残差 / 接触误判率 / 停走节拍）——写论文直接用 |
-| 0k | [`reference/paper_data_pure_vision_index.md`](reference/paper_data_pure_vision_index.md) | **纯视觉基线数据总索引**（47 段 / 15 有效完整任务；含 [方法](reference/paper_data_pure_vision_method.md)） |
-| 0l | [`reference/senior_dataset_assessment.md`](reference/senior_dataset_assessment.md) | **师兄历史数据集评估**：纯视觉对照臂的时间/力矩数据可用性与限制 |
-| 0m | [`reference/milestones.md`](reference/milestones.md) | **里程碑**：M1 = 2026-10-22 第一次完整跑通装入（24 个过程目录，无力矩） |
-| 0n | [`reference/data_map.md`](reference/data_map.md) | **我有哪些数据、放在哪里、怎么读**——一条命令：`python3 scripts/data_report.py` |
-| 1 | [`agent_memory.md`](agent_memory.md) | **每次开工先扫一遍**：硬规则、当前权威值、安全红线（≤300 行；历史条目见 [`agent_memory_history.md`](agent_memory_history.md)） |
-| 2 | [`reference/architecture_current.md`](reference/architecture_current.md) | 想知道代码怎么分层、12 个包现状与效率/冻结边界 |
-| 3 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前**：89 条实机经验（含装配工艺、断联排障、效率模式抓取与插入链、安全看门狗） |
-| 4 | [`reference/experiment_metrics.md`](reference/experiment_metrics.md) | 要做实验、要出数据之前 |
-| 5 | [`reference/real_cell.md`](reference/real_cell.md) | 换场地、网络异常、开工就绪检查 |
-| 6 | [`manuals/debug/README.md`](manuals/debug/README.md) | **看不到数据时**：相机/ROS 图的常用调试命令，正常输出与失败含义 |
-| 7 | [`reference/pose_conventions.md`](reference/pose_conventions.md) | **动位姿之前**：相机系/对象系/内参分辨率/模板单位与原点，全部带实测证据 |
-| 8 | [`reference/robot_status_codes.md`](reference/robot_status_codes.md) | **机器人不动时**：safety_mode / robot_mode 全部取值、常见组合与处置顺序 |
+| 1 | [`TODO.md`](TODO.md) | **当前周待办（唯一入口）**：开工先看、完成即勾；每周 `scripts/todo_week.py --rollover` 归档到 `todos/` |
+| 2 | [`QUESTIONS.md`](QUESTIONS.md) | **问题台账（唯一入口）**：口径冲突／数据打架／命令不清，逐条登记并扫清 |
+| 3 | [`agent_memory.md`](agent_memory.md) | **每次开工必读**：硬规则、当前权威值、安全红线（≤300 行；历史条目见 [`agent_memory_history.md`](agent_memory_history.md)） |
+| 4 | [`reference/safety_zones_and_gates.md`](reference/safety_zones_and_gates.md) | **安全区间与闸门总表**：关节绝对限位、速度档位、作业分区、力矩看门狗与恢复步骤 |
+| 5 | [`reference/flange_interface.md`](reference/flange_interface.md) | **末端法兰接口规范**：法兰坐标系、KWR75 接口与机械约束 |
+| 6 | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **改装后硬件几何与质量口径**：TCP `(-30.5,0,99.5)`、旋转枢轴 `(-46,0,375.5)`、9.85/16.26 kg |
+| 7 | [`reference/insertion_craft_to_force_control.md`](reference/insertion_craft_to_force_control.md) | **插入工艺 → 力控映射**：手册第 23 条六条经验与 444.6 mm 边转边插判据 |
+| 8 | [`reference/pose_conventions.md`](reference/pose_conventions.md) | **坐标系与手眼口径**：相机彩色/深度光学系与对象系约定 |
+| 9 | [`reference/architecture_current.md`](reference/architecture_current.md) | 代码分层、12 个 ROS 2 包边界与文档分工（[`reference/doc_governance.md`](reference/doc_governance.md)） |
+| 10 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前**：实机经验与事故预防手册 |
+| 11 | [`manuals/debug/README.md`](manuals/debug/README.md) | **看不到数据时**：相机/ROS 图速查命令 |
+| 12 | [`reference/robot_status_codes.md`](reference/robot_status_codes.md) | **机器人不动时**：safety_mode / robot_mode 状态码与处置顺序 |
+| 13 | [`reference/real_cell.md`](reference/real_cell.md) | 真机工位、就绪检查与网络排障 |
+| 14 | [`reference/data_map.md`](reference/data_map.md) | 测量/实验归档路径（`python3 scripts/data_report.py`） |
+| 15 | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | 文献空白与论文创新增量 |
+| 16 | [`reference/paper_data_pure_vision_index.md`](reference/paper_data_pure_vision_index.md) | 纯视觉基线数据总索引（含 [方法](reference/paper_data_pure_vision_method.md)） |
 
 ---
 
@@ -68,17 +57,18 @@ docs/
 ├── README.md               ← 本页
 ├── agent_memory.md         ← 当前权威值 + 硬规则（精简版，开工必读）
 ├── agent_memory_history.md ← 历史条目存档（只读溯源，不必每轮读）
-├── reference/              ← 现在有效的技术参考（17 份，常用 8 份列在这里）
-│   ├── architecture_current.md      架构 + 12 包诚实现状 + 主线/冻结边界
-│   ├── experiment_metrics.md        六类 18 项指标体系
+├── QUESTIONS.md            ← 问题台账（口径冲突/待扫清，每周滚动）
+├── reference/              ← 现在有效的技术参考（常用列于上方，不再手工维护计数）
+│   ├── doc_governance.md            文档分工、写入边界与归档规范
+│   ├── architecture_current.md      架构 + 12 包现状 + 主线边界
+│   ├── experiment_metrics.md        实验指标体系
 │   ├── real_cell.md                 真机工位 + 就绪检查 + 网络排障
-│   ├── simulation.md                仿真环境（总述/场景生成/保真度）
-│   ├── pose_conventions.md          相机系/对象系/内参/模板单位（§4.1 手眼已验明）
+│   ├── simulation.md                仿真环境说明（历史 Gazebo 说明与 MuJoCo 切换记录）
+│   ├── pose_conventions.md          相机系/对象系/内参/模板单位
 │   ├── robot_status_codes.md        safety_mode / robot_mode 取值与处置
 │   ├── frames_and_topics.md         TF 链与话题契约
-│   ├── task_pose_derivation.md      任务位姿推导（插槽/插入链）
-│   └── 其余：interfaces / dependencies / project_layout / file_viewer 等
-├── manuals/                ← 实机经验手册（89 条）+ debug/ 调试命令分册
+│   └── task_pose_derivation.md      任务位姿推导（插槽/插入链）
+├── manuals/                ← 实机经验手册 + debug/ 调试命令分册
 ├── plans/                  ← 月度计划（YYYY-MM.md，一个月一份；旧月份不重写）
 ├── decisions/              ← ADR（含 ADR-005 历史记录、ADR-006 效率单一主线）
 ├── worklogs/               ← 工作日志，按月份分目录
@@ -114,7 +104,7 @@ python3 scripts/cs625_panel.py
 
 ---
 
-## VS Code 任务（15 个）
+## VS Code 任务（以 `.vscode/tasks.json` 为唯一权威）
 
 | # | 任务 | 说明 |
 |---|---|---|
@@ -151,7 +141,7 @@ python3 -m pytest test/ -q
 python3 scripts/check_docs.py
 
 # 工作日志同步到 Obsidian（写完后必须做）
-scripts/sync_worklog.sh docs/worklogs/2026-11/<file>.md
+scripts/sync_worklog.sh docs/worklogs/2026-12/<file>.md
 ```
 
 ---

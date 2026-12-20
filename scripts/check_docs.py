@@ -119,7 +119,19 @@ def collect_referenced_paths() -> dict[str, set[str]]:
     return found
 
 
-def resolve_reference(ref: str) -> pathlib.Path | None:
+def check_agents_md() -> None:
+    """确保 AGENTS.md 严格小于 18 KB，防止超出 24 KB 截断线导致安全红线丢失。"""
+    path = REPO / "AGENTS.md"
+    if not path.is_file():
+        problem("AGENTS.md missing")
+        return
+    size = path.stat().st_size
+    print(f"AGENTS.md: {size} bytes ({size / 1024:.1f} KB)")
+    if size > 18432:
+        problem(f"AGENTS.md exceeds 18 KB limit ({size} bytes > 18432); slim it so safety rules are never truncated")
+
+
+def resolve_reference(ref: str, allow_archive_fallback: bool = True) -> pathlib.Path | None:
     """Locate a cited path, tolerating the 2026-11-07 reorganisation.
 
     Historical work logs cite files by their pre-reorg location (docs/worklogs/<file>,
@@ -146,14 +158,17 @@ def resolve_reference(ref: str) -> pathlib.Path | None:
     candidates: list[pathlib.Path] = []
     if "worklogs" in ref:
         candidates += sorted(REPO.glob(f"docs/worklogs/*/{name}"))
-    # archives may nest by group (e.g. docs/archive/<stamp>/six-mode/<file>),
-    # so resolve a basename anywhere inside the archive tree
-    candidates += sorted(REPO.glob(f"docs/archive/**/{name}"))
+    # Only historical documents (manual / history / archived plans) may silently resolve moved/archived paths
+    if allow_archive_fallback:
+        candidates += sorted(REPO.glob(f"docs/archive/**/{name}"))
+        candidates += [REPO / "scripts" / "paper_tools" / name]
     candidates += [REPO / "docs" / "reference" / name,
                    REPO / "docs" / "manuals" / name]
     if parent:
         candidates += sorted(REPO.glob(f"**/{parent}/{name}"))
     for candidate in candidates:
+        if not allow_archive_fallback and "docs/archive/" in candidate.relative_to(REPO).as_posix():
+            continue
         if candidate.exists():
             return candidate
     return None
@@ -161,8 +176,16 @@ def resolve_reference(ref: str) -> pathlib.Path | None:
 
 def check_paths(verbose: bool) -> None:
     referenced = collect_referenced_paths()
-    missing = {ref: where for ref, where in referenced.items()
-               if resolve_reference(ref) is None}
+    missing: dict[str, set[str]] = {}
+    for ref, where in referenced.items():
+        # Historical manual / agent_memory_history / archived plans may reference archived files by old names
+        hist_only = all(
+            w.startswith(("docs/manuals/", "docs/plans/archive/")) or w == "docs/agent_memory_history.md"
+            for w in where
+        )
+        allow_arch = hist_only or ref.startswith("docs/archive/")
+        if resolve_reference(ref, allow_archive_fallback=allow_arch) is None:
+            missing[ref] = where
     print(f"referenced paths: {len(referenced)} checked, {len(missing)} missing")
     for ref, where in sorted(missing.items()):
         problem(f"referenced path does not exist: {ref}  (cited in {sorted(where)[:3]})")
@@ -300,6 +323,66 @@ def check_todo_structure() -> None:
         )
 
 
+QUESTION_GROUPS = (
+    "⚠️ 待扫清", "一、", "二、", "三、", "四、", "五、", "六、", "七、", "八、", "九、",
+)
+
+
+def check_question_structure() -> None:
+    """QUESTIONS 台账必须固定分组结构、禁止追加式编号、且上方无残留 - [x]（所有者 2026-12-19 定）。
+
+    背景：同一事实在多个文件各定义一份、改了没改干净，导致命令语义不清。TODO 记"要做什么"，
+    QUESTIONS 记"哪里说不清/数据打架"，两者同样需要结构固定、每周滚动。
+    """
+    path = REPO / "docs" / "QUESTIONS.md"
+    if not path.is_file():
+        problem("docs/QUESTIONS.md missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    headings = [ln.strip() for ln in text.splitlines() if ln.startswith("## ")]
+    if not headings:
+        problem("QUESTIONS has no section headings")
+        return
+
+    append_style = [h for h in headings if APPEND_STYLE_GROUP.match(h)]
+    if append_style:
+        problem(f"QUESTIONS uses append-style numbering (forbidden): {append_style[:3]}")
+
+    if not any("待扫清" in h for h in headings):
+        problem("QUESTIONS is missing the '⚠️ 待扫清' block at the top")
+
+    order = {prefix: i for i, prefix in enumerate(QUESTION_GROUPS)}
+    seen = []
+    for h in headings:
+        for prefix in QUESTION_GROUPS:
+            if prefix in h:
+                seen.append(order[prefix])
+                break
+    if seen != sorted(seen):
+        problem(f"QUESTIONS groups are out of order: {[h for h in headings]}")
+
+    stray_done: list[str] = []
+    cur_section = ""
+    in_fence = False
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if ln.startswith("## "):
+            cur_section = ln[3:].strip()
+            continue
+        if ln.startswith("- [x] ") and not cur_section.startswith("九、"):
+            stray_done.append(f"[{cur_section}] {ln[:50]}")
+    if stray_done:
+        problem(
+            f"QUESTIONS has {len(stray_done)} cleared '- [x]' item(s) above '九、本周已扫清' "
+            f"(run 'python3 scripts/question_week.py --tidy'): {stray_done[:3]}"
+        )
+
+
 WORKLOG_SECTION = re.compile(r"^#{2,3}\s+\d{1,2}:\d{2}\b")
 
 
@@ -352,6 +435,7 @@ def check_worklog_format() -> None:
 DOCS_ROOT_WHITELIST = {
     "README.md",
     "TODO.md",
+    "QUESTIONS.md",
     "agent_memory.md",
     "agent_memory_history.md",
 }
@@ -475,6 +559,12 @@ def find_doc_naming_violations(repo_root: pathlib.Path = REPO) -> list[str]:
                 violations.append(
                     f"todos/ only holds weekly rollovers (YYYY-WNN_YYYY-MM-DD_YYYY-MM-DD.md): {rel_str}"
                 )
+        # 7b. docs/questions/（与 todos 同规范的周归档）
+        elif top == "questions":
+            if name != "README.md" and (len(parts) != 2 or not TODO_ARCHIVE_FILENAME.match(name)):
+                violations.append(
+                    f"questions/ only holds weekly rollovers (YYYY-WNN_YYYY-MM-DD_YYYY-MM-DD.md): {rel_str}"
+                )
         # 8. docs/literature/
         elif top == "literature":
             if len(parts) == 2:
@@ -530,10 +620,14 @@ def main() -> int:
         check_paths(args.verbose)
         print("\n== commit hashes ==")
         check_commits()
+        print("\n== AGENTS.md size ==")
+        check_agents_md()
         print("\n== agent memory ==")
         check_agent_memory()
         print("\n== TODO structure ==")
         check_todo_structure()
+        print("\n== QUESTIONS structure ==")
+        check_question_structure()
         print("\n== work-log format ==")
         check_worklog_format()
         print("\n== doc naming & placement ==")

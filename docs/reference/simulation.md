@@ -44,11 +44,11 @@ python3 scripts/build_sim_world.py --out-world src/cs625_simulation/worlds/cs625
 
 ### 2.2 必须由实测固定的量（含 2026-11-29 主线/历史口径对照）
 
-> **权威口径提示（ADR-006）**：下表 `slot_origin`（`1.241629, 0.181709, 0.443245`）及 §2.3 为早期 RVS / 六模式生成世界时的记录；当前效率模式主线的插入链四步位姿与 `A1`/`B` 候选均以 `config/tasks/common.yaml` 为唯一权威源（`slot_origin` 待 A1/B 二选一真机定案后同步）。
+> **权威口径提示（ADR-006）**：下表 `slot_origin`（旧值已归档、勿用）及 §2.3 为早期 RVS / 六模式生成世界时的记录；当前效率模式主线的插入链四步位姿与 `A1`/`B` 候选均以 `config/tasks/common.yaml` 为唯一权威源（`slot_origin` 待 A1/B 二选一真机定案后同步）。
 
 | 量 | 值 | 备注 |
 |---|---|---|
-| 插槽绝对位姿 | `slot_origin = 1.241629, 0.181709, 0.443245`，quat `(-0.001629, 0.004253, 0.003384, 0.999984)` | 模型原点 = `slot_origin`（RVS 标定语义，不是包围盒中心） |
+| 插槽绝对位姿 | **以 `config/tasks/common.yaml` 的 `slot_origin`/`slot_origin_q` 为准**（旧 RVS 值已归档、勿用） | 模型原点 = `slot_origin`（RVS 标定语义，不是包围盒中心） |
 | 工件桌顶面 z | −0.0910 m（点云拟合） | 碰撞体用体素 `--z-min -0.13 --z-max -0.07` |
 | 插槽桌顶面 z | −0.0407 m（点云拟合） | 同上 |
 | S0 插槽观测基准位 | 1.044, −0.011, 0.726 | 采样基准 |
@@ -72,7 +72,7 @@ staging       = 1.0748, -0.0122, 0.5252     ← 插槽外侧安全接近点
 baseline      = 1.044, -0.011, 0.740        ← 插槽观测基准位
 ```
 
-约束（12 个候选点的选出条件）：工件桌与插槽桌之间、高于桌面 ≥0.30 m、IK 可达、无碰撞、能到 pre_insert；两套流程共用（`config/pick_place_real.yaml` 与 `config/unload_real.yaml`）。
+约束（12 个候选点的选出条件）：工件桌与插槽桌之间、高于桌面 ≥0.30 m、IK 可达、无碰撞、能到 pre_insert；两套流程共用（权威配置现已统一收拢至 `config/tasks/common.yaml`，旧 `docs/archive/2026-12-20-deprecated-configs/pick_place_real.yaml` 与 `unload_real.yaml` 已归档）。
 
 ### 2.4 碰撞处理（真机试过五条路，结论明确，仿真照抄）
 
@@ -285,6 +285,9 @@ T_tcp_cam = inv(T_flange_tcp) @ T_tool0_cam_color                  |t| = 0.29576
 
 真机是**外撑式**（两臂向外顶扶手内壁），仿真是两指沿 X 向外平移的简化板（机理对、连杆简化，PARTIAL）。
 
+> **2026-12-19 口径更新（以此为准）**：工件扶手内跨 **244**，夹爪闭合 **240**（进槽 4 mm 间隙）→ 撑住/指令 **292**（每侧 26 mm，0–30 行程）。
+> 下面表格与换算里的 `246.57 / 204.00 / 21.285 / 0.021285 / 8.425` 等属**旧模型（内跨 244 + 接触 246.57）**，仅作历史工程记录，**不再作为输入**，详见 `docs/archive/2026-12-19-stale-grasp-spans.md`。
+
 | 项目 | 真机 | 仿真（本次改后） | 结论 |
 |---|---|---|---|
 | 支撑臂截面 | 55 × 58 × 146 mm（CAD 量得） | `box 0.055 0.058 0.146` | PASS |
@@ -348,7 +351,7 @@ cs625_camera_extension.xacro
 
 **为什么手指不是"看起来合理"的 1.2 kg**：整块 55×58×146 mm 实心铝在密度 2.677 g/cm³ 下是 **1.246 kg/臂**，但 `my_end_effector_link` 上的 **4.580 kg 实测质量已经包含这两条臂**；按物理估算填进去会变成"7.4 kg 的末端"（实测 4.580 kg 的 1.6 倍），对重力补偿/加减速的伤害比 1 g 占位更大。所以选择"小值记账"，**代价是重复记账 0.140 kg（实测的 3.1%）**，并在注释里写明正确做法是等 CAD 分件质量属性把 4.580 kg 拆到各 link。相机同理：真机相机是**工具网格的一部分**，0.060 kg 与 `camera_kg_placeholder: 0.06` 一致，但真实 PS800-E1 应更重 → **这份 0.06 kg 是下限，不是实测**。
 
-**MoveIt 侧**：规划组是 `chain base_link → my_end_effector_link`，`tool0 → gripper_base_link → *_finger_link` 都是它的子链，所以手指关节**不属于** `cs625_arm`（这正是要的）。SRDF 里没有 `<end_effector>`，夹爪相关只有六条 `disable_collisions`；`touch_links` 由运行时补：六模式用 `scripts/update_grasped_box.py` 把 9 个机器人 link 的 ACM 置为允许；历史上的 P7 抓取路径用的是 `p7_grasp_center_link` 等 frame，该 frame 已于 2026-11-13 随 P7 代码归档从 URDF 移除（见 `docs/archive/2026-11-13-p7-nbv-legacy-code/`）。结论：**抓取后 attach 的"允许接触"覆盖手指，但它是脚本里的运行时行为，不是 SRDF 声明** → 换入口（纯 MoveIt 手写 `AttachedCollisionObject`）就会漏；建议在 SRDF 补 `<end_effector>`。
+**MoveIt 侧**：规划组是 `chain base_link → my_end_effector_link`，`tool0 → gripper_base_link → *_finger_link` 都是它的子链，所以手指关节**不属于** `cs625_arm`（这正是要的）。SRDF 里没有 `<end_effector>`，夹爪相关只有六条 `disable_collisions`；`touch_links` 由运行时补：当前主线由 `scripts/scene_attach_workpiece.py` 附着并放行末端 link（历史六模式曾用 `docs/archive/2026-12-20-scripts-orphan/update_grasped_box.py`）；历史上的 P7 抓取路径用的是 `p7_grasp_center_link` 等 frame，该 frame 已于 2026-11-13 随 P7 代码归档从 URDF 移除（见 `docs/archive/2026-11-13-p7-nbv-legacy-code/`）。结论：**抓取后 attach 的"允许接触"覆盖手指，但它是脚本里的运行时行为，不是 SRDF 声明** → 换入口（纯 MoveIt 手写 `AttachedCollisionObject`）就会漏；建议在 SRDF 补 `<end_effector>`。
 
 **TCP / 工具坐标系口径（已查明）**：
 
@@ -421,3 +424,15 @@ camera_link 碰撞体与 2026-11-29 仿真口径修正：`cs625_camera_extension
 ```
 
 > 来源：归档原件 simulation.md（阈值与失效模式来自 sim_fidelity.md、sim_scene_from_real_runs.md）
+
+## 仿真夹爪 gz 手指模式（2026-12-19）
+
+`CS625_SIM_FINGER_GZ_DRIVE=1` 会被**两处**读取，必须两边都设，否则**静默不动作**：
+- `scripts/sim_robot_description.py`：在 URDF 注入 gz 原生关节位置控制器；
+- `scripts/run_pick_and_place.py`：改走 `/cs625/gripper/{left,right}/cmd_pos` gz 话题。
+
+所以**起 sim launch 的 shell** 与**跑 `run_task.py` 的 shell** 都要：
+
+```bash
+export CS625_SIM_FINGER_GZ_DRIVE=1
+```

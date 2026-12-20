@@ -1,5 +1,6 @@
 # 交接：仿真空夹爪“真撑→抬升”验收（未完成）+ 全量 NBV（已实现待接）
 
+> **[已替代·仅历史留档 · 2026-12-20]**：本文件所列水平 `grasp_q`、244 过期标注与 Gazebo 验收路径已于 2026-12-19 晚至 2026-12-20 纠偏并废止；唯一现行权威规格请见 `docs/plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md` 与 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`。
 > 时间：2026-12-19 18:45（因 Harness 重启中断，按所有者要求先暂停并交接）
 > 工作区：`/home/oy/projects/cs625-active-perception`，分支 `main`，**有未提交改动，见第 4 节**
 

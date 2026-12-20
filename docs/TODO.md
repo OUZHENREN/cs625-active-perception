@@ -14,130 +14,68 @@
 
 ## ⚠️ 下一步就做
 
-- [ ] **仿真里实现“真正的全量 NBV 算法”**（所有者 2026-12-19 定）
-  要求：不做“候选点打分挑选”，要**真正的 NBV**（信息增益/不确定度驱动，全量视角空间搜索）；
-  仿真里必须能跑出指标（定位误差 vs gz 真值、覆盖率、迭代数、收敛时间）。
-  现状（子代理评估见 `docs/plans/2026-12-19_PLAN_SIM_NBV_FEASIBILITY.md`）：NBV 闭环代码齐全，
-  但收益项只有 `coverage_proxy=sin(仰角)`，`/perception/localization_quality` 无 producer，定位误差未产生。
-（当前周）
-
-- [ ] **7. 环境模型台面高度守卫**：workpiece_table 随视角在 −0.206/−0.107/−0.043/−0.036 m 之间跳（slot_table 稳定 −0.042）。建模型时与 config 比对，超阈值保留 config 值并告警；验收=四种视角建出的模型台面一致
-- [ ] **8. 抓取后"带件非竖直动作"防护**：工件 454.6×131×465 mm 已能做 attached collision object（`scene_attach_workpiece.py`），但场景几何过期时仍会漏判；带件转 J4 前必须确认 attached 存在（手册 §91）
-- [ ] **9. 插入段力矩主导验证**：视觉只给范围，插入靠力矩反馈；先在抓取抬升状态用导纳控制器（`force_control_admittance.py`，5 项离线测试通过）做真机 5 N 恒力压紧验证
-
-- [ ] **5. 第 3 章数据采集**：D1 手眼留出台账（正式 ≥15 标定 + 15–20 留出）→ D2 站位对照 30 次 → D3 Gage R&R 30 次 → D4 遮挡 9 次
-- [ ] **6. 进入 P1/P2 力控实验**（前置：第 3 项静态接触通过）：P1 可靠插入路径（≥10 次，成功率 ≥80%）→ P2 A/B 对照（各 ≥10 次）
+- [ ] **阶段二：MuJoCo 4.1 形锁抓取、绕枢轴 444.6 mm 分段导纳插装、提速验证与柔顺拖拽**（总计划 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`）：Gate-0 最小形锁抓持抬升（`<1 mm / <0.5°`）→ 整机 444.6 mm 绕 `(-46,0,375.5) mm` 枢轴边转边插 + A1/A2/B 30 次 24 核扰动对照与接触混淆矩阵 + 长距离不分段高速轨迹预验证 + 空载 KWR75 导纳拖拽与官方 `freedrive_guard.py`
+- [ ] **阶段三：MuJoCo 双相机闭环 NBV（眼在手外粗定位/动态避障 + 眼在手上 6-DOF 遮挡闭环）与 ROS 2 NBV 包 10 处缺陷修复**：输出论文 3.4/3.5 四组对照矩阵与真机严格限值复筛率，一镜到底端到端演示目标 `<120 s`
+- [ ] **阶段四：C++17 实时运行时重构 + MuJoCo 真机实时数字孪生监测器**：在既有 ROS 2 包落地常驻 MoveIt 规划执行器（消 19 处 `subprocess` 冷启动）、125–1000 Hz C++ 实时导纳/拖拽与 KWR75 重力补偿、Eigen 3.4 `<150 ms` 点到面 ICP，以及 100+ Hz MuJoCo Studio 真机数字孪生镜像
+- [ ] **阶段五：统一 Web 工业控制台（`cs625_hmi`，单端口 `:7800`）**：浅灰工业仪器 / 深岩灰 SCADA 一键切换、4 档统一字号与 60 fps 示波器，整合 5 个工程工作区并归档旧 5 套割裂 UI
+- [ ] **阶段六（选做）：论文 5.5 节 24 核 CPU 低维状态变阻尼 RL 消融**（前置：阶段二解析导纳达标）
 
 ---
 
-## 一、12 月硬件主线
+## 一、真机主线（仿真调优完成后的上机验收清单）
 
-- [ ] **落点偏差验证与位姿常数修正（关键）**：用塞尺/慢速接近在 3–5 个位置验证 `insert/straighten/pre_insert` 实际落点；恒定偏差写进位姿常量。验收：同位置重复 3 次散布 <1 mm
-- [ ] **新夹爪开合标定**：指令 `position_mm` 与指尖外跨距对照表（闭合基准/244 mm 接触/满开预压/重复性），回填 `common.yaml`、`run_pick_and_place.py`、`world_sim.yaml`
-- [ ] **KWR75 夹持防滑实测**：PTFE 手指夹持 9.85 kg 工件的摩擦余量（额定 500/500/700 N、18 N·m）
-- [ ] **`config/tasks/common.yaml` 卸料键统一**：`insert_tcp`/`entrance_q` 仍为 11-29 旧值，与 12-01 新 `straighten`/`insert_q` 差 7.87 mm / 0.49°，待重定案时同步
-- [ ] 按 `docs/plans/2026-12_PLAN_POST_RETROFIT_VALIDATION.md` 推进阶段 3–5（手眼已完成，剩落点验证 → 抓取复验 → 力控）
+- [ ] **真机指令延迟与接触刚度实测**：运行已修复的 `scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv` 与 `scripts/ft_contact_test.py --profile identify`，标定真机控制延迟与薄壁接触刚度 $k_c$
+- [ ] **真机落点偏差复核与实测 `slot_origin` 推导链 `--plan-only` 验收**：在 3–5 个位置验证 `pre_insert / insert / straighten` 实时推导落点（重复性 `<1 mm`）
+- [ ] **新夹爪开合跨距与形锁承载复核**：记录指令宽度 ↔ 实测外跨（240→292 mm）与向下慢载脱座余量
+- [ ] **效率模式阶梯提速上机验证**（每步需所有者在场确认）：按 MuJoCo 预验证结果阶梯放开 `0.20 → 0.35 → 0.50 → 0.70 rad/s` 并取消自由空间 25° 强切段，冲刺全流程 `<2 min`
+- [ ] **空载柔顺拖拽上机试跑**：验证官方 `freedrive_guard.py` 封装与 C++ `KWR75` 实时导纳拖拽（含归零、死区、虚拟墙与死人开关）
+- [ ] **可选扩展：采购百元级 60 fps USB 眼在手外相机并标定接入**：利用阶段三/四预留的 OpenCV 眼在手外标定口解除工件摆放小范围限制并开启实时动态避障
 
-## 二、第 3 章数据采集（D1/D2/D3/D4）
+## 二、第 3 章真机数据采集（D1/D2/D3/D4）
 
 - [ ] **D1 手眼留出台账**：现有 34 组（28 标定 + 6 留出，留出 0.50 mm）扩到 ≥15 标定 + 15–20 留出 → `runtime/ch3_handeye_holdout.csv`
 - [ ] **D2 站位对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
 - [ ] **D3 双会话 Gage R&R**：5 位置 × 2 会话 × 3 重复 = 30 次 → `runtime/ch3_rr.csv`，跑 `rr_analysis.py`
 - [ ] **D4 简化外部遮挡（O2-mini）**：`0@20261120` × `{0%,30%,50%}` × 3 次 = 9 次 → `runtime/ch3_occlusion.csv`
 
-## 三、六维力与力控（P1/P2 实验）
+## 三、力控真机实验（P1/P2）
 
 - [ ] **P1 力控找可靠插入路径**（≥10 次，成功率 ≥80%，无保护停止）→ `docs/plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`
-- [ ] **P2 配对对照**：A 组位置控制（KWR75 仅记录）/ B 组力控闭环，各 ≥10 次，交替执行
-- [ ] 用 `scripts/paper_figures/trial_record.py --new/--summarize` 记录与汇总
-- [ ] 力控参数：分段位置型导纳，轴向刚度低（$K_z=0$）、横向刚度高（2026-11-26 定稿口径）
-- [ ] **每次实验前重新"偏移归零"**（零点约 40 min 漂 1.5 N，存盘值仅作起点）
-- [ ] **插入/扶正"只规划体检"暂停（2026-12-18 所有者决定）**：`scripts/check_insert_path.py`
-      显示 `insert` 段 11 点避碰可达、**`straighten` 被拒**（`tool0` 接触
-      `real_cell_slot_fixture`，x −10…−40 mm / z +20…+60 mm 仍拒）。**分析暂停**，
-      不改碰撞模型、不改位姿、不忽略接触对；**续跑照常继续**（真机按位置控制 + 六维力
-      接触卫士执行，若 straighten 被拒就停下报告）。
-- [ ] 夹爪位置/电流（Windows COM9，20 Hz）——接触的间接证据
-- [ ] **给 Gazebo 加力传感器插件（规格已出：`docs/plans/2026-12-18_SPEC_GAZEBO_FT_SENSOR.md`，待批准）**：`cs625_ap_description` 目前只对 `ft_sensor` 关了重力，**没有 `sensor type="force_torque"`**，也没有 gz→ROS 的 wrench 桥；所以 Gazebo 无法验证力控。需要：加 sensor + `ros_gz_bridge` 桥 `/ft_sensor/wrench`，再用 `force_admittance_stream.py --sim` 同款代码在 Gazebo 里跑
-- [ ] **把 `/world/<世界>/set_pose` 桥接成 ROS 服务（2026-12-19 实测缺口）**
-- [ ] **真机开工前把 `environment.thresholds.max_age_h` 改回 2.0**（2026-12-19 为仿真验收临时放宽到 24.0）
-- [ ] **实测真机夹持能力（2026-12-19 纠正：承力靠 form closure，不是纯摩擦）**：①记录"撑满"时的指令行程与实际间隙（撑到无间隙需要多少行程）；②夹住工件后**向下缓慢加载**，测脱座/滑脱载荷。仿真 `GRIPPER_EFFORT=300 N/侧` 仅占位；此前按 `m·g/(2μ)` 推出的 725 N **已作废**
-- [ ] **按当前工具链重做仿真夹爪几何（2026-12-19 发现口径过期）**：`GRIPPER_MOUNT_Z=0.203`、支撑臂网格 z −0.203…−0.349、`effort=300` 都源自**旧工具口径**（法兰→TCP 353 mm）；当前为 **104.1 mm**（T_flange_tcp=(−0.0305,0,0.0995)，2026-12-14 重标定），链路全段有 CAD。需按新链路重新导出支撑臂并重算挂载偏移，之后才谈 form closure 重建
-- [ ] **按 form closure 重建仿真夹持（2026-12-19，CAD 已量）**：①碰撞体要含**臂上端 +z 面（33.2 cm²，z −0.322…−0.203）**作承托面；②`gripper_controller` 在仿真里**加载失败**（`Failed loading controller`），先修控制器接口；③验收：抬升 50 mm 后工件仍坐在臂上（不滑落），向下加载记录脱座力
-- [ ] **物理摩擦夹爪模式 `CS625_SIM_GRIPPER=1`（散布+滑脱的正路，2026-12-19）**：打开后工件由**摩擦**夹住，可产生自然散布与滑脱；代价是工具↔法兰间 146 mm 未建模支架的视觉空隙。需要先确认夹爪关节闭合逻辑；注意承力是 form closure，不能用摩擦公式反算所需夹持力：`ros_gz_bridge` 目前只配话题，柔顺附着只能走 gz 命令行 → **1.5 Hz**；桥接后才能到 ≥50 Hz，才谈得上复现 15 ms 柔顺
-- [ ] **仿真保真度 P1–P3**：夹爪碰撞代理改薄板/凸包；夹具补倒角与滚轮；摩擦系数按 PTFE/铝标定（μ≈0.1–0.2）
-- [ ] **力控 L1 辨识协议实跑**：`ft_contact_test.py --profile identify`（0.1 mm/步、3 mm、停 1 s、扣基线、双腿）→ 一键出 k；已知 12-15 只有 1 条可用（k≈92.9 N/mm）
-- [ ] **流式力控安全包络（A2/A4/A5，2026-12-18）**：位置流无避碰/无限速 → 加槽系包络 + 看门狗；端到端延迟先测 `scripts/ft_latency_probe.py` 再定阻尼；`J⁻¹` 改阻尼最小二乘 + 奇异即停
-- [ ] **阈值表单一化（B1/B4）**：每状态 目标/通过/回退/ABORT 一张表；`|F_x|,|F_y| ≤ max(0.35·ΔF_z, 2 N)`，且仅当 `ΔF_z ≥ 5 N` 才用比例判据（原 1.05 N 低于噪声 1.5 N）
-- [ ] **力控状态机独立监视窗（D1/D2）**：新增 `/force_control/state` 话题 + 独立监视窗脚本（下一步创建）+ VS Code 任务 ⑲，含"保护是否生效"灯
-- [ ] **待确认：两处"原地绕工具 z 右乘"**（`scripts/teaching/fine_adjust.py:142`、`scripts/move_tcp_linear.py:207`）——空载可用，**带件在槽内会扫壁**
-- [ ] **待确认：`apply_tilt_correction` 入口纠姿**（插入前纠 1.6°）原地改姿态是否擦壁
-- [ ] **注释口径清理**：多处注释仍写旧 353 mm（代码已用 99.5），仅注释过期
+- [ ] **P2 配对对照**：A 组位置控制（KWR75 仅记录）/ B 组分段位置型导纳闭环，各 ≥10 次交替执行，配套人工标注 5.3 节接触状态混淆矩阵
+- [ ] **每次实验前必须重新静止归零（tare）**（40 min 零漂约 1.5 N，存盘值仅作起点）
 
 ## 五、论文与文献
 
-- [ ] **论文口径（必须遵守）**：
-      ① 插槽只能写**同会话重复性**，不能写"绝对定位精度"；
-      ② 关节力矩只写中位/P90/RMS，不能写"冲击峰值"；
-      ③ 分组样本 n<10 时不得使用"显著"；
-      ④ 手眼外参等效旋转 **90.67°（绕 −Z）**，非 180° 倒装；3.1 对比 Tsai–Lenz / 四元数两步 / Daniilidis，并联合报 `e_R/e_T` 与留出 `R_ae`（实测 0.119° / 0.74 mm / 0.50 mm）
-- [ ] 3.6 R&R 补文献：已精读 arXiv:2501.18037 并勘误；仅余 AIAG MSA 第 4 版与 ISO 9283 全文待补挂
-- [ ] T3：正文引用到的 T2 文献按需升精读
-- [ ] 10-30 版总方案不覆盖不改写，V2 只做纲要对照
-- [ ] I2 局部视角真机对照（约 4 h，与 D2 合并推进）
+- [ ] **论文口径纪律**：① 插槽只写同会话重复性不写绝对精度；② 关节力矩只写中位/P90/RMS；③ 样本 `n<10` 不写显著；④ 统一更新大论文质量为 `9.85 kg` 工件 / `5.897 kg` 下游 / `16.259 kg` 带件、行程 `ΔZ = 444.6 mm`
+- [ ] 3.6 R&R 补齐 AIAG MSA 第 4 版与 ISO 9283 全文挂接
 
-## 六、遗留缺口与待决策
+## 七、遗留与低优先级跟踪
 
-- [ ] 相机面板修复后**重启面板复核出图**
-- [ ] 方案④：导向倒角/弹性顺应件/被动柔顺腕——需与导师确认是否在课题范围
-- [ ] 仿真训练 sim2real（策略③）：非本月主线
-- [ ] 暂缓（2026-11-14）：O1 自遮挡、O2 外部遮挡扩展实验
+- [ ] **`config/tasks/common.yaml` 卸料 `insert_tcp` / `entrance_q` 参考键同步**（待真机卸料复验后与 `straighten` / `insert_q` 统一）
+- [ ] **与师兄换算链对比核查**：工件→抓取、插槽→插入/转正两条链留档复核
+- [ ] **环境模型台面高度异常告警**：多视角建模型时与固定基线比对防异常跳变
 
 ## 八、已定稿（只读，避免重复讨论）
 
 ```text
 · 题目：《面向遮挡光学元件精密装配的可达观测规划与视触柔顺控制研究》
-· 手眼外参（2026-12-14 重标定）：T_tcp_cam 平移 [125.74, 43.01, 18.44] mm、旋转 90.67°；留出 0.50 mm
-· KWR75 标定（2026-12-15）：单位 N/N·m；F0=[0.05,−70.51,1.29] N；M0=[−2.79,0.02,0.11] N·m；
-  质量 6.353 kg；CoG 法兰系 [3.5,1.7,113.5] mm；读数与力指向同号；0–70° 力矩残差 ≤0.074 N·m
-· KWR75 量程：Fx/Fy 500 N、Fz 700 N、Mx/My/Mz 18 N·m（手册 p5/p11）
-· 串口分工：KWR75 = Windows COM7（460800）；夹爪 = Windows COM9（CH340，115200）
-· 插槽精观测位 = 示教 S0 [1.084404, 0.04897, 0.614883]；粗观测位不变
-· 插槽测量：同会话重复性 0.07 mm / 0.018°；绝对精度无外部真值
-· 手腕限位：绝对 ±150° / 单次相对 45° / 执行层 25° / J4 建议 ±120°
-· 中止或手拖后恢复：python3 scripts/rehang_after_manual.py --apply --accept-drift
-· 示教模式已冻结（那侧用 RVS），只开发效率模式
+· 总方案与规格：docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md & 2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md
+· TCP 与旋转枢轴：TCP = (-30.5, 0.0, 99.5) mm；独立旋转枢轴 = (-46.0, 0.0, 375.5) mm（相对 TCP (-15.5, 0.0, 276.0) mm）
+· 质量与夹持：工件 9.85 kg / 下游 5.897 kg / 空载 6.409 kg / 带件 16.259 kg；外撑形锁（内跨 244 / 闭合 240 / 撑住 292 mm）
+· 插入行程与位姿权威：路径 450 mm / ΔZ = 444.6 mm；预插入/插入/转正一律以当次实测 slot_origin 推导为准，静态仅兜底参考
+· 手眼外参（2026-12-14）：彩色光学系 camera_color_optical_frame，T_tcp_cam=[125.74, 43.01, 18.44] mm，留出 0.50 mm
+· KWR75 标定（2026-12-15）：单位 N/N·m，CoG=[3.5, 1.7, 68.5] mm（传感器系），量程 500/500/700 N、18 N·m
+· 串口：KWR75 = COM7 (460800) / WSL usbipd /dev/ttyUSB0 (1 kHz)；夹爪 = COM9 (115200)
+· 统一安全限位：config/tasks/common.yaml:safety_limits（执行硬限 ±110 / -135..+15 / -160..-45 / ±160°，规划建议 J4 ±120°）
+· 手拖/中止恢复：python3 scripts/rehang_after_manual.py --apply --accept-drift
 · 跨零点工作归开始那天
 ```
 
 ## 九、本周已完成
 
-- [x] **状态页 v2（2026-12-19）**：六维力近 60 s 曲线（SVG，min–max）+ 最近 3 次实验列表；探针重启、`experiments` 实测 3 条
-- [x] **L2 只读诊断工具（2026-12-19）**：`scripts/diagnose_robot.py` 提供 snapshot/tf/hz/bag，附 3 个单测；实测 FT 61.32 N/422 Hz、TF 与 joint_states 正常
-- [x] **实验数据技能 cs625-experiment（2026-12-19）**：录制/归档/索引/指标解读/策略对比，按真实脚本路径与列名编写，已进技能目录
-- [x] **机器人 harness 技能包（2026-12-19）**：`cs625-robot-debug` 补 MCP 优先通道；新建 `cs625-real-run`（四门/模型门禁/阶梯/红线/归档）；配合 `CS625 Robot` preset 使用
-- [x] **视觉免费多模态 + ROS MCP 修复 + CS625 Robot 预设（2026-12-19）**：视觉切 `xiaomi-mimo-v2.6-flash-free`（付费 3.7-flash 余额不足留作按需）；修 MCP 三个 list 工具空参数 bug 并重启验证；新建并安装 `@local/dsh-cs625-preset`（不改项目仓库）
-- [x] **远程连通 + 记忆空闲自动整理（2026-12-19）**：手机经 Remote 连到本机（host rpc ok / trusted-peers 更新）；mnemon 启用 idleReview（agentTeams=scoped），idleReviewAccess=available；记忆空间 1 条
-- [x] **技能体检 + 启用 inspector（2026-12-19）**：只读体检显示驱动未起、相机/TF 正常（相机 6 publisher、fresh=true）；inspector 从安装目录 0.3.0-rc.2 启用（先误装 0.2.1-alpha.1 副本已清），冷启动 0/0
-- [x] **建项目技能 cs625-robot-debug（2026-12-19）**：`.dsh/skills/cs625-robot-debug/SKILL.md`，涵盖环境入口/60 秒体检/验证阶梯/日志路径/症状判读/安全红线；目录即时生效
-- [x] **视觉/远程/记忆三件套接通（2026-12-19）**：vision-toolkit 0.1.55 用 dots3-note-prev 配置并实测识图；ds-harness-remote 0.6.11 已装（待账号授权）；mnemon「CS625 项目记忆」空间已建并激活；冷启动 0/0
-- [x] **追加 dsh-mnemon 长期记忆（2026-12-19）**：0.5.71 安装并热应用；按 engines-only 规则确认 0.3.0-rc.2 兼容；3099 冷启动 0 跳过/0 禁用
-- [x] **DSH 社区插件筛选与安装（2026-12-19）**：核对文章 8 款工具的 npm 真实性与 dsh 兼容；安装 dshmarket / dsh-context / dsh-better-sidebar（均热应用、冷启动 0 跳过）；billion-context 因接管核心压缩未装
-- [x] **运行时升级：Node 24.24.0 + dsh 0.3.0-rc.2（2026-12-15）**：清掉 engines 欠账；全局 dsh/pnpm/pyright 重装；LSP bundle 0.3.2 路径改到新 Node；3099 验证 0 拒绝；任务 ⑥ 的 nvm source 移到顶层（子 shell PATH 缺陷）
-- [x] **DSH 本地 LSP bundle 对齐 0.3.0-rc.2（2026-12-15）**：bundle 升 0.3.1、三依赖改 0.3.0-rc.2、`dsh plugin add file:` 安装完成；3099 临时实例组合零拒绝（改前每轮 3 行 disabled）；重启 3080 后生效
-- [x] **DSH 启动收口（2026-12-15）**：任务 ⑥ 固定 `CS625_DSH_VERSION=0.3.0-rc.2`；根因是 npm 把裸 `npx @deepseek-ai/dsh` 解析成 `@*` 而全包只有预发布版本 → ETARGET；已实测四个分支通过
-- [x] **⑦c 夹爪页面验收（2026-12-15）**：8 条命令全部成功；`pos` 读回一致；页面 127.0.0.1:7811 正常
-
-
-- [x] **手眼重标定（2026-12-14）**：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm；与旧标定吻合 3 mm / 0.1°；已写入 `config/handeye/tcp_to_camera.json` 并同步模拟
-- [x] **KWR75 力传感器标定（2026-12-15）**：零点/质量/CoG/符号/温漂/大角度全部完成；配置 `config/real/ft_sensor_calibration.json`
-- [x] **⑦b/⑦c 两个检测页面**：`scripts/ft_page.py`（7810）、`scripts/gripper_page.py`（7811）；相机任务改 ⑦a
-- [x] **2. ⑦c 夹爪页面实测验收**：status/init/open/close/pos40/pos80/grip 全部 ok；位置读回与命令一致（40→40、80→80、0→0）；open=50 mm、close=0 mm
-- [x] **1. ⑦b 力传感器页面收尾**：数据源切到 Windows COM7、按厂商软件布局重做（六分量大字 + %FS + 六色曲线 + 最小/最大/平均/标准差 + 一键清零 + 暂停 + CSV）；验收=页面能实时显示并记录
-- [x] **3. 力传感器静态接触试验**（下一步主线，做完就能进力控）：
-      ① 竖直姿态下，用示教器/`plan_pose_ik` 以 **0.2 mm 步长**沿工具 −Z 逐级下压到 **1.0 mm**，每级停 2 s 读 3 s 均值；
-      ② 同一位置 **下压 5 级 → 抬起 5 级**，重复 **3 次**，间隔 30 s；
-      ③ 换 **3 个横向位置**（相距 20 mm）重复；脚本已就绪：`scripts/ft_contact_test.py`（默认只演算）
-      验收：力-位移线性 **R²>0.99**、上下行程**迟滞 <5%**、同位置 3 次重复性 **σ<0.5 N**；数据存 `runtime/ft_contact_test.csv`
-- [x] **4. 抓取/释放接负载切换**：抓后 `set_payload --profile workpiece`、释放后 `--profile empty`（脚本已就绪，待接入流程）
-- [x] **仿真保真度 P0（2026-12-19）**：工件质量 19.0→**9.85 kg**（惯量等比 ×0.5184）已完成；碰撞体**不改**——两盒是夹持槽模型，外轮廓已等于真实包围盒 0.4546 m。未完成前禁止称"复刻"
+- [x] **阶段一深度重构与高危安全漏洞修复（2026-12-20）**：总方案与统一规格落盘；`AGENTS.md` 瘦身至 ≤15 KB 且安全红线置顶；清理 `.dsh*` 污染并归档 17 个孤儿脚本、3 份弃用配置与 2 份冲突交接；7 个论文工具迁至 `scripts/paper_tools/`；拆分 `common.yaml` 235 行旧示教键至 `legacy_teaching.yaml`；统一 6 处运动脚本读取 `common.yaml:safety_limits`；修复 `run_pick_and_place.py` 实测 `slot_origin` 优先与仿真容差、`execute_assembly_chunks.py` 六维力卫士连续帧与基线分母、`scene_attach_workpiece.py` 62.5 mm 错位、`ft_sensor_node.py` 单位参数与重力补偿、`ft_latency_probe.py` 崩溃、`force_control_admittance.py` 方向与退出码、`force_admittance_stream.py` 死循环与重力扣除；清理全部核心文档过期坐标与 `check_docs.py` 加固
+- [x] **手眼重标定（2026-12-14）**：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm，写入 `config/handeye/tcp_to_camera.json`
+- [x] **KWR75 力传感器标定（2026-12-15）**：零点/质量/CoG/符号/温漂/大角度全部完成，写入 `config/real/ft_sensor_calibration.json`
+- [x] **抓取/释放接负载切换（2026-12-15）**：`set_payload --profile workpiece|empty` 已接入主流程
+- [x] **效率模式默认跳过环境模型重建 `model:*`（2026-12-19/20）**：`load_efficient.yaml` 与 `full_efficient.yaml` 均已补齐 `skip_environment_model: true`，保留桌面碰撞体发布
+- [x] **建立问题台账与架构审计（2026-12-19）**：`docs/QUESTIONS.md`、`scripts/question_week.py` 与 32 批清理基础落地
