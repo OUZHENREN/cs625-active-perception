@@ -18,5 +18,6 @@ setup(
     entry_points={"console_scripts": [
         "baseline_selector = cs625_view_evaluation.baseline_selector:main",
         "sim_episode_coordinator = cs625_view_evaluation.sim_episode_coordinator:main",
+        "localization_quality_estimator = cs625_view_evaluation.localization_quality_estimator:main",
     ]},
 )

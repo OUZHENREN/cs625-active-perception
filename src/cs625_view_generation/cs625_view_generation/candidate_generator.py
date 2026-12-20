@@ -104,6 +104,15 @@ class CandidateGenerator(Node):
         self.declare_parameter("min_elevation_rad", 0.20)
         self.declare_parameter("max_elevation_rad", 1.05)
         self.declare_parameter("regenerate_on_target_update", False)
+        # ``sampling_mode`` selects how the view space is covered:
+        #   * "fibonacci"  - the original 24-point reproducible set (baseline);
+        #   * "full_grid"  - a dense azimuth x elevation x radius lattice, i.e.
+        #                    a genuine full-view-space search pool for full NBV
+        #                    (see cs625_view_evaluation.nbv_algorithm).
+        self.declare_parameter("sampling_mode", "fibonacci")
+        self.declare_parameter("grid_azimuth_steps", 12)
+        self.declare_parameter("grid_elevation_steps", 5)
+        self.declare_parameter("grid_radii_m", [0.55, 0.70, 0.85])
 
         self._planning_frame = str(self.get_parameter("planning_frame").value)
         self._candidate_count = int(self.get_parameter("candidate_count").value)
@@ -111,10 +120,23 @@ class CandidateGenerator(Node):
         self._min_elevation = float(self.get_parameter("min_elevation_rad").value)
         self._max_elevation = float(self.get_parameter("max_elevation_rad").value)
         self._repeat = bool(self.get_parameter("regenerate_on_target_update").value)
+        self._sampling_mode = str(self.get_parameter("sampling_mode").value)
+        self._grid_azimuth_steps = int(self.get_parameter("grid_azimuth_steps").value)
+        self._grid_elevation_steps = int(self.get_parameter("grid_elevation_steps").value)
+        self._grid_radii = [float(value) for value in self.get_parameter("grid_radii_m").value]
         if not self._planning_frame:
             raise ValueError("planning_frame must be supplied by the profile configuration")
-        if not 20 <= self._candidate_count <= 50:
-            raise ValueError("candidate_count must be between 20 and 50 for the P3 gate")
+        if self._sampling_mode not in ("fibonacci", "full_grid"):
+            raise ValueError("sampling_mode must be 'fibonacci' or 'full_grid'")
+        if self._sampling_mode == "fibonacci":
+            if not 20 <= self._candidate_count <= 50:
+                raise ValueError("candidate_count must be between 20 and 50 for the P3 gate")
+        else:
+            total = self._grid_azimuth_steps * self._grid_elevation_steps * len(self._grid_radii)
+            if not 30 <= total <= 800:
+                raise ValueError("full_grid view count must be between 30 and 800")
+            if any(radius <= 0.0 for radius in self._grid_radii):
+                raise ValueError("grid_radii_m values must be positive")
         if self._radius <= 0.0 or self._min_elevation > self._max_elevation:
             raise ValueError("invalid candidate geometry parameters")
 
@@ -164,6 +186,38 @@ class CandidateGenerator(Node):
         )
         output = ViewCandidateArray()
         output.header = target_pose.header
+        if self._sampling_mode == "full_grid":
+            output.source_candidate_count = (
+                self._grid_azimuth_steps * self._grid_elevation_steps * len(self._grid_radii)
+            )
+            for radius_index, radius in enumerate(self._grid_radii):
+                for elevation_index in range(self._grid_elevation_steps):
+                    fraction = (elevation_index + 0.5) / self._grid_elevation_steps
+                    elevation = self._min_elevation + fraction * (
+                        self._max_elevation - self._min_elevation
+                    )
+                    for azimuth_index in range(self._grid_azimuth_steps):
+                        azimuth = 2.0 * math.pi * azimuth_index / self._grid_azimuth_steps
+                        position = (
+                            target[0] + radius * math.cos(elevation) * math.cos(azimuth),
+                            target[1] + radius * math.cos(elevation) * math.sin(azimuth),
+                            target[2] + radius * math.sin(elevation),
+                        )
+                        candidate = ViewCandidate()
+                        candidate.candidate_id = (
+                            f"grid_r{radius_index}_el{elevation_index:02d}_az{azimuth_index:02d}"
+                        )
+                        candidate.camera_pose.header = output.header
+                        candidate.camera_pose.pose = look_at_camera_pose(position, target)
+                        candidate.coverage_proxy = math.sin(elevation)
+                        output.candidates.append(candidate)
+            self._publisher.publish(output)
+            self._published = True
+            self.get_logger().info(
+                f"Published {len(output.candidates)} full-grid camera candidates in "
+                f"{self._planning_frame}"
+            )
+            return
         output.source_candidate_count = self._candidate_count
         for index in range(self._candidate_count):
             fraction = (index + 0.5) / self._candidate_count

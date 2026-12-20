@@ -14,6 +14,7 @@ SUPPORTED_STRATEGIES = {
     "coverage_nbv",
     "reachability_only",
     "proposed_joint_score",
+    "nbv_full",
 }
 
 
@@ -49,6 +50,12 @@ def select_candidate(
             ordered,
             key=lambda item: (item.joint_margin, -item.motion_cost, -item.planning_time_sec, item.candidate_id),
         ), ""
+    if strategy == "nbv_full":
+        # Full NBV needs a sequential belief update over the dense view pool and
+        # is driven by cs625_sim_episode_coordinator, not by this stateless
+        # per-cycle argmax.  Reject it here instead of silently degrading to a
+        # heuristic.
+        return None, "NBV_FULL_REQUIRES_COORDINATOR"
     if strategy != "proposed_joint_score":
         return None, "UNKNOWN_STRATEGY"
     if score_config is None:

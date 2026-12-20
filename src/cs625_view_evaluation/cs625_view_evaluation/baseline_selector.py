@@ -74,9 +74,8 @@ class BaselineSelector(Node):
         self._selection_pub = self.create_publisher(
             ViewSelection, str(self.get_parameter("selected_view_topic").value), retained
         )
-        self._state_pub = self.create_publisher(
-            ActiveLocalizationState, str(self.get_parameter("state_topic").value), retained
-        )
+        # 2026-12-19 所有者：`/active_localization/state` 唯一发布者 = sim_episode_coordinator；
+        # 本节点不再发布该状态话题（下面 _publish_state 仅记日志）。
         self._subscription = self.create_subscription(
             ViewCandidateArray,
             str(self.get_parameter("reachable_candidates_topic").value),
@@ -157,12 +156,8 @@ class BaselineSelector(Node):
         temporary.replace(output)
 
     def _publish_state(self, state: int, detail: str) -> None:
-        message = ActiveLocalizationState()
-        message.stamp = self.get_clock().now().to_msg()
-        message.state = state
-        message.detail = detail
-        message.execute_enabled = False
-        self._state_pub.publish(message)
+        # 不发布 /active_localization/state（唯一发布者为 sim_episode_coordinator）。
+        self.get_logger().debug(f"[state] {state}: {detail}")
 
 
 def main(args=None) -> None:

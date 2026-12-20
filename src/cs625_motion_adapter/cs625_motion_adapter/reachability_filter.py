@@ -177,9 +177,8 @@ class ReachabilityFilter(Node):
                 durability=DurabilityPolicy.TRANSIENT_LOCAL,
             ),
         )
-        self._state_publisher = self.create_publisher(
-            ActiveLocalizationState, str(self.get_parameter("state_topic").value), 10
-        )
+        # 2026-12-19 所有者：`/active_localization/state` 唯一发布者 = sim_episode_coordinator；
+        # 本节点不再发布该状态话题（下面 _publish_state 仅记日志）。
         self._subscription = self.create_subscription(
             ViewCandidateArray,
             str(self.get_parameter("raw_candidates_topic").value),
@@ -476,12 +475,8 @@ class ReachabilityFilter(Node):
         self._status_publisher.publish(message)
 
     def _publish_state(self, state: int, detail: str) -> None:
-        message = ActiveLocalizationState()
-        message.stamp = self.get_clock().now().to_msg()
-        message.state = state
-        message.detail = detail
-        message.execute_enabled = False
-        self._state_publisher.publish(message)
+        # 不发布 /active_localization/state（唯一发布者为 sim_episode_coordinator）。
+        self.get_logger().debug(f"[state] {state}: {detail}")
 
 
 def main(args=None) -> None:
