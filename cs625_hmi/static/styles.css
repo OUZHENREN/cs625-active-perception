@@ -151,7 +151,7 @@ html, body {
 .pane-head h2 { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 
 /* High-Density Grids */
-.mission-grid-3 { display: grid; grid-template-columns: 310px minmax(420px, 1.35fr) 360px; gap: 10px; align-items: start; }
+.mission-grid-3 { display: grid; grid-template-columns: 290px minmax(440px, 1.45fr) 375px; gap: 10px; align-items: start; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .grid-force { display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; }
 .kpi-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
@@ -161,8 +161,8 @@ html, body {
   background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
   padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
 }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.card-head h3 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.card-head h3 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 
 /* Buttons & Inputs */
 .btn {
@@ -223,36 +223,57 @@ html, body {
 .phase-idx { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
 .phase-grp { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--surface-raised); color: var(--text-muted); }
 
-/* Built-in Multi-View 3D / Camera Viewport */
+/* Built-in Multi-View 3D / Dual-Camera Viewports */
 .viewport-box {
-  position: relative; width: 100%; aspect-ratio: 16 / 10; min-height: 290px;
+  position: relative; width: 100%; height: 320px;
   background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 5px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
 }
 .viewport-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .viewport-hud {
   position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; align-items: center;
-  background: rgba(8, 13, 18, 0.78); padding: 3px 8px; border-radius: 4px;
+  background: rgba(8, 13, 18, 0.82); padding: 3px 8px; border-radius: 4px;
   font-family: var(--font-mono); font-size: 11px; color: #e2eaf2; border: 1px solid rgba(56, 189, 248, 0.35);
 }
 
-/* Console Terminal */
+.dual-cam-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cam-tile {
+  position: relative; height: 132px; background: var(--canvas-bg);
+  border: 1px solid var(--border); border-radius: 5px; overflow: hidden; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.cam-tile:hover { border-color: var(--accent); }
+.cam-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-tile-lg { height: 260px; cursor: default; }
+.cam-tile-lg img { object-fit: contain; }
+.cam-tag {
+  position: absolute; left: 6px; top: 6px;
+  background: rgba(8, 13, 18, 0.82); color: #e2eaf2;
+  font-family: var(--font-mono); font-size: 10px; padding: 2px 6px; border-radius: 3px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+/* Console Terminal (prominently visible above the fold) */
 .console-box {
   margin: 0; padding: 8px 10px; border-radius: 4px;
   background: var(--canvas-bg); border: 1px solid var(--border);
-  font-family: var(--font-mono); font-size: 11px; line-height: 1.45;
-  height: 155px; overflow-y: auto; white-space: pre-wrap; color: var(--text);
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.48;
+  height: 195px; overflow-y: auto; white-space: pre-wrap; color: var(--text);
 }
 
 /* 6-Axis Individual Joint Torque Mini-Charts (2x3 Grid, J4 Focus!) */
 .effort-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .effort-mini {
   background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 4px;
-  padding: 5px 7px; display: flex; flex-direction: column; gap: 3px;
+  padding: 5px 7px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
 }
-.effort-mini.focus { border-color: color-mix(in srgb, var(--warn) 65%, transparent); }
-.effort-mini-head { display: flex; justify-content: space-between; font-size: 11px; }
-.effort-mini canvas { width: 100%; height: 36px; display: block; }
+.effort-mini.focus { border-color: color-mix(in srgb, var(--warn) 70%, transparent); }
+.effort-mini-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 4px;
+  font-size: 10.5px; white-space: nowrap; overflow: hidden;
+}
+.effort-mini-head span { white-space: nowrap; }
+.effort-mini canvas { width: 100%; height: 34px; display: block; }
 
 .sumtau-bar {
   background: var(--surface-alt); border: 1px solid var(--border); border-radius: 4px;
@@ -321,6 +342,19 @@ html, body {
 
 .maint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 
+@media (min-width: 1800px) {
+  body { font-size: 14px; }
+  .workspace { padding: 14px 20px 24px; }
+  .pane { max-width: 2200px; margin: 0 auto; width: 100%; }
+  .mission-grid-3 { grid-template-columns: 330px minmax(680px, 1.55fr) 440px; gap: 14px; }
+  .viewport-box { height: 470px; }
+  .cam-tile { height: 180px; }
+  .cam-tile-lg { height: 340px; }
+  .console-box { height: 235px; font-size: 12px; }
+  .phase-list { max-height: 540px; }
+  .effort-mini-head { font-size: 11.5px; }
+  .effort-mini canvas { height: 42px; }
+}
 @media (max-width: 1280px) {
   .mission-grid-3 { grid-template-columns: 280px 1fr; }
   .mission-grid-3 > :nth-child(3) { grid-column: 1 / -1; }

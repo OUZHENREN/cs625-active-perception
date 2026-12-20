@@ -143,3 +143,53 @@ def test_hmi_websocket_preview_mode_and_dry_run():
 
         r_bench = client.get("/api/benchmarks")
         assert r_bench.status_code == 200
+
+
+def test_hmi_ros2_offline_isolation_and_live_demo_frame_motion():
+    import time
+
+    app = create_app(source="sim")
+    with TestClient(app) as client:
+        # 1. Initial sim overview & dual-cam HD JPEGs render cleanly
+        f_before = client.get("/snapshot/sim/overview").content
+        f_wrist = client.get("/snapshot/sim/wrist").content
+        f_over = client.get("/snapshot/sim/overhead").content
+        assert f_before[:2] == b"\xff\xd8" and len(f_before) > 10000
+        assert f_wrist[:2] == b"\xff\xd8" and len(f_wrist) > 3000
+        assert f_over[:2] == b"\xff\xd8" and len(f_over) > 3000
+
+        # 2. Start live MuJoCo demo in background thread -> verify rendered frame ACTUALLY CHANGES (zero EGL crash!)
+        r_start = client.post("/api/sim/run_demo", json={"speed_tier_rad_s": 0.50, "inject_obstacle": True})
+        assert r_start.status_code == 200
+        moved = False
+        for _ in range(30):
+            time.sleep(0.15)
+            f_now = client.get("/snapshot/sim/overview").content
+            if f_now != f_before and len(f_now) > 10000:
+                moved = True
+                break
+        client.post("/api/sim/stop_demo")
+        assert moved, "Overview JPEG frame froze during live MuJoCo demo!"
+        st_events = " ".join(e["msg"] for e in client.get("/api/state").json()["events"])
+        assert "EGL" not in st_events and "渲染线程异常" not in st_events
+
+        # 3. Switching to ros2 mode when no physical robot/camera is connected MUST mark gates & cameras OFFLINE!
+        r_mode = client.post("/api/mode", json={"source": "ros2"})
+        assert r_mode.status_code == 200
+        st_ros = client.get("/api/state").json()
+        assert st_ros["source"] == "ros2"
+        assert st_ros["four_gate"]["safety_normal"] is False
+        assert st_ros["four_gate"]["robot_running"] is False
+        assert st_ros["four_gate"]["arm_controller"] is False
+        assert st_ros["four_gate"]["ft_connected"] is False
+        assert st_ros["camera_info"]["color_ok"] is False
+        assert st_ros["camera_info"]["depth_ok"] is False
+        assert st_ros["camera_info"]["overhead_ok"] is False
+        assert st_ros["force_state"]["state"] == "OFFLINE"
+        r_ros_w = client.get("/snapshot/ros/wrist")
+        r_ros_o = client.get("/snapshot/ros/overhead")
+        assert r_ros_w.status_code == 200 and r_ros_w.content[:2] == b"\xff\xd8"
+        assert r_ros_o.status_code == 200 and r_ros_o.content[:2] == b"\xff\xd8"
+        # Must NOT leak simulated wrist frame into offline ROS2 camera!
+        assert r_ros_w.content != f_wrist
+

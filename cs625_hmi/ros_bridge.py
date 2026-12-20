@@ -1,14 +1,16 @@
 """Live ROS 2 subscriber bridge for CS625 Unified Web HMI (`--source ros2`).
 
-Subscribes cleanly in a background thread to:
-  - /joint_states                   (real 6-DOF positions + real per-joint efforts for pre-E-stop warning!)
-  - /ft_sensor/wrench_compensated   (real compensated KWR75 wrench)
-  - /ft_sensor/wrench               (real raw KWR75 wrench)
-  - /ft_sensor/diagnostics          (serial rate_hz, bad frames, resyncs)
-  - /force_control/state            (8-state force monitor + 8 protection lamps)
-  - /camera/color/image_raw         (live camera JPEG stream + fps/resolution)
-  - /camera/color/camera_info       (fx/fy intrinsics)
-  - /camera/depth/image_raw         (valid depth ratio + median depth)
+Subscribes in a background thread to real CS625 hardware topics with strict freshness timeouts:
+  - /joint_states                          (6-DOF positions + per-joint efforts)
+  - /io_and_status_controller/safety_mode  (real safety_mode == 1 NORMAL)
+  - /io_and_status_controller/robot_mode   (real robot_mode == 7 RUNNING)
+  - /ft_sensor/wrench_compensated & /ft_sensor/wrench
+  - /ft_sensor/diagnostics                 (serial rate_hz, bad frames, resyncs)
+  - /force_control/state                   (8-state force monitor JSON)
+  - /camera/color/image_raw                (wrist PS800-E1 color stream)
+  - /camera/color/camera_info              (fx/fy intrinsics)
+  - /camera/depth/image_raw                (wrist PS800-E1 depth valid % + median)
+  - /overhead_usb/image_raw                (optional overhead 60 fps USB camera)
 """
 
 from __future__ import annotations
@@ -32,6 +34,35 @@ JOINT_ORDER = (
     "wrist_3_joint",
 )
 
+TOPIC_STALE_SEC = 2.5
+
+
+def make_offline_status_jpeg(title: str, subtitle: str, width: int = 640, height: int = 360) -> bytes:
+    """Render a crisp dark industrial status card JPEG when a real ROS 2 camera is offline."""
+    img = np.full((height, width, 3), (18, 24, 34), dtype=np.uint8)
+    # Subtle engineering grid
+    for x in range(0, width, 40):
+        cv2.line(img, (x, 0), (x, height), (28, 38, 52), 1)
+    for y in range(0, height, 40):
+        cv2.line(img, (0, y), (width, y), (28, 38, 52), 1)
+    cv2.rectangle(img, (18, 18), (width - 18, height - 18), (62, 82, 108), 1)
+    # Offline red dot
+    cv2.circle(img, (44, 48), 7, (68, 68, 239), -1)
+    cv2.putText(img, title, (64, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (226, 234, 242), 2, cv2.LINE_AA)
+    cv2.putText(img, subtitle, (44, height // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (139, 158, 179), 1, cv2.LINE_AA)
+    cv2.putText(
+        img,
+        "NO SIGNAL  |  Waiting for live ROS 2 image topic",
+        (44, height // 2 + 34),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.48,
+        (100, 122, 148),
+        1,
+        cv2.LINE_AA,
+    )
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+    return buf.tobytes() if ok else b""
+
 
 class Ros2TelemetryBridge:
     def __init__(self, on_joints_cb=None) -> None:
@@ -48,6 +79,11 @@ class Ros2TelemetryBridge:
         self.joints_deg: list[float] = [0.0] * 6
         self.joint_efforts_nm: list[float] = [0.0] * 6
 
+        self.safety_mode: int | None = None
+        self.last_safety_ts: float = 0.0
+        self.robot_mode: int | None = None
+        self.last_robot_ts: float = 0.0
+
         self.has_ft: bool = False
         self.last_ft_ts: float = 0.0
         self.wrench_n_nm: list[float] = [0.0] * 6
@@ -55,18 +91,27 @@ class Ros2TelemetryBridge:
         self.ft_buf: deque[list[float]] = deque(maxlen=200)
 
         self.force_state: dict[str, Any] | None = None
+        self.last_fc_ts: float = 0.0
+
         self.camera_jpeg: bytes = b""
-        self.camera_info: dict[str, Any] = {
-            "color_ok": False,
-            "depth_ok": False,
-            "resolution": "—",
-            "fps": 0.0,
-            "depth_valid_pct": None,
-            "depth_median_m": None,
-            "fx_fy": "—",
-            "last_stamp": "—",
-        }
+        self.last_color_ts: float = 0.0
+        self.last_depth_ts: float = 0.0
+        self.overhead_jpeg: bytes = b""
+        self.last_overhead_ts: float = 0.0
+        self._cam_resolution: str = "—"
+        self._cam_fx_fy: str = "—"
+        self._cam_depth_valid_pct: float | None = None
+        self._cam_depth_median_m: float | None = None
         self._cam_times: deque[float] = deque(maxlen=30)
+
+        self._offline_wrist_jpg = make_offline_status_jpeg(
+            "WRIST CAMERA OFFLINE (PS800-E1)",
+            "Topic: /camera/color/image_raw",
+        )
+        self._offline_overhead_jpg = make_offline_status_jpeg(
+            "OVERHEAD USB CAMERA OFFLINE",
+            "Topic: /overhead_usb/image_raw",
+        )
 
     def start(self) -> bool:
         if self.running:
@@ -81,7 +126,7 @@ class Ros2TelemetryBridge:
         self.available = True
         self._stop.clear()
         self.running = True
-        self._thread = threading.Thread(target=self._spin_loop, daemon=True)
+        self._thread = threading.Thread(target=self._spin_loop, name="cs625-ros2-bridge", daemon=True)
         self._thread.start()
         return True
 
@@ -89,10 +134,42 @@ class Ros2TelemetryBridge:
         self._stop.set()
         self.running = False
 
+    def get_wrist_jpeg(self) -> tuple[bytes, bool]:
+        now = time.time()
+        with self._lock:
+            fresh = bool(self.camera_jpeg) and (now - self.last_color_ts) < 3.0
+            return (self.camera_jpeg if fresh else self._offline_wrist_jpg), fresh
+
+    def get_overhead_jpeg(self) -> tuple[bytes, bool]:
+        now = time.time()
+        with self._lock:
+            fresh = bool(self.overhead_jpeg) and (now - self.last_overhead_ts) < 3.0
+            return (self.overhead_jpeg if fresh else self._offline_overhead_jpg), fresh
+
+    def _decode_image_jpeg(self, msg, max_w: int = 2560) -> tuple[bytes | None, int, int]:
+        h, w = int(msg.height), int(msg.width)
+        if h <= 0 or w <= 0:
+            return None, 0, 0
+        arr = np.frombuffer(msg.data, dtype=np.uint8)
+        enc = (msg.encoding or "").lower()
+        if enc in ("rgb8", "bgr8") and arr.size >= h * w * 3:
+            img = arr[: h * w * 3].reshape((h, w, 3))
+            if enc == "rgb8":
+                img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        elif arr.size >= h * w:
+            img = cv2.cvtColor(arr[: h * w].reshape((h, w)), cv2.COLOR_GRAY2BGR)
+        else:
+            return None, w, h
+        if w > max_w:
+            scale = float(max_w) / w
+            img = cv2.resize(img, (max_w, max(1, int(h * scale))))
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        return (buf.tobytes() if ok else None), w, h
+
     def _spin_loop(self) -> None:
         import rclpy
         from geometry_msgs.msg import WrenchStamped
-        from rclpy.qos import qos_profile_sensor_data
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, Image, JointState
         from std_msgs.msg import String as RosString
 
@@ -151,49 +228,39 @@ class Ros2TelemetryBridge:
                     d = json.loads(msg.data)
                     with self._lock:
                         self.force_state = d
+                        self.last_fc_ts = time.time()
                 except Exception:
                     pass
 
             def _on_color(msg: Image) -> None:
                 try:
-                    h, w = int(msg.height), int(msg.width)
-                    if h <= 0 or w <= 0:
+                    jpg, w, h = self._decode_image_jpeg(msg, max_w=2560)
+                    if jpg is None:
                         return
-                    arr = np.frombuffer(msg.data, dtype=np.uint8)
-                    enc = (msg.encoding or "").lower()
-                    if enc in ("rgb8", "bgr8") and arr.size >= h * w * 3:
-                        img = arr[: h * w * 3].reshape((h, w, 3))
-                        if enc == "rgb8":
-                            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-                    elif arr.size >= h * w:
-                        img = cv2.cvtColor(arr[: h * w].reshape((h, w)), cv2.COLOR_GRAY2BGR)
-                    else:
-                        return
-                    if w > 640:
-                        scale = 640.0 / w
-                        img = cv2.resize(img, (640, int(h * scale)))
-                    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
                     now = time.time()
                     with self._lock:
-                        if ok:
-                            self.camera_jpeg = buf.tobytes()
+                        self.camera_jpeg = jpg
+                        self.last_color_ts = now
                         self._cam_times.append(now)
-                        fps = 0.0
-                        if len(self._cam_times) >= 2:
-                            dt = self._cam_times[-1] - self._cam_times[0]
-                            if dt > 1e-3:
-                                fps = (len(self._cam_times) - 1) / dt
-                        self.camera_info["color_ok"] = True
-                        self.camera_info["resolution"] = f"{w}×{h}"
-                        self.camera_info["fps"] = round(fps, 1)
-                        self.camera_info["last_stamp"] = time.strftime("%H:%M:%S", time.localtime(now))
+                        self._cam_resolution = f"{w}×{h}"
+                except Exception:
+                    pass
+
+            def _on_overhead(msg: Image) -> None:
+                try:
+                    jpg, _, _ = self._decode_image_jpeg(msg, max_w=2560)
+                    if jpg is None:
+                        return
+                    with self._lock:
+                        self.overhead_jpeg = jpg
+                        self.last_overhead_ts = time.time()
                 except Exception:
                     pass
 
             def _on_cam_info(msg: CameraInfo) -> None:
                 if len(msg.k) >= 5:
                     with self._lock:
-                        self.camera_info["fx_fy"] = f"{msg.k[0]:.1f} / {msg.k[4]:.1f}"
+                        self._cam_fx_fy = f"{msg.k[0]:.1f} / {msg.k[4]:.1f}"
 
             def _on_depth(msg: Image) -> None:
                 try:
@@ -207,9 +274,9 @@ class Ros2TelemetryBridge:
                     pct = round(100.0 * valid.size / max(1, arr.size), 1)
                     med = round(float(np.median(valid)), 3) if valid.size > 0 else None
                     with self._lock:
-                        self.camera_info["depth_ok"] = True
-                        self.camera_info["depth_valid_pct"] = pct
-                        self.camera_info["depth_median_m"] = med
+                        self.last_depth_ts = time.time()
+                        self._cam_depth_valid_pct = pct
+                        self._cam_depth_median_m = med
                 except Exception:
                     pass
 
@@ -221,6 +288,32 @@ class Ros2TelemetryBridge:
             node.create_subscription(Image, "/camera/color/image_raw", _on_color, qos_profile_sensor_data)
             node.create_subscription(CameraInfo, "/camera/color/camera_info", _on_cam_info, 10)
             node.create_subscription(Image, "/camera/depth/image_raw", _on_depth, qos_profile_sensor_data)
+            node.create_subscription(Image, "/overhead_usb/image_raw", _on_overhead, qos_profile_sensor_data)
+
+            # Real Elite CS625 safety_mode & robot_mode (latched TRANSIENT_LOCAL)
+            try:
+                from eli_common_interface.msg import RobotMode, SafetyMode
+
+                latched_qos = QoSProfile(
+                    depth=1,
+                    reliability=ReliabilityPolicy.RELIABLE,
+                    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                )
+
+                def _on_safety(msg) -> None:
+                    with self._lock:
+                        self.safety_mode = int(getattr(msg, "mode", -1))
+                        self.last_safety_ts = time.time()
+
+                def _on_robot(msg) -> None:
+                    with self._lock:
+                        self.robot_mode = int(getattr(msg, "mode", -1))
+                        self.last_robot_ts = time.time()
+
+                node.create_subscription(SafetyMode, "/io_and_status_controller/safety_mode", _on_safety, latched_qos)
+                node.create_subscription(RobotMode, "/io_and_status_controller/robot_mode", _on_robot, latched_qos)
+            except Exception:
+                pass
 
             while not self._stop.is_set() and rclpy.ok():
                 rclpy.spin_once(node, timeout_sec=0.05)
@@ -232,6 +325,7 @@ class Ros2TelemetryBridge:
             if inited_here:
                 try:
                     import rclpy
+
                     if rclpy.ok():
                         rclpy.shutdown()
                 except Exception:
@@ -240,10 +334,34 @@ class Ros2TelemetryBridge:
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
         with self._lock:
-            js_fresh = self.has_joint_states and (now - self.last_js_ts) < 3.0
-            ft_fresh = self.has_ft and (now - self.last_ft_ts) < 3.0
+            js_fresh = self.has_joint_states and (now - self.last_js_ts) < TOPIC_STALE_SEC
+            ft_fresh = self.has_ft and (now - self.last_ft_ts) < TOPIC_STALE_SEC
+            fc_fresh = self.force_state is not None and (now - self.last_fc_ts) < 5.0
+            color_fresh = self.last_color_ts > 0.0 and (now - self.last_color_ts) < 3.0
+            depth_fresh = self.last_depth_ts > 0.0 and (now - self.last_depth_ts) < 3.0
+            overhead_fresh = self.last_overhead_ts > 0.0 and (now - self.last_overhead_ts) < 3.0
+
+            fps = 0.0
+            if color_fresh and len(self._cam_times) >= 2:
+                dt = self._cam_times[-1] - self._cam_times[0]
+                if dt > 1e-3:
+                    fps = round((len(self._cam_times) - 1) / dt, 1)
+
+            camera_info = {
+                "source_label": "真机 ROS 2 相机",
+                "color_ok": color_fresh,
+                "depth_ok": depth_fresh,
+                "overhead_ok": overhead_fresh,
+                "resolution": self._cam_resolution if color_fresh else "未连接",
+                "fps": fps if color_fresh else 0.0,
+                "depth_valid_pct": self._cam_depth_valid_pct if depth_fresh else None,
+                "depth_median_m": self._cam_depth_median_m if depth_fresh else None,
+                "fx_fy": self._cam_fx_fy if color_fresh else "—",
+                "last_stamp": time.strftime("%H:%M:%S", time.localtime(self.last_color_ts)) if color_fresh else "无信号",
+            }
+
             stats = None
-            if self.ft_buf:
+            if ft_fresh and self.ft_buf:
                 arr = np.asarray(self.ft_buf, dtype=float)
                 stats = {
                     "min": [round(float(v), 2) for v in arr.min(axis=0)],
@@ -252,17 +370,20 @@ class Ros2TelemetryBridge:
                     "std": [round(float(v), 3) for v in arr.std(axis=0)],
                     "frames": int(self.ft_diag.get("frames", len(self.ft_buf))),
                 }
+
             return {
                 "available": self.available,
                 "running": self.running,
                 "error": self.error,
                 "js_fresh": js_fresh,
                 "ft_fresh": ft_fresh,
-                "joints_deg": list(self.joints_deg),
-                "joint_efforts_nm": list(self.joint_efforts_nm),
-                "wrench_n_nm": list(self.wrench_n_nm),
-                "ft_diag": dict(self.ft_diag),
+                "safety_mode": self.safety_mode if js_fresh else None,
+                "robot_mode": self.robot_mode if js_fresh else None,
+                "joints_deg": list(self.joints_deg) if js_fresh else [0.0] * 6,
+                "joint_efforts_nm": list(self.joint_efforts_nm) if js_fresh else [0.0] * 6,
+                "wrench_n_nm": list(self.wrench_n_nm) if ft_fresh else [0.0] * 6,
+                "ft_diag": dict(self.ft_diag) if ft_fresh else {"rate_hz": 0.0, "bad": 0, "resyncs": 0, "frames": 0},
                 "ft_stats": stats,
-                "force_state": dict(self.force_state) if self.force_state else None,
-                "camera_info": dict(self.camera_info),
+                "force_state": dict(self.force_state) if fc_fresh else None,
+                "camera_info": camera_info,
             }

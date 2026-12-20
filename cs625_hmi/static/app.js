@@ -28,6 +28,7 @@
 
   const state = {
     source: "sim",
+    activePane: "mission",
     scope: "load",
     world: "sim",
     action: "dry-run",
@@ -42,9 +43,9 @@
     effortHist: Array.from({ length: 6 }, () => []),
     ftHist: [],
     gripperHist: [],
-    rosCamTimer: null,
     deadmanTimer: null,
     lastTelemetry: null,
+    imgBusy: {},
   };
 
   async function apiJson(url, opts = {}) {
@@ -81,11 +82,13 @@
       $$(".rail-item").forEach((b) => b.classList.remove("active"));
       $$(".pane").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
+      state.activePane = btn.dataset.pane;
       const pane = $("#pane-" + btn.dataset.pane);
       if (pane) pane.classList.add("active");
       if (btn.dataset.pane === "vision" || btn.dataset.pane === "twin") {
         loadBenchmarks();
       }
+      refreshVisibleCameras(true);
     });
   });
 
@@ -97,9 +100,9 @@
       <div class="effort-mini ${m.focus ? "focus" : ""}">
         <div class="effort-mini-head">
           <span>${m.short}</span>
-          <span class="mono" id="effVal${i}">0.0 N·m (0%)</span>
+          <span class="mono" id="effVal${i}">0.0 Nm (0%)</span>
         </div>
-        <canvas id="effCanvas${i}" width="160" height="36"></canvas>
+        <canvas id="effCanvas${i}" width="160" height="34"></canvas>
       </div>`
     ).join("");
   }
@@ -119,39 +122,65 @@
   buildEffortMiniGrid();
   buildJointAngleList();
 
-  /* ==================== Dual-Mode Switch & Viewport ==================== */
+  /* ==================== Dual-Mode Switch & Non-Blocking HD Camera Loop ==================== */
+  function camUrl(cam) {
+    if (state.source === "ros2" && (cam === "wrist" || cam === "overhead")) {
+      return `/snapshot/ros/${cam}?t=${Date.now()}`;
+    }
+    return `/snapshot/sim/${cam}?t=${Date.now()}`;
+  }
+
+  function loadImgOnce(imgEl, key, url) {
+    if (!imgEl || state.imgBusy[key]) return;
+    state.imgBusy[key] = true;
+    const pre = new Image();
+    pre.onload = () => {
+      imgEl.src = pre.src;
+      state.imgBusy[key] = false;
+    };
+    pre.onerror = () => {
+      state.imgBusy[key] = false;
+    };
+    pre.src = url;
+  }
+
+  function refreshVisibleCameras(force = false) {
+    if (force) state.imgBusy = {};
+    if (state.activePane === "mission") {
+      loadImgOnce($("#liveViewportImg"), "main", camUrl(state.cam));
+      loadImgOnce($("#miniWristImg"), "miniW", camUrl("wrist"));
+      loadImgOnce($("#miniOverheadImg"), "miniO", camUrl("overhead"));
+    } else if (state.activePane === "vision") {
+      loadImgOnce($("#visionWristImg"), "visW", camUrl("wrist"));
+      loadImgOnce($("#visionOverheadImg"), "visO", camUrl("overhead"));
+    }
+  }
+  setInterval(() => refreshVisibleCameras(false), 120);
+
   function setViewportCamera(cam) {
     state.cam = cam;
     $$("#camGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === cam));
-    if (state.rosCamTimer) {
-      clearInterval(state.rosCamTimer);
-      state.rosCamTimer = null;
-    }
-    const img = $("#liveViewportImg");
-    if (cam === "ros") {
-      const tick = () => {
-        img.src = "/snapshot/ros/camera?t=" + Date.now();
-      };
-      tick();
-      state.rosCamTimer = setInterval(tick, 250);
-    } else {
-      img.src = `/stream/sim/${cam}?t=${Date.now()}`;
-    }
     updateViewportHud();
+    refreshVisibleCameras(true);
   }
 
   function updateViewportHud() {
-    const camNames = { overview: "全局 3D", wrist: "腕部相机", overhead: "俯视相机", ros: "真机相机" };
+    const camNames = { overview: "全局 3D", wrist: "腕部相机", overhead: "顶置相机" };
     const t = state.lastTelemetry;
     const phase = t ? t.mission_phase : "IDLE";
     const modeStr = state.source === "ros2" ? "ROS 2 真机" : "MuJoCo 仿真";
     const obsStr = t && t.obstacle_visible ? " · 障碍在位" : "";
     $("#viewportHud").textContent = `${modeStr} · ${phase} · ${camNames[state.cam] || state.cam}${obsStr}`;
+    const srcTag = state.source === "ros2" ? "真机 ROS 2" : "仿真";
+    $("#miniWristTag").textContent = `腕部 PS800-E1 (${srcTag})`;
+    $("#miniOverheadTag").textContent = `顶置 USB (${srcTag})`;
   }
 
   $$("#camGroup .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setViewportCamera(btn.dataset.cam));
   });
+  $("#tileWristMini").addEventListener("click", () => setViewportCamera("wrist"));
+  $("#tileOverheadMini").addEventListener("click", () => setViewportCamera("overhead"));
 
   $$("#modeSwitch .seg-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -160,11 +189,11 @@
       if (r.ok && r.data.ok) {
         state.source = src;
         $$("#modeSwitch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.source === src));
-        // Sync mission world selector conveniently
         state.world = src === "ros2" ? "real" : "sim";
         $$("#worldGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.world === state.world));
-        setViewportCamera(src === "ros2" ? "ros" : "overview");
         $("#simPushBox").classList.toggle("hidden", src === "ros2");
+        updateViewportHud();
+        refreshVisibleCameras(true);
       }
     });
   });
@@ -621,18 +650,32 @@
     }
   });
 
-  /* ==================== Canvas Renderers ==================== */
+  /* ==================== HiDPI / 4K Canvas Renderers ==================== */
   function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function prepHiDpiCanvas(c, defaultCssH) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const rect = c.getBoundingClientRect();
+    const cssW = Math.max(120, Math.round(rect.width || c.clientWidth || 160));
+    const cssH = Math.max(30, Math.round(rect.height || c.clientHeight || defaultCssH));
+    const needW = Math.round(cssW * dpr);
+    const needH = Math.round(cssH * dpr);
+    if (c.width !== needW || c.height !== needH) {
+      c.width = needW;
+      c.height = needH;
+    }
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    return { ctx, w: cssW, h: cssH };
   }
 
   function drawEffortMini(idx, series, limitNm) {
     const c = $(`#effCanvas${idx}`);
     if (!c) return;
-    const ctx = c.getContext("2d");
-    const w = c.width;
-    const h = c.height;
-    ctx.clearRect(0, 0, w, h);
+    const { ctx, w, h } = prepHiDpiCanvas(c, 34);
 
     // 70% yellow warning & 100% red trip dashed lines
     const y70 = h * (1 - 0.7);
@@ -670,12 +713,7 @@
   function drawOscilloscope(canvasId, hist, idxs, colors, maxScale) {
     const c = $(canvasId);
     if (!c) return;
-    const rect = c.getBoundingClientRect();
-    if (rect.width > 0 && c.width !== Math.round(rect.width)) c.width = Math.round(rect.width);
-    const ctx = c.getContext("2d");
-    const w = c.width;
-    const h = c.height;
-    ctx.clearRect(0, 0, w, h);
+    const { ctx, w, h } = prepHiDpiCanvas(c, 115);
 
     // Horizontal grid & zero line
     ctx.strokeStyle = cssVar("--grid-line");
@@ -709,12 +747,7 @@
   function drawGripperPlot(hist) {
     const c = $("#canvasGripper");
     if (!c) return;
-    const rect = c.getBoundingClientRect();
-    if (rect.width > 0 && c.width !== Math.round(rect.width)) c.width = Math.round(rect.width);
-    const ctx = c.getContext("2d");
-    const w = c.width;
-    const h = c.height;
-    ctx.clearRect(0, 0, w, h);
+    const { ctx, w, h } = prepHiDpiCanvas(c, 95);
     ctx.strokeStyle = cssVar("--grid-line");
     ctx.beginPath();
     ctx.moveTo(0, h * 0.5);
@@ -750,17 +783,31 @@
   }
 
   function applyTelemetry(t) {
+    const modeChanged = state.source !== t.source;
     state.lastTelemetry = t;
+    state.source = t.source || "sim";
     state.carrying = !!t.carrying_workpiece;
     state.gripperSpanMm = Number(t.gripper_span_mm || 240);
     state.ftBaselineOn = !!t.ft_baseline_on;
     state.ftRecording = !!t.ft_recording;
 
-    // Top bar LEDs & badges
-    setLed("#ledSafety", t.four_gate.safety_normal);
-    setLed("#ledRobot", t.four_gate.robot_running);
-    setLed("#ledCtrl", t.four_gate.arm_controller);
-    setLed("#ledFt", t.four_gate.ft_connected);
+    if (modeChanged) {
+      $$("#modeSwitch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.source === state.source));
+      $("#simPushBox").classList.toggle("hidden", state.source === "ros2");
+      refreshVisibleCameras(true);
+    }
+
+    // Top bar LEDs & explicit Sim vs Real ROS 2 labels
+    const isRos = state.source === "ros2";
+    const fg = t.four_gate || {};
+    $("#txtSafety").textContent = isRos ? (fg.safety_normal ? `安全 S=${fg.safety_mode ?? 1}` : "安全 离线") : (fg.safety_normal ? "仿真安全" : "仿真急停");
+    $("#txtRobot").textContent = isRos ? (fg.robot_running ? `运行 R=${fg.robot_mode ?? 7}` : "运行 离线") : (fg.robot_running ? "仿真运行" : "仿真停止");
+    $("#txtCtrl").textContent = isRos ? (fg.arm_controller ? "ARM_CTRL" : "控制器 离线") : "仿真控制";
+    $("#txtFt").textContent = isRos ? (fg.ft_connected ? "KWR75 在线" : "KWR75 离线") : "仿真六维力";
+    setLed("#ledSafety", fg.safety_normal);
+    setLed("#ledRobot", fg.robot_running);
+    setLed("#ledCtrl", fg.arm_controller);
+    setLed("#ledFt", fg.ft_connected);
 
     const dc = Number(t.drive_channels || 0);
     $("#driveChanBadge").textContent = `驱动 ${dc}/3`;
@@ -829,7 +876,7 @@
     for (let i = 0; i < 6; i++) {
       state.effortHist[i].push(effs[i]);
       if (state.effortHist[i].length > 80) state.effortHist[i].shift();
-      $(`#effVal${i}`).textContent = `${Number(effs[i]).toFixed(1)} N·m (${effPcts[i]}%)`;
+      $(`#effVal${i}`).textContent = `${Number(effs[i]).toFixed(1)} Nm (${Math.round(effPcts[i])}%)`;
       drawEffortMini(i, state.effortHist[i], JOINT_META[i].limitNm);
     }
 
@@ -916,17 +963,24 @@
       drawGripperPlot(t.gripper_history);
     }
 
-    // Tab 04: Camera Chain Telemetry
+    // Tab 04: Camera Chain Telemetry (explicitly distinguishes Sim vs Real ROS 2 offline!)
     const ci = t.camera_info || {};
+    const srcPill = $("#visionCamSourcePill");
+    if (srcPill) {
+      srcPill.textContent = ci.source_label || (isRos ? "真机 ROS 2 相机" : "MuJoCo 仿真离屏相机");
+      srcPill.className = "pill " + (isRos ? (ci.color_ok ? "pill-ok" : "pill-bad") : "pill-info");
+    }
     $("#cameraChainBody").innerHTML = [
-      ["彩色图像流", ci.color_ok ? "在线" : "未连接"],
-      ["深度图像流", ci.depth_ok ? "在线" : "未连接"],
+      ["当前数据源", ci.source_label || (isRos ? "真机 ROS 2" : "MuJoCo 仿真")],
+      ["腕部彩色流", ci.color_ok ? (isRos ? "在线（真机）" : "在线（仿真）") : "离线（未连接）"],
+      ["腕部深度流", ci.depth_ok ? (isRos ? "在线（真机）" : "在线（仿真）") : "离线（未连接）"],
+      ["顶置 USB 流", ci.overhead_ok ? (isRos ? "在线（真机）" : "在线（仿真）") : "离线（未连接）"],
       ["分辨率", ci.resolution || "—"],
-      ["实时帧率", ci.fps ? `${ci.fps} fps` : "—"],
+      ["实时帧率", ci.fps ? `${ci.fps} fps` : "0 fps"],
       ["深度有效率", ci.depth_valid_pct != null ? `${ci.depth_valid_pct}%` : "—"],
       ["中位深度", ci.depth_median_m != null ? `${ci.depth_median_m} m` : "—"],
       ["相机焦距 fx/fy", ci.fx_fy || "—"],
-      ["最新时间戳", ci.last_stamp || "—"],
+      ["最新时间戳", ci.last_stamp || "无信号"],
     ]
       .map(([k, v]) => `<tr><td class="muted">${k}</td><td class="mono">${v}</td></tr>`)
       .join("");

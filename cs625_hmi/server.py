@@ -16,6 +16,11 @@ Single entry point for BOTH MuJoCo 4.1 simulation and live CS625 ROS 2 hardware:
 
 from __future__ import annotations
 
+import os
+
+# Force software OSMesa BEFORE any mujoco import so background demo threads never hit EGL context errors.
+os.environ["MUJOCO_GL"] = "osmesa"
+
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
@@ -23,7 +28,6 @@ import csv
 import io
 import json
 import math
-import os
 import pathlib
 import signal
 import subprocess
@@ -37,8 +41,7 @@ import numpy as np
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from starlette.routing import Mount, Route, WebSocketRoute
-from starlette.staticfiles import StaticFiles
+from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -180,21 +183,43 @@ class HMIController:
         hb_alive = (now_m - self.hand_guide_last_hb) <= 1.0
 
         ros_snap = self.ros.snapshot() if self.source == "ros2" else None
+        drive_chans = detect_drive_channels()
         if self.source == "ros2" and ros_snap is not None:
             joints_deg = ros_snap["joints_deg"]
             efforts = ros_snap["joint_efforts_nm"]
             wrench = ros_snap["wrench_n_nm"]
-            ft_stats = ros_snap["ft_stats"] or self.sim.ft_statistics()
+            zero6 = [0.0] * 6
+            ft_stats = ros_snap["ft_stats"] or {"min": zero6, "max": zero6, "mean": zero6, "std": zero6, "frames": 0}
             ft_diag = ros_snap["ft_diag"]
-            fc = ros_snap["force_state"] or self.sim.force_state
+            fc = ros_snap["force_state"] or {
+                "state": "OFFLINE",
+                "state_since": time.time(),
+                "depth_mm": 0.0,
+                "depth_target": 444.6,
+                "theta_deg": 0.0,
+                "theta_max_deg": 10.0,
+                "off_x_mm": 0.0,
+                "off_y_mm": 0.0,
+                "rate_hz": 0.0,
+                "latency_ms": 0.0,
+                "protect_alive": False,
+                "contact_class": "OFFLINE",
+            }
             carrying = self.carrying_workpiece
-            safety_ok = ros_snap["js_fresh"] and not self.estop_active
-            robot_ok = ros_snap["js_fresh"] and not self.estop_active
-            ctrl_ok = ros_snap["js_fresh"]
-            ft_ok = ros_snap["ft_fresh"]
+            # Strict real-hardware health: require live /joint_states + all 3 drive sockets + non-stale safety/robot mode!
+            hw_online = bool(ros_snap["js_fresh"] and drive_chans >= 3 and not self.estop_active)
+            s_mode = ros_snap.get("safety_mode")
+            r_mode = ros_snap.get("robot_mode")
+            safety_ok = hw_online and (s_mode in (None, 1))
+            robot_ok = hw_online and (r_mode in (None, 7))
+            ctrl_ok = hw_online
+            ft_ok = bool(ros_snap["ft_fresh"])
             cam_info = ros_snap["camera_info"]
+            tcp_xyz = list(self.sim.tcp_xyz_m) if ros_snap["js_fresh"] else [0.0, 0.0, 0.0]
+            pivot_xyz = list(self.sim.pivot_xyz_m) if ros_snap["js_fresh"] else [0.0, 0.0, 0.0]
+            sum_tau = round(sum(abs(float(v)) for v in efforts), 2) if ros_snap["js_fresh"] else 0.0
         else:
-            # Ensure sim cell initialized lazily on first telemetry tick
+            # Ensure sim cell & dedicated OSMesa render thread initialized lazily
             if self.sim._cell is None:
                 self.sim._ensure_cell()
             joints_deg = list(self.sim.joints_deg)
@@ -206,23 +231,27 @@ class HMIController:
             carrying = self.carrying_workpiece or self.sim.carrying_workpiece
             safety_ok = not self.estop_active
             robot_ok = not self.estop_active
-            ctrl_ok = True
+            ctrl_ok = not self.estop_active
             ft_ok = True
             cam_info = {
+                "source_label": "MuJoCo 仿真离屏相机（非真机）",
                 "color_ok": True,
                 "depth_ok": True,
-                "resolution": "640×400 (OSMesa)",
-                "fps": 18.0,
+                "overhead_ok": True,
+                "resolution": "1280×800 / 960×720 (OSMesa HD)",
+                "fps": self.sim._render_fps or 15.0,
                 "depth_valid_pct": 98.5,
                 "depth_median_m": 0.72,
-                "fx_fy": "931.6 / 931.6",
+                "fx_fy": "931.6 / 931.6 (仿真内参)",
                 "last_stamp": time.strftime("%H:%M:%S"),
             }
+            tcp_xyz = list(self.sim.tcp_xyz_m)
+            pivot_xyz = list(self.sim.pivot_xyz_m)
+            sum_tau = float(self.sim.sum_delta_tau_nm)
 
         if self.ft_recording:
             self.ft_record_rows.append([round(time.time(), 4)] + list(wrench))
 
-        sum_tau = round(sum(abs(float(v)) for v in efforts), 2) if self.source == "ros2" else float(self.sim.sum_delta_tau_nm)
         sum_tau_lim = 45.0 if carrying else 25.0
         j_limits_eff = list(JOINT_EFFORT_LIMITS_NM.values())
         effort_pcts = [round(abs(efforts[i]) / j_limits_eff[i] * 100.0, 1) for i in range(6)]
@@ -242,8 +271,10 @@ class HMIController:
                 "robot_running": robot_ok,
                 "arm_controller": ctrl_ok,
                 "ft_connected": ft_ok,
+                "safety_mode": ros_snap.get("safety_mode") if ros_snap else 1,
+                "robot_mode": ros_snap.get("robot_mode") if ros_snap else 7,
             },
-            "drive_channels": detect_drive_channels(),
+            "drive_channels": drive_chans,
             "env_model": read_environment_model(),
             "estop_active": self.estop_active,
             "carrying_workpiece": carrying,
@@ -274,8 +305,8 @@ class HMIController:
             "joint_effort_pcts": effort_pcts,
             "sum_tau_nm": sum_tau,
             "sum_tau_limit_nm": sum_tau_lim,
-            "tcp_xyz_m": self.sim.tcp_xyz_m,
-            "pivot_xyz_m": self.sim.pivot_xyz_m,
+            "tcp_xyz_m": tcp_xyz,
+            "pivot_xyz_m": pivot_xyz,
             "wrench_n_nm": wrench,
             "wrench_kg": [round(wrench[i] / 9.80665, 3) for i in range(3)],
             "ft_pct_fs": ft_pct_fs,
@@ -301,7 +332,14 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
     ctrl = HMIController(source=source, studio_port=studio_port)
 
     async def index(_req: Request):
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+    async def static_asset(req: Request):
+        name = req.path_params.get("name", "")
+        target = (STATIC_DIR / name).resolve()
+        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+            return Response("Not found", status_code=404)
+        return FileResponse(target, headers={"Cache-Control": "no-store"})
 
     async def favicon(_req: Request):
         return Response(FAVICON_SVG, media_type="image/svg+xml")
@@ -598,10 +636,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
 
         return StreamingResponse(_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
 
-    async def snapshot_ros_cam(_req: Request):
-        jpg = ctrl.ros.camera_jpeg
-        if not jpg:
-            jpg = await asyncio.to_thread(ctrl.sim.get_jpeg_frame, "wrist")
+    async def snapshot_ros_cam(req: Request):
+        which = req.path_params.get("cam", "wrist")
+        if which == "overhead":
+            jpg, _ = ctrl.ros.get_overhead_jpeg()
+        else:
+            jpg, _ = ctrl.ros.get_wrist_jpeg()
         return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def ws_telemetry(ws: WebSocket):
@@ -651,8 +691,9 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/snapshot/sim/{cam}", snapshot_sim),
             Route("/stream/sim/{cam}", stream_sim),
             Route("/snapshot/ros/camera", snapshot_ros_cam),
+            Route("/snapshot/ros/{cam}", snapshot_ros_cam),
             WebSocketRoute("/ws/telemetry", ws_telemetry),
-            Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
+            Route("/static/{name:path}", static_asset),
         ],
         lifespan=lifespan,
     )

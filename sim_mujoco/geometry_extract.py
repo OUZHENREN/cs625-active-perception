@@ -163,9 +163,9 @@ def configure_base_spec(name: str = "cs625_cell", timestep: float = 0.002) -> mu
     spec.option.noslip_tolerance = 1e-6
     spec.option.tolerance = 1e-9
 
-    # Offscreen rendering & Studio visual settings (high enough for 1280x960 PS800-E1)
-    spec.visual.global_.offwidth = 1280
-    spec.visual.global_.offheight = 960
+    # Offscreen rendering & Studio visual settings (1920x1200 supports crisp 4K HiDPI HMI + 1280x960 PS800-E1)
+    spec.visual.global_.offwidth = 1920
+    spec.visual.global_.offheight = 1200
     spec.visual.global_.azimuth = 140.0
     spec.visual.global_.elevation = -24.0
     spec.visual.map.znear = 0.02

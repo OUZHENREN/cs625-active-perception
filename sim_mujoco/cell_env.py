@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import math
+import os
 import pathlib
 import sys
+import threading
 from typing import Any
 
+os.environ.setdefault("MUJOCO_GL", "osmesa")
 import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation as R
@@ -125,8 +128,8 @@ class CS625MuJoCoCell:
         self.cam_sid = self.model.site("camera_color_optical_site").id
         self.f_adr = self.model.sensor("kwr75_force").adr[0]
         self.t_adr = self.model.sensor("kwr75_torque").adr[0]
-        self._renderer: mujoco.Renderer | None = None
-        self._renderer_wh = (0, 0)
+        self._tls = threading.local()
+        self._all_renderers: list[mujoco.Renderer] = []
 
         self.reset()
 
@@ -344,11 +347,18 @@ class CS625MuJoCoCell:
         return_seg: bool = False,
     ) -> dict[str, np.ndarray]:
         """Offscreen MuJoCo render returning RGB, metric depth (m), and optional body segmentation."""
-        if self._renderer is None or self._renderer_wh != (width, height):
-            if self._renderer is not None:
-                self._renderer.close()
-            self._renderer = mujoco.Renderer(self.model, height=height, width=width)
-            self._renderer_wh = (width, height)
+        renderer = getattr(self._tls, "renderer", None)
+        renderer_wh = getattr(self._tls, "renderer_wh", (0, 0))
+        if renderer is None or renderer_wh != (width, height):
+            if renderer is not None:
+                try:
+                    renderer.close()
+                except Exception:
+                    pass
+            renderer = mujoco.Renderer(self.model, height=height, width=width)
+            self._tls.renderer = renderer
+            self._tls.renderer_wh = (width, height)
+            self._all_renderers.append(renderer)
 
         opt = mujoco.MjvOption()
         opt.geomgroup[:] = 0
@@ -356,26 +366,31 @@ class CS625MuJoCoCell:
         opt.geomgroup[2] = 1  # high-res visual STLs (hide debug collision boxes group 3!)
 
         out: dict[str, np.ndarray] = {}
-        self._renderer.disable_depth_rendering()
-        self._renderer.disable_segmentation_rendering()
-        self._renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
-        out["rgb"] = self._renderer.render().copy()
+        renderer.disable_depth_rendering()
+        renderer.disable_segmentation_rendering()
+        renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
+        out["rgb"] = renderer.render().copy()
 
         if return_depth:
-            self._renderer.enable_depth_rendering()
-            self._renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
-            out["depth"] = self._renderer.render().copy()
-            self._renderer.disable_depth_rendering()
+            renderer.enable_depth_rendering()
+            renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
+            out["depth"] = renderer.render().copy()
+            renderer.disable_depth_rendering()
 
         if return_seg:
-            self._renderer.enable_segmentation_rendering()
-            self._renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
-            out["seg"] = self._renderer.render().copy()
-            self._renderer.disable_segmentation_rendering()
+            renderer.enable_segmentation_rendering()
+            renderer.update_scene(self.data, camera=camera_name, scene_option=opt)
+            out["seg"] = renderer.render().copy()
+            renderer.disable_segmentation_rendering()
 
         return out
 
     def close(self) -> None:
-        if self._renderer is not None:
-            self._renderer.close()
+        renderer = getattr(self._tls, "renderer", None)
+        if renderer is not None:
+            try:
+                renderer.close()
+            except Exception:
+                pass
+            self._tls.renderer = None
             self._renderer = None

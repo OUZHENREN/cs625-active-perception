@@ -20,10 +20,10 @@
     </div>
 
     <div class="topbar-gates">
-      <div class="gate-led" id="ledSafety" title="safety_mode = 1 (NORMAL)"><span class="dot"></span>安全 <span class="mono">S=1</span></div>
-      <div class="gate-led" id="ledRobot" title="robot_mode = 7 (RUNNING)"><span class="dot"></span>运行 <span class="mono">R=7</span></div>
-      <div class="gate-led" id="ledCtrl" title="arm_controller active"><span class="dot"></span><span class="mono">ARM_CTRL</span></div>
-      <div class="gate-led" id="ledFt" title="KWR75 六维力在线"><span class="dot"></span><span class="mono">KWR75</span></div>
+      <div class="gate-led" id="ledSafety" title="safety_mode = 1 (NORMAL)"><span class="dot"></span><span id="txtSafety">仿真安全</span></div>
+      <div class="gate-led" id="ledRobot" title="robot_mode = 7 (RUNNING)"><span class="dot"></span><span id="txtRobot">仿真运行</span></div>
+      <div class="gate-led" id="ledCtrl" title="arm_controller active"><span class="dot"></span><span id="txtCtrl">仿真控制</span></div>
+      <div class="gate-led" id="ledFt" title="KWR75 六维力"><span class="dot"></span><span id="txtFt">仿真六维力</span></div>
       <span class="pill" id="driveChanBadge" title="Elite CS625 驱动 TCP 通道 (50001/50003/50004)">驱动 0/3</span>
       <span class="pill" id="envModelBadge" title="runtime/environment/latest/model.json 点数与新鲜度">环境 --</span>
       <span class="pill" id="loadBadge">空载</span>
@@ -129,22 +129,32 @@
             <div class="feedback-bar" id="missionFeedback"></div>
           </div>
 
-          <!-- Column 2: Built-in Multi-View 3D / Camera Viewport + Console -->
+          <!-- Column 2: Built-in HD 3D + Dual-Camera Live Strip + Prominent Console -->
           <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
             <div class="card">
               <div class="card-head">
-                <h3>实时三维与相机视口</h3>
+                <h3>实时三维与双相机视口</h3>
                 <div class="seg-group" id="camGroup">
                   <button class="seg-btn active" data-cam="overview">全局 3D</button>
                   <button class="seg-btn" data-cam="wrist">腕部相机</button>
-                  <button class="seg-btn" data-cam="overhead">俯视相机</button>
-                  <button class="seg-btn" data-cam="ros">真机相机</button>
+                  <button class="seg-btn" data-cam="overhead">顶置相机</button>
                 </div>
               </div>
 
               <div class="viewport-box">
-                <img id="liveViewportImg" src="/stream/sim/overview" alt="实时三维与相机视口" />
-                <div class="viewport-hud" id="viewportHud">SIM · IDLE · 全局 3D</div>
+                <img id="liveViewportImg" src="/snapshot/sim/overview" alt="实时三维视口" />
+                <div class="viewport-hud" id="viewportHud">MuJoCo 仿真 · IDLE · 全局 3D</div>
+              </div>
+
+              <div class="dual-cam-strip">
+                <div class="cam-tile" id="tileWristMini" title="点击放大至主视口">
+                  <img id="miniWristImg" src="/snapshot/sim/wrist" alt="腕部 PS800-E1 画面" />
+                  <span class="cam-tag" id="miniWristTag">腕部 PS800-E1 (仿真)</span>
+                </div>
+                <div class="cam-tile" id="tileOverheadMini" title="点击放大至主视口">
+                  <img id="miniOverheadImg" src="/snapshot/sim/overhead" alt="顶置 USB 相机画面" />
+                  <span class="cam-tag" id="miniOverheadTag">顶置 USB 相机 (仿真)</span>
+                </div>
               </div>
 
               <div class="btn-row">
@@ -153,7 +163,7 @@
                 <button class="btn" id="btnToggleObstacle">注入障碍</button>
                 <button class="btn" id="btnLaunchStudioTop" style="margin-left:auto;">启动独立 3D 窗口</button>
               </div>
-              <div class="muted mono" id="demoSummaryLine">点击“运行仿真演示”可在视口中实时观看主动感知、避障绕行、抓取与柔顺插装全流程。</div>
+              <div class="muted mono" id="demoSummaryLine">点击“运行仿真演示”即可在上方主视口与双相机画面中实时观看全流程运动。</div>
             </div>
 
             <div class="card">
@@ -427,8 +437,26 @@
       <!-- ==================== 04 主动感知 ==================== -->
       <section class="pane" id="pane-vision">
         <div class="pane-head">
-          <h2>视觉测量与双相机主动感知 <span class="tag-ros">/perception/target_pose · /overhead_usb/*</span></h2>
+          <h2>视觉测量与双相机主动感知 <span class="tag-ros">/perception/target_pose · /camera/* · /overhead_usb/*</span></h2>
           <button class="btn btn-sm" id="btnRefreshVision">刷新测量文件</button>
+        </div>
+
+        <!-- Dedicated Live Dual-Camera Image Display -->
+        <div class="card">
+          <div class="card-head">
+            <h3>双相机实时图像监视</h3>
+            <span class="pill" id="visionCamSourcePill">MuJoCo 仿真离屏相机（非真机）</span>
+          </div>
+          <div class="dual-cam-strip">
+            <div class="cam-tile cam-tile-lg">
+              <img id="visionWristImg" src="/snapshot/sim/wrist" alt="腕部 PS800-E1 相机图像" />
+              <span class="cam-tag" id="visionWristTag">腕部 PS800-E1 · /camera/color/image_raw</span>
+            </div>
+            <div class="cam-tile cam-tile-lg">
+              <img id="visionOverheadImg" src="/snapshot/sim/overhead" alt="顶置 USB 相机图像" />
+              <span class="cam-tag" id="visionOverheadTag">顶置 USB 相机 · /overhead_usb/image_raw</span>
+            </div>
+          </div>
         </div>
 
         <div class="grid-2">
