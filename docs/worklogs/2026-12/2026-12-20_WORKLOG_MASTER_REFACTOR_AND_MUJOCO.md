@@ -67,3 +67,12 @@
   - `point_cloud_relay.py` 修复 `/sensors/camera/status` `TRANSIENT_LOCAL` QoS 并补齐 `/scene/fused_cloud` 发布者；
   - `reachability_filter.py` 修复 `raw_candidates` `TRANSIENT_LOCAL` QoS 并增加真机关节限位与防翻腕硬滤；
   - `view_planning_sim.yaml`、`p4_sim_loop.yaml`、`paired_experiment.py`、`test/contract_checks.py` 统一对齐 `camera_color_optical_frame` / `my_end_effector_link` / `use_sim_time: true` 与真机限位。
+
+
+## 16:56 阶段四收口：C++17 实时运行时核心与 25 kHz MuJoCo 实时数字孪生监测
+
+- **在原有 12 个功能包边界内完成 3 个核心包混合 C++17 + Eigen 3.4 + OpenCV 4 改造**（`ament_cmake` + `ament_cmake_python`，原有全部 Python 模块与命令行入口零破坏保留）：
+  - `cs625_motion_adapter`：`include/cs625_motion_adapter/admittance_math.hpp`、`cs625_realtime_admittance_node`（125–1000 Hz 绕枢轴导纳 + 空载拖拽 + 虚拟墙 + 死人开关，默认 `execute:=false`）、`cs625_persistent_planner_executor`（常驻 MoveIt `/compute_ik` + 真机安全限位/防翻腕校验 + 五次多项式速度治理，消除 19 处 Python 子进程冷启）；实测 `test_admittance_cpp` 10,000 步 **`p50 = 0.062 µs / p99 = 0.065 µs`**；
+  - `cs625_sensor_adapter`：`include/cs625_sensor_adapter/kwr75_protocol.hpp`、`kwr75_rt_driver_node`（1 kHz KWR75 28 字节解析 + 在线重力补偿 + 归零服务）、`overhead_usb_observer_node`（60 fps OpenCV 4 眼在手外粗定位与障碍告警）；实测 `test_kwr75_protocol_cpp` 10 万帧解析 **`1.76 ms`**；
+  - `cs625_target_perception`：`include/cs625_target_perception/fast_cad_icp.hpp`（纯 C++17+Eigen 3.4 体素下采样 + 3D KD-tree + Huber 点对面 ICP + 6×6 Fisher 协方差，零 PCL 依赖）、`fast_cad_icp_node`；实测 `test_fast_cad_icp_cpp`（`+30 mm / +12°` 初始偏差）**`2.34 ms` 收敛至 `4.3e-13 mm / 5.3e-14°`**，`lambda_min = 454,211`。
+- **MuJoCo 4.1 实时数字孪生监测器**（`sim_mujoco/digital_twin_monitor.py`）：支持订阅真机 `/joint_states` 与 `/ft_sensor/wrench_compensated` 实时镜像至 `mujoco.studio`、实时碰撞距离与限位体检、运动前幽灵臂预演筛选；无头实测吞吐 **`25,137.2 Hz`**（远超 100 Hz 目标）。

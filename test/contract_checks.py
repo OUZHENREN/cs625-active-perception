@@ -811,10 +811,7 @@ def main() -> int:
         build_type = export.findtext("build_type") if export is not None else None
         expected_build_type = (
             "ament_python" if package_dir in (
-                "cs625_sensor_adapter",
-                "cs625_target_perception",
                 "cs625_view_generation",
-                "cs625_motion_adapter",
                 "cs625_view_evaluation",
                 "cs625_experiment_tools",
                 "cs625_task_orchestrator",

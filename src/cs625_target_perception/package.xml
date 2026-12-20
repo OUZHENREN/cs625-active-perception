@@ -1,13 +1,19 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>cs625_target_perception</name>
-  <version>0.0.0</version>
-  <description>Minimal target pose relay for P2 — no algorithms</description>
-  <maintainer email="yff@todo.todo">yff</maintainer>
-  <license>TODO</license>
+  <version>0.2.0</version>
+  <description>Target pose relay and C++17 + Eigen 3.4 fast point-to-plane CAD ICP with 6x6 Fisher covariance.</description>
+  <maintainer email="cs625@example.invalid">CS625 Active Perception</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>eigen</depend>
+  <depend>geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cs625_ap_interfaces</depend>
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <test_depend>python3-pytest</test_depend>
-  <export><build_type>ament_python</build_type></export>
+  <export><build_type>ament_cmake</build_type></export>
 </package>

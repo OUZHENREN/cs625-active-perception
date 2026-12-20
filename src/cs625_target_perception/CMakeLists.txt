@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.16)
+project(cs625_target_perception)
+
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic -O3)
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(cs625_ap_interfaces REQUIRED)
+
+# Keep existing Python package and console script intact
+ament_python_install_package(${PROJECT_NAME})
+
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/py_scripts")
+set(wrapper "${CMAKE_CURRENT_BINARY_DIR}/py_scripts/target_pose_relay")
+file(WRITE "${wrapper}" "#!/usr/bin/env python3\nfrom cs625_target_perception.target_pose_relay import main\nif __name__ == '__main__':\n    main()\n")
+install(PROGRAMS "${wrapper}" DESTINATION lib/${PROJECT_NAME})
+
+# C++17 + Eigen 3.4 fast point-to-plane CAD ICP + 6x6 Fisher uncertainty node (<150 ms)
+add_executable(fast_cad_icp_node src/fast_cad_icp_node.cpp)
+target_include_directories(fast_cad_icp_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(fast_cad_icp_node Eigen3::Eigen)
+ament_target_dependencies(fast_cad_icp_node
+  rclcpp geometry_msgs sensor_msgs cs625_ap_interfaces)
+
+# C++17 standalone ICP accuracy & speed benchmark
+add_executable(test_fast_cad_icp_cpp test/test_fast_cad_icp_cpp.cpp)
+target_include_directories(test_fast_cad_icp_cpp PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(test_fast_cad_icp_cpp Eigen3::Eigen)
+
+install(TARGETS
+  fast_cad_icp_node
+  test_fast_cad_icp_cpp
+  DESTINATION lib/${PROJECT_NAME}
+)
+install(DIRECTORY include/ DESTINATION include)
+
+ament_package()
