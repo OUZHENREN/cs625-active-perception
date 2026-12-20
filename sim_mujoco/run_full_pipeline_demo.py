@@ -185,7 +185,17 @@ def _run_unload_stage(
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Execute physical Unload (取出): enter upright seated workpiece -> grip -> reverse pivot extract -> place on table."""
+    """Execute realistic multi-stage physical Unload (取出) matching run_pick_and_place.py craft:
+
+      d1_staging -> d2_init_before_slot -> d2a_pre_insert -> d2b_entrance_tilted (-10° empty entry)
+      -> d2c_straighten (align 0° inside upright handle) -> d3b_grip (240->292 mm + payload 16.26 kg)
+      -> d3c_pull_test (+8 mm) -> d3e_return -> d4_tilt_for_removal (pure pivot 0° -> -1.5° at bottom!)
+      -> d5_extract (force-compliant progressive pivot extraction 444.6 -> 0 mm, -1.5° -> -10.0°)
+      -> d6a_lift (+110 mm axial clearance above slot mouth!)
+      -> d6a_straighten_air (smooth pivot level -10.0° -> 0.0° in clear air BEFORE transit!)
+      -> d6b_transit -> d7a_place_pre_grasp -> d7b_place_grasp (pure vertical 0° setdown)
+      -> d8_release (292->240 mm + payload 6.41 kg) -> d9a_withdraw.
+    """
     common = cell.cfgs["common"]
     s_pos = cell.slot_origin_xyz.copy()
     s_rot = R.from_quat(cell.slot_origin_xyzw).as_matrix()
@@ -195,64 +205,142 @@ def _run_unload_stage(
     T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
     T_piv_tcp = np.linalg.inv(T_tcp_piv)
 
-    # Actual workpiece pose inside slot -> derive exact upright grasp TCP
+    # Actual workpiece pose seated upright inside slot -> exact upright handle grasp TCP
     mp_cur, mr_cur = cell.get_workpiece_pose()
     T_w_mod = np.eye(4); T_w_mod[:3, :3] = mr_cur; T_w_mod[:3, 3] = mp_cur
     giw = common["grasp_in_workpiece_frame"]
     T_w_grasp_slot = T_w_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
     slot_grasp_pos, slot_grasp_rot = T_w_grasp_slot[:3, 3], T_w_grasp_slot[:3, :3]
-    slot_above_pos = slot_grasp_pos + np.array([0.0, 0.0, 0.24])
+    # Tilted (-8 deg) empty-gripper mouth approach matching d2b_entrance_tilted -> d2c_straighten
+    T_slot_tilted_entry = np.eye(4)
+    T_slot_tilted_entry[:3, :3] = slot_grasp_rot @ R.from_euler("y", -8.0, degrees=True).as_matrix()
+    T_slot_tilted_entry[:3, 3] = slot_grasp_pos + np.array([0.0, 0.0, 0.14])
+    slot_above_pos = slot_grasp_pos + np.array([0.0, 0.0, 0.25])
 
     t_unload = 0.0
-    # Ensure gripper closed (240 mm) before entering handle cavity from straight above
-    _animate_gripper_span(cell, 240.0, duration_s=0.25, phase="d2_init_before_slot", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event)
+    _animate_gripper_span(
+        cell, 240.0, duration_s=0.25, phase="d2_init_before_slot", carrying=False, payload_profile="empty",
+        on_step=on_step, stop_event=stop_event,
+    )
 
-    # 1. High clear staging directly above seated handle -> vertical top-down descent into handle
+    # 1. d1_staging -> d2b_entrance_tilted (-8° mouth clear) -> d2c_straighten (level empty gripper to 0° ABOVE handle)
+    #    -> pure vertical 0° descent straight into the upright 244 mm handle cavity!
+    slot_above_upright = slot_grasp_pos + np.array([0.0, 0.0, 0.22])
     _, d1 = _step_joint_move_with_cb(
-        cell, slot_above_pos, slot_grasp_rot,
+        cell, slot_above_pos, T_slot_tilted_entry[:3, :3],
         max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
         phase="d1_staging", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    _, d2 = _step_cart_move_with_cb(
-        cell, slot_grasp_pos, slot_grasp_rot, linear_speed_m_s=0.055, settle_s=0.15,
+    _, d2b = _step_cart_move_with_cb(
+        cell, slot_above_upright, slot_grasp_rot, linear_speed_m_s=0.06, settle_s=0.10,
         phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    t_unload += d1 + d2
+    _, d2c = _step_cart_move_with_cb(
+        cell, slot_grasp_pos, slot_grasp_rot, linear_speed_m_s=0.05, settle_s=0.15,
+        phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d1 + d2b + d2c
     if stop_event is not None and stop_event.is_set():
         return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
 
-    # 2. Animated outward grip 240 -> 292 mm + payload switch empty -> workpiece (16.259 kg / 45 N·m)
+    # 2. d3b_grip: animated outward grip 240 -> 292 mm + payload switch empty -> workpiece (16.259 kg / 45 N·m)
     span_open = _animate_gripper_span(
         cell, 292.0, duration_s=0.55, phase="d3b_grip", carrying=True, payload_profile="workpiece",
         on_step=on_step, stop_event=stop_event,
     )
     t_unload += 0.55
 
-    # 3. Gentle pull-test (+12 mm upward) to confirm solid form-closure engagement before extraction
+    # 3. d3c_pull_test (+10 mm upward tension check) -> d3e_return (settle +6 mm clear of floor before removal tilt!)
     _, d_pull = _step_cart_move_with_cb(
-        cell, slot_grasp_pos + np.array([0.0, 0.0, 0.012]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.15,
+        cell, slot_grasp_pos + np.array([0.0, 0.0, 0.010]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
         phase="d3c_pull_test", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
-    t_unload += d_pull
+    anchor_pos = slot_grasp_pos + s_rot @ np.array([0.0, 0.0, 0.006])
+    _, d_ret = _step_cart_move_with_cb(
+        cell, anchor_pos, slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
+        phase="d3e_return", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d_pull + d_ret
 
-    # 4. Reverse pivot-based tilted extraction (d4_tilt_for_removal -> d5_extract):
-    # First tilt smoothly from 0 deg to -1.5 deg at bottom play, then extract 444.6 mm while smoothly tilting -1.5 -> -10 deg!
+    # Helper anchored directly to ACTUAL gripped upright pose (zero step jump at d4 start!)
+    def _compose_extract_tcp(lift_m: float, tilt_deg: float, corr_xy_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        T_base = np.eye(4); T_base[:3, :3] = slot_grasp_rot
+        slot_shift = np.array([corr_xy_m[0], corr_xy_m[1], lift_m])
+        T_base[:3, 3] = anchor_pos + s_rot @ slot_shift
+        Rt = np.eye(4); Rt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
+        T_cmd = T_base @ T_tcp_piv @ Rt @ T_piv_tcp
+        return T_cmd[:3, 3].copy(), T_cmd[:3, :3].copy()
+
+    # Tare KWR75 right before bottom removal tilt & compliant extraction
+    ft_proc = KWR75WrenchProcessor(carrying_workpiece=True, latency_steps=2, noise_force_std_n=0.20)
+    ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
     ctrl_dt = 0.02
     substeps = max(1, int(round(ctrl_dt / cell.dt)))
     q_cur = cell.get_arm_joints()
-    n_ext = int(round(6.5 / ctrl_dt))
+    corr_xy = np.zeros(2, dtype=float)
+    v_xy = np.zeros(2, dtype=float)
+    extract_peak_f = 0.0
+
+    # 4. d4_tilt_for_removal: DEDICATED pure pivot rotation (0.0° -> -1.5°) with 6 mm floor clearance BEFORE lifting!
+    n_tilt = int(round(0.90 / ctrl_dt))
+    for k in range(1, n_tilt + 1):
+        if stop_event is not None and stop_event.is_set():
+            return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+        u = k / n_tilt
+        s = u * u * (3.0 - 2.0 * u)
+        tilt_deg = -1.5 * s
+        R_ft = cell.get_ft_site_rot()
+        ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
+        f_slot = s_rot.T @ (R_ft @ ext[:3])
+        extract_peak_f = max(extract_peak_f, float(np.linalg.norm(f_slot[:2])))
+        t_pos, t_rot = _compose_extract_tcp(0.0, tilt_deg, corr_xy)
+        ik = solve_site_ik(cell.model, t_pos, t_rot, q_init=q_cur, mode="sim_relaxed", max_iter=25)
+        if ik.success:
+            for sub in range(substeps):
+                a = (sub + 1) / substeps
+                cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                cell.step_physics(1)
+            q_cur = ik.q
+        else:
+            cell.step_physics(substeps)
+        if on_step and (k % 3 == 0 or k == n_tilt):
+            on_step(cell, {
+                "phase": "d4_tilt_for_removal",
+                "carrying": True,
+                "payload_profile": "workpiece",
+                "insert_depth_mm": 444.6,
+                "tilt_deg": round(abs(tilt_deg), 2),
+                "contact_state": "BOTTOM_CONTACT",
+                "contact_class": "BOTTOM_CONTACT",
+                "ext_wrench": [round(float(v), 3) for v in ext],
+            })
+    t_unload += 0.90
+
+    # 5. d5_extract: FORCE-COMPLIANT progressive pivot extraction (lift 0 -> 445 mm, tilt -1.5° -> -10.0°!)
+    n_ext = int(round(7.0 / ctrl_dt))
     for k in range(1, n_ext + 1):
         if stop_event is not None and stop_event.is_set():
             return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
         u = k / n_ext
         s = u * u * (3.0 - 2.0 * u)
-        depth_rem = 0.4446 * (1.0 - s)  # 444.6 mm -> 0.0 mm
-        tilt_deg = -1.5 + s * (-10.0 - (-1.5)) if u > 0.06 else (-1.5 * (u / 0.06))
-        T_base = np.eye(4); T_base[:3, :3] = str_rot
-        T_base[:3, 3] = str_pos + s_rot @ np.array([0.0, 0.0, 0.4446 - depth_rem])
-        Rt = np.eye(4); Rt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
-        T_cmd = T_base @ T_tcp_piv @ Rt @ T_piv_tcp
-        ik = solve_site_ik(cell.model, T_cmd[:3, 3], T_cmd[:3, :3], q_init=q_cur, mode="sim_relaxed", max_iter=25)
+        lift_m = 0.445 * s
+        depth_rem = max(0.0, 0.445 - lift_m)
+        tilt_deg = -1.5 + s * (-10.0 - (-1.5))
+
+        R_ft = cell.get_ft_site_rot()
+        ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
+        f_slot = s_rot.T @ (R_ft @ ext[:3])
+        f_lat = float(np.linalg.norm(f_slot[:2]))
+        extract_peak_f = max(extract_peak_f, f_lat)
+        fx_e = 0.0 if abs(f_slot[0]) <= 2.5 else math.copysign(abs(f_slot[0]) - 2.5, f_slot[0])
+        fy_e = 0.0 if abs(f_slot[1]) <= 2.5 else math.copysign(abs(f_slot[1]) - 2.5, f_slot[1])
+        v_xy[0] += ((fx_e - 260.0 * v_xy[0]) / 20.0) * ctrl_dt
+        v_xy[1] += ((fy_e - 260.0 * v_xy[1]) / 20.0) * ctrl_dt
+        corr_xy[0] = float(np.clip(corr_xy[0] + v_xy[0] * ctrl_dt, -0.004, 0.004))
+        corr_xy[1] = float(np.clip(corr_xy[1] + v_xy[1] * ctrl_dt, -0.005, 0.005))
+
+        t_pos, t_rot = _compose_extract_tcp(lift_m, tilt_deg, corr_xy)
+        ik = solve_site_ik(cell.model, t_pos, t_rot, q_init=q_cur, mode="sim_relaxed", max_iter=25)
         if ik.success:
             for sub in range(substeps):
                 a = (sub + 1) / substeps
@@ -263,22 +351,31 @@ def _run_unload_stage(
             cell.step_physics(substeps)
         if on_step and k % 3 == 0:
             on_step(cell, {
-                "phase": "d4_tilt_for_removal" if u < 0.10 else "d5_extract",
+                "phase": "d5_extract",
                 "carrying": True,
                 "payload_profile": "workpiece",
                 "insert_depth_mm": round(depth_rem * 1000.0, 1),
                 "tilt_deg": round(abs(tilt_deg), 2),
+                "corr_xyz_mm": [round(corr_xy[0] * 1000, 2), round(corr_xy[1] * 1000, 2), 0.0],
                 "contact_state": "SLIDE",
-                "contact_class": "FREE",
+                "contact_class": "WALL_CONTACT" if f_lat > 2.5 else "FREE",
+                "ext_wrench": [round(float(v), 3) for v in ext],
             })
-    t_unload += 6.5
+    t_unload += 7.0
 
-    # 5. Lift clear above slot mouth -> transit back over workpiece table -> vertical place -> animated release -> withdraw
-    cur_p, cur_r = cell.get_tcp_pose()
+    # 6. d6a_lift (+110 mm axial clearance above slot mouth) -> PURE AIR-LEVELING (-10.0° -> 0.0° BEFORE transit!)
+    t_clear_tilted_p, t_clear_tilted_r = _compose_extract_tcp(0.445 + 0.11, -10.0, corr_xy)
     _, d_lift = _step_cart_move_with_cb(
-        cell, cur_p + np.array([0.0, 0.0, 0.09]), cur_r, linear_speed_m_s=0.08,
+        cell, t_clear_tilted_p, t_clear_tilted_r, linear_speed_m_s=0.075, settle_s=0.10,
         phase="d6a_lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
+    t_clear_lvl_p, t_clear_lvl_r = _compose_extract_tcp(0.445 + 0.11, 0.0, np.zeros(2))
+    _, d_lvl = _step_cart_move_with_cb(
+        cell, t_clear_lvl_p, t_clear_lvl_r, linear_speed_m_s=0.06, settle_s=0.12,
+        phase="d6a_lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+    )
+
+    # 7. d6b_transit (upright 0.0°) -> d7a_place_pre_grasp (vertical 220 mm hover) -> d7b_place_grasp (pure vertical 0°)
     T_w_place_mod = np.eye(4); T_w_place_mod[:3, :3] = target_table_rot; T_w_place_mod[:3, 3] = target_table_xyz
     T_w_place_tcp = T_w_place_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
     place_pos, place_rot = T_w_place_tcp[:3, 3], T_w_place_tcp[:3, :3]
@@ -290,23 +387,24 @@ def _run_unload_stage(
         phase="d6b_transit", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
     _, d_tr2 = _step_joint_move_with_cb(
-        cell, place_above, place_rot, max_joint_speed_rad_s=transit_speed_rad_s,
+        cell, place_above, place_rot, max_joint_speed_rad_s=transit_speed_rad_s, settle_s=0.12,
         phase="d7a_place_pre_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
     _, d_pl = _step_cart_move_with_cb(
-        cell, place_pos + np.array([0.0, 0.0, 0.004]), place_rot, linear_speed_m_s=0.05, settle_s=0.20,
+        cell, place_pos - np.array([0.0, 0.0, 0.004]), place_rot, linear_speed_m_s=0.04, settle_s=0.30,
         phase="d7b_place_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
     span_closed = _animate_gripper_span(
         cell, 240.0, duration_s=0.50, phase="d8_release", carrying=False, payload_profile="empty",
         on_step=on_step, stop_event=stop_event,
     )
-    cell.step_hold(0.25)
+    cell.step_hold(0.45)
     _, d_wd = _step_cart_move_with_cb(
-        cell, place_above, place_rot, linear_speed_m_s=0.08, settle_s=0.15,
+        cell, place_above, place_rot, linear_speed_m_s=0.075, settle_s=0.25,
         phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    t_unload += d_lift + d_tr1 + d_tr2 + d_pl + 0.75 + d_wd
+    cell.step_hold(0.30)
+    t_unload += d_lift + d_lvl + d_tr1 + d_tr2 + d_pl + 1.25 + d_wd
 
     mp_final, mr_final = cell.get_workpiece_pose()
     place_err_mm = round(float(np.linalg.norm(mp_final[:2] - target_table_xyz[:2]) * 1000.0), 2)
@@ -314,10 +412,11 @@ def _run_unload_stage(
     mod_up = mr_final @ np.array([0.0, 0.0, -1.0])
     upright_deg = round(float(math.degrees(math.acos(np.clip(mod_up[2], -1.0, 1.0)))), 3)
     return {
-        "passed": bool(span_open > 285.0 and span_closed < 245.0 and place_err_mm < 35.0 and z_ok and upright_deg < 5.0),
+        "passed": bool(span_open > 285.0 and span_closed < 245.0 and place_err_mm < 25.0 and z_ok and upright_deg < 2.0),
         "unload_time_s": round(t_unload, 2),
         "place_xy_err_mm": place_err_mm,
         "place_upright_deg": upright_deg,
+        "extract_peak_lat_f_n": round(extract_peak_f, 2),
         "gripper_open_mm": round(span_open, 2),
         "gripper_closed_mm": round(span_closed, 2),
     }

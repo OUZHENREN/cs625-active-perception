@@ -399,7 +399,7 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
             ext_w = ft_proc.process(cell.read_kwr75_raw(), R_ft)
             peak_fz = max(peak_fz, abs(float((s_rot.T @ (R_ft @ ext_w[:3]))[2])))
             out = ctrl.step(ext_w, R_ft, ctrl_dt)
-            if out.aborted or out.done:
+            if out.aborted:
                 break
             ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=25)
             if ik.success:
@@ -410,13 +410,18 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)
+            if out.done:
+                cell.step_hold(0.30)
+                break
 
-        t_ins = ins_steps * ctrl_dt
+        t_ins = ins_steps * ctrl_dt + 0.30
         t_total += t_ins
 
-        # Release fingers & settle, then measure physical workpiece seating in slot frame!
+        # Release fingers, withdraw clear, then measure self-supported physical workpiece seating in slot frame!
         span_closed = cell.command_gripper_span_mm(240.0, duration_s=0.4)
         cell.step_hold(0.25)
+        cur_p, cur_R = cell.get_tcp_pose()
+        ok5, d5 = cell.move_to_pose_cartesian(cur_p + np.array([0.0, 0.0, 0.12]), cur_R, linear_speed_m_s=0.08, settle_s=0.25)
         mp_end, mr_end = cell.get_workpiece_pose()
         bc = np.array([[-0.429, 0.033, 0.225], [0.012, 0.033, 0.225], [-0.429, 0.109, 0.225], [0.012, 0.109, 0.225]])
         bw = (mr_end @ bc.T).T + mp_end
@@ -424,10 +429,7 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         mod_up = mr_end @ np.array([0.0, 0.0, -1.0])
         slot_up = s_rot @ np.array([0.0, 0.0, 1.0])
         final_tilt_deg = round(float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0)))), 3)
-
-        cur_p, cur_R = cell.get_tcp_pose()
-        ok5, d5 = cell.move_to_pose_cartesian(cur_p + np.array([0.0, 0.0, 0.12]), cur_R, linear_speed_m_s=0.08)
-        t_total += 0.65 + d5
+        t_total += 0.90 + d5
 
         return {
             "pick_ok": bool(ok1 and ok2 and ok3 and picked_lift_mm > 140.0 and span_open > 285.0),

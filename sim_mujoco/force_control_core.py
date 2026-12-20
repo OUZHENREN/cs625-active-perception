@@ -163,9 +163,10 @@ class PivotAdmittanceParams:
     desired_fz_n: float = 6.0             # gentle downward seating contact bias (N)
     deadband_f_n: float = 1.8
     deadband_m_nm: float = 0.25
-    max_corr_x_m: float = 0.015           # +-15 mm lateral X compliance clamp
-    max_corr_y_m: float = 0.008           # +-8 mm lateral Y compliance clamp
-    max_corr_ry_deg: float = 6.0          # +-6 deg angular compliance around progressive schedule
+    max_corr_x_m: float = 0.0050          # +5.0 mm max +X into back datum (prevents runaway slide!)
+    max_corr_x_neg_m: float = 0.0110      # -11.0 mm max -X away from vertical back wall during tilted descent
+    max_corr_y_m: float = 0.0080          # +-8.0 mm lateral Y compliance clamp
+    max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
     # Force thresholds & safety guards
     bottom_fz_trigger_n: float = 16.0
     bottom_depth_min_m: float = 0.415
@@ -351,12 +352,19 @@ class PivotAdmittanceController:
         B_x, B_y, B_z = (b * alpha_b for b in self.p.B_xyz)
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
-        # Compliance yields WITH the contact reaction force (f_slot pushes workpiece away from wall)
-        ax = (blend * fx - B_x * self.v_xyz[0] - K_x * self.e_xyz[0]) / M_x
-        ay = (blend * fy - B_y * self.v_xyz[1] - K_y * self.e_xyz[1]) / M_y
+        # During STRAIGHTEN, keep the bottom pivot pinned (pure rotation around pivot, ZERO forced lateral slide!),
+        # only yielding gently if real lateral wall contact exceeds 3.5 N!
+        if self.state == ContactState.STRAIGHTEN:
+            fx_s = self._deadband(float(f_slot[0]), 3.5)
+            fy_s = self._deadband(float(f_slot[1]), 3.5)
+            ax = (fx_s - (B_x * 1.4) * self.v_xyz[0]) / M_x
+            ay = (fy_s - (B_y * 1.4) * self.v_xyz[1]) / M_y
+        else:
+            ax = (blend * fx - B_x * self.v_xyz[0] - K_x * self.e_xyz[0]) / M_x
+            ay = (blend * fy - B_y * self.v_xyz[1] - K_y * self.e_xyz[1]) / M_y
         self.v_xyz[0] += ax * dt
         self.v_xyz[1] += ay * dt
-        self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_m, self.p.max_corr_x_m))
+        self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
         self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, -self.p.max_corr_y_m, self.p.max_corr_y_m))
 
         # Pivot rotational admittance (M_ry ddot_e + B_ry dot_e + K_ry e = m_pivot_y)
@@ -428,20 +436,20 @@ class PivotAdmittanceController:
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.STRAIGHTEN:
-            # Smoothly rotate around workpiece pivot all the way to 0.00 deg upright without pinching walls
-            rate = 1.0 / 1.15  # ~1.15 s smooth straighten
+            # Pure rotation around bottom workpiece pivot from bottom_play_tilt -> exact 0.00 deg!
+            # Zero forced lateral translation (pivot stays pinned on slot bottom floor).
+            rate = 1.0 / 1.15
             if abs(my) > 6.0:
                 rate *= 0.45
             self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
             s = self._straighten_progress
             eased = s * s * (3.0 - 2.0 * s)
             start_deg = getattr(self, "_tilt_at_straighten_start", self.p.bottom_play_tilt_deg)
-            self.tilt_deg = float((1.0 - eased) * start_deg + 0.20 * math.degrees(self.e_ry) * (1.0 - eased))
-            # Relax excess +X wedge-entry drift smoothly toward vertical datum center so back wall never pinches at 0 deg
-            if self.e_xyz[0] > 0.0015 or f_slot[0] < -1.5:
-                self.e_xyz[0] = float(np.clip(self.e_xyz[0] - 0.012 * dt, -self.p.max_corr_x_m, self.p.max_corr_x_m))
+            self.tilt_deg = float((1.0 - eased) * start_deg)
             if self._straighten_progress >= 1.0:
                 self.tilt_deg = 0.0
+                self.v_xyz[:] = 0.0
+                self.v_ry = 0.0
                 self.state = ContactState.SEATED
                 done = True
 
