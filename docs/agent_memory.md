@@ -260,7 +260,7 @@
 
 ④ 当前主线（取代原双模式与教学/六模式描述）：
    唯一活跃主线 = 效率模式（run_task.py + run_pick_and_place.py + load_efficient.yaml + EfficiencyTab）。
-   示教模式（scripts/teaching/*、SafeTab）与六模式（cs625_ui.py、cs625_rviz_panel）均已冻结，不再修改。
+   示教模式（scripts/teaching/*）与原 5 套分裂旧 UI（已归档至 `docs/archive/2026-12-20-legacy-uis/`）及 `cs625_rviz_panel` 均已停用，统一使用 `cs625_hmi/` Web 工业控制台。
 
 ⑤ 工件粗观测位：单一权威见 config/tasks/common.yaml:observe.workpiece_coarse_efficient；
    精观测视角见 config/tasks/common.yaml:workpiece_views（引入眼在手外 USB 相机后可解除固定角落限制）。

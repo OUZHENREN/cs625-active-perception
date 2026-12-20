@@ -41,10 +41,10 @@
       "problemMatcher": []
     },
     {
-      "label": "④ 面板 · 两模式（4K）",
-      "detail": "PyQt5 面板：安全模式页（状态条 + 开始/续跑/中止 + 阶段进度 + 日志）与 效率模式页（阶段勾选 + 参数表 + 实时力矩 + 相机预览 + 结果表）。",
+      "label": "④ 统一 Web 工业控制台（HMI :7800）",
+      "detail": "统一 Web 工业控制台（取代原 5 套分裂界面）：任务总控 + 60 fps 六维力示波与空载柔顺拖拽 + 夹爪 9.85 kg 防坠落双锁 + 双相机 NBV + MuJoCo 4.1 数字孪生。默认 sim 安全模式。",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/cs625_panel.py",
+      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; port=\"${CS625_HMI_PORT:-7800}\"; URL=\"http://127.0.0.1:$port/\"; echo \"  CS625 统一 Web HMI: $URL\"; ( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) & exec python3 -m cs625_hmi.server --port \"$port\"'",
       "problemMatcher": []
     },
     {
@@ -66,20 +66,20 @@
       "problemMatcher": []
     },
     {
-      "label": "⑦b 力传感器 · 六维力检测页面",
-      "detail": "打开六维力检测页面（浏览器 127.0.0.1:7810）：六分量大字（N，括号 kg）、%FS、六色曲线、最近 10 s 最小/最大/平均/标准差、一键清零、存/扣自重基线、暂停、CSV 记录、重连。数据源自动选择：设备在 Windows COM7（PS 流式读取），若 WSL 有 /dev/ttyUSB* 则直读串口。",
+      "label": "⑦b MuJoCo 数字孪生 · 实时监测 (:8766)",
+      "detail": "启动 MuJoCo 4.1 Studio Web 实时数字孪生监测器（100+ Hz 同步、碰撞间隙与运动前幽灵臂预筛，可与真机 ROS 2 联调 --ros2）。",
       "type": "shell",
-      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\nport=\"${CS625_FT_HTTP_PORT:-7810}\"; URL=\"http://127.0.0.1:$port/\"\necho \"  页面： $URL   （数据源自动：Windows COM7 或 WSL /dev/ttyUSB*）\"\n( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) &\nexec python3 scripts/ft_page.py --source auto --http-port \"$port\"'",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 sim_mujoco/digital_twin_monitor.py --port 8766",
       "options": {
         "cwd": "${workspaceFolder}"
       },
       "problemMatcher": []
     },
     {
-      "label": "⑦c 夹爪 · 电机操作页面",
-      "detail": "打开夹爪电机操作页面（浏览器 127.0.0.1:7811）：状态、初始化、全开/全闭、到位（0–80 mm）、夹持。走 Windows COM9（CH340，115200），与 KWR75 的 RS-485 不是同一个口；首次上电可能一次 bad status response，重试即通。",
+      "label": "⑦c 空载拖拽 · 官方 Freedrive 安全预检 (dry-run)",
+      "detail": "空载柔顺拖拽预检（默认 --dry-run 不切控制器；实机上机加 --apply，强制检查空载与 >1 Hz 死人开关）。",
       "type": "shell",
-      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\nport=\"${CS625_GRIPPER_HTTP_PORT:-7811}\"; URL=\"http://127.0.0.1:$port/\"\necho \"  页面： $URL   夹爪 Windows COM9 @115200\"\n( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) &\nexec python3 scripts/gripper_page.py --http-port \"$port\"'",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/freedrive_guard.py --dry-run",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -182,10 +182,10 @@
       "problemMatcher": []
     },
     {
-      "label": "⑲ 力控 · 状态机监视（只读）",
+      "label": "⑲ MuJoCo 端到端全流程演示（NBV+抓取+444.6mm导纳）",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/force_control_panel.py",
-      "detail": "只读窗口：订阅 /force_control/state，显示七态状态机、深度/θ vs θ_max、X/Y 偏移、六维力力矩、判据灯（含“保护在生效”）、事件日志、循环性能。不发任何指令。想先看界面可加 --demo。",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; MUJOCO_GL=osmesa python3 sim_mujoco/run_full_pipeline_demo.py",
+      "detail": "离线 MuJoCo 4.1 端到端验证：离位工件俯视粗定位 + 闭环 6-DOF NBV + 动态避障 + 292 mm 形锁抓取 + 444.6 mm 绕枢轴导纳插装，总耗时 <40 s。",
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",

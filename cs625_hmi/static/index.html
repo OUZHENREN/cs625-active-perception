@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CS625 · Optical Assembly Industrial HMI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Persistent 48px Industrial Top Safety & Interlock Bar -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-mark">CS625</span>
+      <span class="brand-sub">OPTICAL CELL HMI</span>
+      <span id="badge-source" class="pill pill-neutral">SIM / MUJOCO</span>
+    </div>
+
+    <div class="topbar-gates" aria-label="Four-Gate Hardware Health">
+      <span id="gate-safety" class="gate-led ok"><i class="dot"></i>SAFETY NORMAL</span>
+      <span id="gate-robot" class="gate-led ok"><i class="dot"></i>ROBOT RUNNING</span>
+      <span id="gate-ctrl" class="gate-led ok"><i class="dot"></i>ARM CTRL</span>
+      <span id="gate-ft" class="gate-led ok"><i class="dot"></i>KWR75 FT</span>
+      <span id="badge-carry" class="pill pill-neutral">UNLOADED</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-theme" class="btn btn-ghost" title="切换浅色工业仪表 / 深色 SCADA 主题">DARK</button>
+      <button id="btn-reset-estop" class="btn btn-outline hidden">RESET</button>
+      <button id="btn-estop" class="btn btn-estop" title="立即中止 (Esc)">STOP</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Compact Left Navigation Rail (5 Unified Workspaces) -->
+    <nav class="rail" aria-label="HMI Workspaces">
+      <div class="rail-section">WORKSPACES</div>
+      <button class="rail-item active" data-tab="mission">
+        <span class="rail-code">01</span><span>任务总控</span>
+      </button>
+      <button class="rail-item" data-tab="force">
+        <span class="rail-code">02</span><span>力控与拖拽</span>
+      </button>
+      <button class="rail-item" data-tab="gripper">
+        <span class="rail-code">03</span><span>夹爪与互锁</span>
+      </button>
+      <button class="rail-item" data-tab="nbv">
+        <span class="rail-code">04</span><span>双相机 NBV</span>
+      </button>
+      <button class="rail-item" data-tab="twin">
+        <span class="rail-code">05</span><span>数字孪生</span>
+      </button>
+
+      <div class="rail-footer">
+        <div class="kv-mini"><span>TCP Z</span><strong id="rail-tcp-z" class="mono">0.466 m</strong></div>
+        <div class="kv-mini"><span>|F|</span><strong id="rail-f-norm" class="mono">0.0 N</strong></div>
+        <div class="kv-mini"><span>SPAN</span><strong id="rail-span" class="mono">240.0 mm</strong></div>
+        <div class="kv-mini"><span>WS</span><strong id="rail-ws" class="mono">CONN</strong></div>
+      </div>
+    </nav>
+
+    <!-- Main Workspace Area -->
+    <main class="workspace">
+      <!-- 01: Mission Control -->
+      <section id="tab-mission" class="pane active">
+        <div class="pane-head">
+          <h2>任务总控 · 效率模式装配主线</h2>
+          <span id="mission-phase-pill" class="pill pill-info">IDLE</span>
+        </div>
+
+        <div class="pipeline-strip">
+          <div class="pipe-step"><span>01</span>俯视粗定位</div>
+          <div class="pipe-step"><span>02</span>NBV 精测</div>
+          <div class="pipe-step"><span>03</span>292mm 形锁抓</div>
+          <div class="pipe-step"><span>04</span>连续高速转运</div>
+          <div class="pipe-step"><span>05</span>444.6mm 枢轴插</div>
+          <div class="pipe-step"><span>06</span>释放退回</div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>运行参数与预演控制</h3>
+              <span class="meta">默认 dry-run / 不触发真机运动</span>
+            </div>
+            <div class="form-row">
+              <label for="sel-speed">长距离转运速度档位 (rad/s)</label>
+              <select id="sel-speed" class="input-ctrl">
+                <option value="0.10">0.10 rad/s · 保守分段 (17.86 s)</option>
+                <option value="0.20" selected>0.20 rad/s · 真机硬上限 (7.03 s)</option>
+                <option value="0.35">0.35 rad/s · MuJoCo Tier-1 (4.01 s)</option>
+                <option value="0.50">0.50 rad/s · MuJoCo Tier-2 (2.82 s)</option>
+                <option value="0.70">0.70 rad/s · MuJoCo Tier-3 (2.03 s)</option>
+              </select>
+            </div>
+            <div class="btn-row">
+              <button id="btn-dry-run" class="btn btn-primary">运行任务 Dry-Run 校验</button>
+              <button id="btn-mission-preview" class="btn btn-outline">MuJoCo 幽灵臂轨迹预筛</button>
+            </div>
+            <pre id="mission-dryrun-out" class="console-box">就绪。点击“运行任务 Dry-Run 校验”检查 load_efficient 合并配置与速度治理。</pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>六轴实时关节角与真机安全区间</h3>
+              <span class="meta">权威源 config/tasks/common.yaml:safety_limits</span>
+            </div>
+            <div id="joint-bars" class="joint-list"></div>
+            <div class="coord-strip">
+              <div><span class="lbl">TCP (base_link)</span><span id="val-tcp" class="mono">0.876, 0.250, 0.466 m</span></div>
+              <div><span class="lbl">PIVOT (-46,0,375.5)</span><span id="val-pivot" class="mono">0.876, 0.266, 0.190 m</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>系统事件与安全日志</h3>
+            <span class="meta">按时间倒序</span>
+          </div>
+          <div id="event-log" class="event-log mono"></div>
+        </div>
+      </section>
+
+      <!-- 02: Force Control & Hand-Guiding -->
+      <section id="tab-force" class="pane">
+        <div class="pane-head">
+          <h2>六维力实时示波与空载柔顺拖拽</h2>
+          <div class="btn-row">
+            <button id="btn-ft-tare" class="btn btn-primary">空载归零 (Tare)</button>
+            <button id="btn-osc-pause" class="btn btn-outline">暂停波形</button>
+            <button id="btn-osc-csv" class="btn btn-outline">导出 CSV</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid-6">
+          <div class="kpi"><span class="lbl">FX (N)</span><strong id="k-fx" class="val mono">0.00</strong></div>
+          <div class="kpi"><span class="lbl">FY (N)</span><strong id="k-fy" class="val mono">0.00</strong></div>
+          <div class="kpi"><span class="lbl">FZ (N)</span><strong id="k-fz" class="val mono">0.00</strong></div>
+          <div class="kpi"><span class="lbl">MX (N·m)</span><strong id="k-mx" class="val mono">0.000</strong></div>
+          <div class="kpi"><span class="lbl">MY (N·m)</span><strong id="k-my" class="val mono">0.000</strong></div>
+          <div class="kpi"><span class="lbl">MZ (N·m)</span><strong id="k-mz" class="val mono">0.000</strong></div>
+        </div>
+
+        <div class="grid-force">
+          <div class="card">
+            <div class="card-head">
+              <h3>KWR75 实时示波器 (Canvas 60 fps)</h3>
+              <span class="meta">红线：空载 25 N / 带件 45 N 安全阈值</span>
+            </div>
+            <div class="osc-wrap">
+              <div class="osc-label">FORCE — Fx (蓝) · Fy (绿) · Fz (橙) [N]</div>
+              <canvas id="osc-force" width="760" height="170"></canvas>
+              <div class="osc-label">TORQUE — Mx (蓝) · My (绿) · Mz (橙) [N·m]</div>
+              <canvas id="osc-torque" width="760" height="140"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>空载柔顺拖拽控制台</h3>
+              <span id="hg-status-pill" class="pill pill-neutral">DISARMED</span>
+            </div>
+            <p class="hint">
+              仅限空载使用；启用前必须先执行空载归零（Tare）。拖拽时需持续按住下方死人开关（&gt;1 Hz 心跳），松手即刻冻结，线速度硬限 0.08 m/s 并受虚拟墙保护。
+            </p>
+            <div class="form-row">
+              <label for="sel-hg-mode">拖拽路线</label>
+              <select id="sel-hg-mode" class="input-ctrl">
+                <option value="kwr75_admittance">KWR75 六维力导纳拖拽 (3.5 N 死区 + 虚拟墙)</option>
+                <option value="official_freedrive">官方 CS625 freedrive_controller 封装</option>
+              </select>
+            </div>
+            <div class="btn-row">
+              <button id="btn-hg-arm" class="btn btn-primary">预备拖拽 (ARM)</button>
+              <button id="btn-hg-disarm" class="btn btn-outline">撤防</button>
+            </div>
+            <button id="btn-deadman" class="btn btn-deadman" disabled>按住死人开关 (HOLD TO GUIDE · &gt;1 Hz)</button>
+            <div id="hg-feedback" class="feedback-bar"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03: Gripper & Hardware Interlocks -->
+      <section id="tab-gripper" class="pane">
+        <div class="pane-head">
+          <h2>夹爪外撑控制与 9.85 kg 防坠落互锁</h2>
+          <span id="grip-state-pill" class="pill pill-neutral">240.0 mm · CLOSED</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>外撑式形锁夹爪控制 (240 → 292 mm)</h3>
+              <span class="meta">内跨 244 mm · 单侧行程 0–30 mm</span>
+            </div>
+            <div class="span-gauge">
+              <div class="span-readout"><strong id="val-span-big" class="val mono">240.0</strong><span>mm</span></div>
+              <div class="bar-track"><div id="bar-span-fill" class="bar-fill" style="width: 0%"></div></div>
+              <div class="bar-scale mono"><span>240 mm 闭合</span><span>244 mm 扶手内跨</span><span>292 mm 撑紧</span><span>300 mm 上限</span></div>
+            </div>
+
+            <div class="interlock-box">
+              <label class="check-row">
+                <input type="checkbox" id="chk-carrying" />
+                <span>模拟/标记当前携带 9.85 kg 工件（激活防坠落双锁）</span>
+              </label>
+              <label class="check-row warn-row">
+                <input type="checkbox" id="chk-allow-release" />
+                <span>显式允许带件释放 (--allow-release，仅工件落座后勾选)</span>
+              </label>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-grip-open" class="btn btn-primary">撑紧抓取 (292 mm)</button>
+              <button id="btn-grip-close" class="btn btn-danger-outline">闭合松爪 (240 mm)</button>
+            </div>
+            <div id="grip-feedback" class="feedback-bar"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>子系统硬件与 C++17 运行时状态</h3>
+              <span class="meta">单一权威接口契约</span>
+            </div>
+            <table class="data-table">
+              <thead><tr><th>模块</th><th>接口 / 频率</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td>CS625 机械臂驱动</td><td class="mono">writeServoj · 125 Hz</td><td><span class="pill pill-ok">READY</span></td></tr>
+                <tr><td>C++17 常驻规划器</td><td class="mono">cs625_persistent_planner</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
+                <tr><td>C++17 实时导纳节点</td><td class="mono">p99 = 0.065 µs · 1 kHz</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
+                <tr><td>C++17 KWR75 驱动</td><td class="mono">28B RS485 · 1 kHz</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
+                <tr><td>C++17 CAD ICP 节点</td><td class="mono">2.34 ms · 6×6 Fisher</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
+                <tr><td>俯视 USB 眼在手外</td><td class="mono">OpenCV4 · 60 fps</td><td><span class="pill pill-ok">READY</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04: Dual-Camera NBV -->
+      <section id="tab-nbv" class="pane">
+        <div class="pane-head">
+          <h2>双相机闭环主动感知 (Overhead USB + Wrist 6-DOF Fisher NBV)</h2>
+          <button id="btn-refresh-bench" class="btn btn-outline">刷新基准数据</button>
+        </div>
+
+        <div class="kpi-grid-4">
+          <div class="kpi"><span class="lbl">端到端全周期</span><strong id="nbv-cycle" class="val mono">-- s</strong></div>
+          <div class="kpi"><span class="lbl">双相机位置误差</span><strong id="nbv-pos-err" class="val mono">-- mm</strong></div>
+          <div class="kpi"><span class="lbl">双相机偏航误差</span><strong id="nbv-yaw-err" class="val mono">-- °</strong></div>
+          <div class="kpi"><span class="lbl">动态障碍避让</span><strong id="nbv-obs" class="val mono">--</strong></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>MuJoCo 4.1 遮挡/炫光 5 方案配对基准对比</h3>
+            <span class="meta">数据源 runtime/sim_mujoco/nbv_benchmark_report.json</span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>策略方案</th>
+                <th>平均位置误差 (mm)</th>
+                <th>平均偏航误差 (°)</th>
+                <th>6-DOF Yaw σ (°)</th>
+                <th>平均视角数</th>
+                <th>观测耗时 (s)</th>
+                <th>real_strict 通过率</th>
+              </tr>
+            </thead>
+            <tbody id="tbl-nbv-body">
+              <tr><td colspan="7" class="meta">正在加载基准数据...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 05: Digital Twin & MuJoCo Studio -->
+      <section id="tab-twin" class="pane">
+        <div class="pane-head">
+          <h2>MuJoCo 4.1 实时数字孪生与运动前预演</h2>
+          <div class="btn-row">
+            <button id="btn-twin-preview" class="btn btn-primary">执行幽灵臂碰撞预筛</button>
+            <a id="link-studio" href="http://127.0.0.1:8766" target="_blank" class="btn btn-outline">独立窗口打开 Studio</a>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>MuJoCo N=30 配对扰动插装基准 (444.6 mm 绕枢轴)</h3>
+              <span class="meta">40 ms 延迟 + KWR75 噪声 · Common Random Numbers</span>
+            </div>
+            <table class="data-table">
+              <thead>
+                <tr><th>方案</th><th>成功率</th><th>95% Wilson CI</th><th>平均深度 (mm)</th><th>峰值 Fz (N)</th></tr>
+              </thead>
+              <tbody id="tbl-ins-body">
+                <tr><td colspan="5" class="meta">正在加载插装基准...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>运动前幽灵臂预筛结果 &amp; 孪生吞吐</h3>
+              <span id="twin-verdict" class="pill pill-neutral">READY</span>
+            </div>
+            <pre id="twin-preview-out" class="console-box">点击“执行幽灵臂碰撞预筛”在 MuJoCo 中验证关节限位、防翻腕与零碰撞。</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>MuJoCo Studio Web 实时 3D 视口</h3>
+            <span class="meta">运行 `python3 sim_mujoco/digital_twin_monitor.py --port 8766` 后自动连接</span>
+          </div>
+          <div class="studio-frame-wrap">
+            <iframe id="studio-iframe" title="MuJoCo Studio Web Digital Twin" src="about:blank"></iframe>
+            <div id="studio-placeholder" class="studio-placeholder">
+              <p>MuJoCo Studio Web 端口：<code>http://127.0.0.1:8766</code>（实测无头同步吞吐 <strong id="twin-hz" class="mono">25,137 Hz</strong>）</p>
+              <button id="btn-load-studio" class="btn btn-outline">连接内嵌 Studio 视口</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

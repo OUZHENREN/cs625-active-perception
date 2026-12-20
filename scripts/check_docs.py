@@ -178,9 +178,10 @@ def check_paths(verbose: bool) -> None:
     referenced = collect_referenced_paths()
     missing: dict[str, set[str]] = {}
     for ref, where in referenced.items():
-        # Historical manual / agent_memory_history / archived plans may reference archived files by old names
+        # Historical manual / ADRs / archived weekly todos / archived plans may reference archived files by old names
         hist_only = all(
-            w.startswith(("docs/manuals/", "docs/plans/archive/")) or w == "docs/agent_memory_history.md"
+            w.startswith(("docs/manuals/", "docs/plans/archive/", "docs/todos/", "docs/decisions/"))
+            or w == "docs/agent_memory_history.md"
             for w in where
         )
         allow_arch = hist_only or ref.startswith("docs/archive/")

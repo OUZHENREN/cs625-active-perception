@@ -11,9 +11,9 @@
 ┌──────────────────────────────────────────────────────────────┐
 │ 任务与UI层（scripts/，当前唯一活跃主线 = 效率模式）           │
 │   效率主入口  scripts/run_task.py + scripts/run_pick_and_place.py │
-│   面板（活跃） scripts/cs625_panel.py → EfficiencyTab（默认页） │
-│   已冻结接口  resume_teaching.sh / teaching_debug.py / SafeTab / │
-│              scripts/cs625_ui.py（不再修改）                  │
+│   统一工业HMI cs625_hmi/server.py（Web :7800，5 合 1 控制台）  │
+│   历史归档    resume_teaching.sh / teaching_debug.py /        │
+│              docs/archive/2026-12-20-legacy-uis/（已停用）     │
 ├──────────────────────────────────────────────────────────────┤
 │ 执行与视觉脚本核心（scripts/）                                │
 │   measure_object.py        粗/精点云配准（工件+先验）         │
@@ -41,9 +41,9 @@
 
 | 路线 | 入口 | 当前状态 | 说明 |
 |---|---|---|---|
-| **效率模式（主线）** | `scripts/run_task.py` + `scripts/run_pick_and_place.py` + `EfficiencyTab` | **活跃开发中** | 使用 `config/tasks/load_efficient.yaml` + `common.yaml` + ROS 相机；支持 `--phases`/`--until` 分段确认运行 |
-| **示教模式** | `scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` / `SafeTab` | **已冻结** | 底层跑 `scripts/teaching/teaching_sequence.py`（0–18 步 + RVS）；仅作兼容性保留，不再改代码 |
-| **六模式旧界面** | `scripts/cs625_ui.py` / `src/cs625_rviz_panel/` | **已冻结** | ADR-005 后不再作为主入口 |
+| **效率模式（主线）** | `scripts/run_task.py` + `scripts/run_pick_and_place.py` + `cs625_hmi/server.py` | **活跃开发中** | 使用 `config/tasks/load_efficient.yaml` + `common.yaml` + C++17 核心 + 统一 Web HMI |
+| **示教模式** | `scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` | **已停用** | 底层跑 `scripts/teaching/teaching_sequence.py`（0–18 步 + RVS）；仅作历史保留 |
+| **历史旧界面** | `docs/archive/2026-12-20-legacy-uis/` / `src/cs625_rviz_panel/` | **已归档** | 已由 `cs625_hmi/` 统一取代 |
 
 ---
 

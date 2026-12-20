@@ -6,11 +6,11 @@
 状态说明：**主力**＝日常会用到、有验收证据；**工具**＝特定场景用；**旧**＝保留可读，
 但新流程不再依赖（勿删）；**冻结**＝按 ADR-005 保留可运行，但不再是日常入口。
 
-> **当前主线（2026-11-29 统一，ADR-006）**：**效率模式**是唯一开发与运行主线——命令行入口为
+> **当前主线（2026-12-20 统一，ADR-006）**：**效率模式**是唯一开发与运行主线——命令行入口为
 > `scripts/run_task.py --scope load --mode efficient --world real` + `scripts/run_pick_and_place.py`
-> + `config/tasks/load_efficient.yaml`，操作面板为 `scripts/cs625_panel.py` 效率模式页。
+> + `config/tasks/load_efficient.yaml`，操作控制台已统一重构为 `cs625_hmi/`（Web 工业控制台 `:7800`）。
 > 示教模式（`scripts/teaching/teaching_sequence.py` / `teaching_debug.py` / `resume_teaching.sh`，RVS）
-> 与六模式旧界面（`cs625_ui.py` / `src/cs625_rviz_panel`）均已冻结。
+> 与历史 5 套分裂界面（已归档至 `docs/archive/2026-12-20-legacy-uis/`）及 `src/cs625_rviz_panel` 均已停用。
 > 2026-11-13 已归档 12 个旧脚本到 `docs/archive/2026-11-13-scripts-legacy/`；
 > 2026-11-29 已归档 14 个零调用孤儿脚本到 `docs/archive/2026-11-29-scripts-orphan/`。
 
@@ -73,10 +73,9 @@
 
 | 脚本 | 作用 | 状态 |
 |---|---|---|
-| `cs625_panel.py` | PyQt5 主操作面板（默认打开效率模式页 + 夹爪二次确认，安全页冻结） | 主力 |
-| `cs625_ui.py` | 旧六模式 Qt 控制台（已冻结，ADR-005/006） | 冻结 |
-| `ui_plots.py` | 自绘滚动曲线控件（10 Hz 合并重绘、暂停/清空/导出 CSV） | 工具 |
-| `src/cs625_rviz_panel` | RViz2 内嵌面板（六模式按钮，已冻结） | 冻结 |
+| `cs625_hmi/server.py` | 统一 Web 工业控制台（`:7800`，任务总控 + 60 fps 六维力示波与空载拖拽 + 夹爪防坠落双锁 + 双相机 NBV + MuJoCo 数字孪生） | 主力 |
+| `docs/archive/2026-12-20-legacy-uis/` | 历史 5 套分裂 UI 归档（`cs625_panel.py` / `cs625_ui.py` / `force_control_panel.py` / `ft_page.py` / `gripper_page.py`） | 归档 |
+| `src/cs625_rviz_panel` | RViz2 内嵌面板（六模式旧包，保留包边界） | 停用 |
 
 ## 7. 环境与构建（改动要谨慎）
 

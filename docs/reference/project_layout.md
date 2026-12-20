@@ -23,8 +23,9 @@
 
 ```text
 入口层
-  cs625_panel.py                 两模式操作面板（安全 / 效率）
-  resume_teaching.sh             一键续跑（重启驱动栈 → 激活控制器 → --resume）
+  cs625_hmi/server.py            统一 Web 工业控制台（:7800，取代原 5 套旧 UI）
+  sim_mujoco/                    统一 MuJoCo 4.1 仿真/力控/NBV/数字孪生栈
+  resume_teaching.sh             历史示教续跑脚本（已停用）
   recover_driver_stack.sh        重启驱动栈并等待就绪
   recover_control.sh             轻量恢复（resend + 速度滑条）
 

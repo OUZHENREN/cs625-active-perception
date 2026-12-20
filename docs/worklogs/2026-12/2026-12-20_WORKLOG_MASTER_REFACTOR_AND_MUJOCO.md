@@ -76,3 +76,14 @@
   - `cs625_sensor_adapter`：`include/cs625_sensor_adapter/kwr75_protocol.hpp`、`kwr75_rt_driver_node`（1 kHz KWR75 28 字节解析 + 在线重力补偿 + 归零服务）、`overhead_usb_observer_node`（60 fps OpenCV 4 眼在手外粗定位与障碍告警）；实测 `test_kwr75_protocol_cpp` 10 万帧解析 **`1.76 ms`**；
   - `cs625_target_perception`：`include/cs625_target_perception/fast_cad_icp.hpp`（纯 C++17+Eigen 3.4 体素下采样 + 3D KD-tree + Huber 点对面 ICP + 6×6 Fisher 协方差，零 PCL 依赖）、`fast_cad_icp_node`；实测 `test_fast_cad_icp_cpp`（`+30 mm / +12°` 初始偏差）**`2.34 ms` 收敛至 `4.3e-13 mm / 5.3e-14°`**，`lambda_min = 454,211`。
 - **MuJoCo 4.1 实时数字孪生监测器**（`sim_mujoco/digital_twin_monitor.py`）：支持订阅真机 `/joint_states` 与 `/ft_sensor/wrench_compensated` 实时镜像至 `mujoco.studio`、实时碰撞距离与限位体检、运动前幽灵臂预演筛选；无头实测吞吐 **`25,137.2 Hz`**（远超 100 Hz 目标）。
+
+
+## 17:04 阶段五收口：统一 Web 工业控制台（`cs625_hmi/` :7800）重构与 5 套旧 UI 归档
+
+- **统一 Web 工业控制台**（`cs625_hmi/server.py` + `cs625_hmi/static/{index.html,styles.css,app.js}`）：
+  - Starlette + Uvicorn + WebSockets（20 Hz 实时流），浅色工业仪表（默认）与深色 SCADA 双主题自由切换，严格四档字号体系（`11/13/15/22px`）与 `tabular-nums` 等宽数字，无渐变/霓虹装饰；
+  - 顶部常驻 48 px 四门健康灯 + 带件互锁徽标 + 全局急停 `STOP`（支持 `Esc` 快捷键）；
+  - 5 大统一工作区：① 任务总控（Dry-Run 校验、速度档位、六轴安全限位条、TCP/枢轴坐标、事件日志）② 力控与拖拽（60 fps Canvas 双示波器 + 归零/暂停/CSV 导出 + 死人开关按住拖拽）③ 夹爪与互锁（240→292 mm 标尺 + 带 9.85 kg 工件松爪服务端 HTTP 403 硬拦截 + 未归零/带件拖拽 HTTP 409 拒动）④ 双相机 NBV（直读 MuJoCo 5 方案基准与动态避障指标）⑤ MuJoCo 4.1 数字孪生与运动前幽灵臂预筛。
+- **历史旧 UI 归档与入口更新**：
+  - 将原 8 份分裂旧 UI 脚本与 4 份纯旧 UI 单测完整归档至 `docs/archive/2026-12-20-legacy-uis/`（配齐 `MANIFEST.md`），保留 `src/cs625_rviz_panel` 以维持 12 包 ROS 边界；
+  - 同步更新 `.vscode/tasks.json`、`scripts/README.md`、`docs/README.md`、`docs/reference/architecture_current.md`、`docs/reference/project_layout.md`、`docs/agent_memory.md`、`test/test_safety_audit_fixes.py`，新增 `test/test_cs625_hmi.py` 全部通过。

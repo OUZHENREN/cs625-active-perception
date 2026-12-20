@@ -91,7 +91,7 @@ docs/
 source scripts/source_dev_env.sh --full
 python3 scripts/run_task.py --world real --mode efficient --scope load --phases <阶段列表>
 # 或启动控制面板（只在 EfficiencyTab 效率页更新与下发）：
-python3 scripts/cs625_panel.py
+python3 -m cs625_hmi.server --port 7800
 ```
 
 每步按需分阶段执行，配置单一权威源位于 `config/tasks/common.yaml` 与 `config/tasks/load_efficient.yaml`。
@@ -99,8 +99,8 @@ python3 scripts/cs625_panel.py
 
 ### 已冻结路径（不再修改）
 
-- **示教模式**：`scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` / `teaching_sequence.py` / `cs625_panel.py` `SafeTab`（底层使用 RVS，不再改代码）。
-- **六模式**：`scripts/cs625_ui.py` / `src/cs625_rviz_panel/`（按 ADR-005 冻结保留，不再作为入口）。
+- **示教模式**：`scripts/resume_teaching.sh` / `scripts/teaching/teaching_debug.py` / `teaching_sequence.py`（底层使用 RVS，不再改代码）。
+- **历史旧 UI**：原 5 套分裂界面已归档至 `docs/archive/2026-12-20-legacy-uis/`，`src/cs625_rviz_panel/` 仅保留包边界，不再作为入口。
 
 ---
 
@@ -111,7 +111,7 @@ python3 scripts/cs625_panel.py
 | ① | 开工 · 真机 | 驱动栈 + MoveIt + 四项门 |
 | ② | 安全模式 · 示教 | `resume_teaching.sh`（已冻结） |
 | ③ | 效率模式 · 调试 | `teaching_debug.py --interactive`（旧示教调试外壳，已冻结） |
-| ④ | `④ 面板 · 两模式（4K）` | `cs625_panel.py`（默认效率页，后续仅在 `EfficiencyTab` 改动；示教页已冻结） |
+| ④ | `④ 统一 Web 工业控制台（HMI :7800）` | `cs625_hmi/server.py`（取代原 5 套旧 UI） |
 | ⑤ | 自检 · 离线 | pytest + 文档一致性 + 环境 |
 | ⑥ | DSH · 启动/打开界面 | 复用已在跑的 dsh web 实例 |
 | ⑦ | 相机 · 查看/换档 | `camera_view.py`（只碰相机，不碰机械臂/夹爪） |

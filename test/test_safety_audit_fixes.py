@@ -133,23 +133,14 @@ def test_compliant_insert_retreats_along_minus_tool_z_and_cancels_before_communi
     assert safety_block.index("monitor.cancel_goal()") < safety_block.index("current.communicate")
 
 
-def test_panel_efficiency_tab_gripper_labels_and_phases_command():
-    spec = importlib.util.spec_from_file_location("panel_test", ROOT / "scripts" / "cs625_panel.py")
-    panel = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(panel)
-
-    mapping = dict(panel.EFFICIENCY_GRIPPER_BUTTONS)
-    assert mapping["撑开/夹持"] == "grip"
-    assert mapping["收拢/释放"] == "release"
-    assert "张开" not in mapping and "闭合" not in mapping
-
-    src = (ROOT / "scripts" / "cs625_panel.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    eff_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EfficiencyTab")
-    build_cmd = next(n for n in eff_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_build_command")
-    build_src = ast.get_source_segment(src, build_cmd) or ""
-    assert '"--phases"' in build_src
-    assert '"--until"' not in build_src
+def test_unified_hmi_gripper_interlock_and_dry_run_default():
+    hmi_src = (ROOT / "cs625_hmi" / "server.py").read_text(encoding="utf-8")
+    assert "INTERLOCK_403" in hmi_src
+    assert "allow_release" in hmi_src
+    assert "--dry-run" in hmi_src
+    html_src = (ROOT / "cs625_hmi" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "撑紧抓取 (292 mm)" in html_src
+    assert "闭合松爪 (240 mm)" in html_src
 
 
 def test_nbv_translated_tcp_matches_exact_se3_inverse():
@@ -252,16 +243,11 @@ def test_vscode_tasks_safety_smoke():
             assert (ROOT / rel).is_file(), f"VS Code 任务引用了不存在的脚本: {rel}"
 
 
-def test_panel_efficiency_tab_rejects_empty_phase_selection():
-    src = (ROOT / "scripts" / "cs625_panel.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    eff_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EfficiencyTab")
-    build_cmd = next(n for n in eff_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_build_command")
-    run_cmd = next(n for n in eff_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_run")
-    build_src = ast.get_source_segment(src, build_cmd) or ""
-    run_src = ast.get_source_segment(src, run_cmd) or ""
-    assert "if not selected:" in build_src and "return []" in build_src
-    assert "if not command:" in run_src
+def test_unified_hmi_hand_guide_rejects_loaded_and_untared():
+    hmi_src = (ROOT / "cs625_hmi" / "server.py").read_text(encoding="utf-8")
+    assert "carrying_workpiece" in hmi_src
+    assert "not ctrl.state.ft_tared" in hmi_src
+    assert "status_code=409" in hmi_src
 
 
 def test_ft_latency_probe_rereads_joints_each_iteration():
