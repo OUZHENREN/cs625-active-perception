@@ -44,3 +44,16 @@ def test_mujoco_digital_twin_exceeds_100hz_and_previews():
     assert res["sync_hz"] >= 100.0
     assert res["preview"]["screen_passed"] is True
     assert res["last_snapshot"]["safety_ok"] is True
+
+
+def test_overhead_usb_dual_board_calibration_self_test():
+    res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "calibrate_overhead_usb.py"), "--self-test"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"calibrate_overhead_usb --self-test failed:\n{res.stdout}\n{res.stderr}"
+    assert '"passed": true' in res.stdout
+    launch_file = REPO_ROOT / "src" / "cs625_bringup" / "launch" / "cs625_cpp_realtime.launch.py"
+    assert launch_file.is_file()

@@ -47,6 +47,7 @@ class DynamicObstacleDetection:
     radius_m: float
     point_count: int
     latency_ms: float
+    top_z_m: float = 0.0
 
 
 def backproject_mujoco_depth(
@@ -63,8 +64,9 @@ def backproject_mujoco_depth(
     fovy_rad = math.radians(float(model.cam_fovy[cid]))
     fy = 0.5 * h / math.tan(0.5 * fovy_rad)
     fx = fy
-    cx = 0.5 * (w - 1)
-    cy = 0.5 * (h - 1)
+    # Exact OpenGL pixel-center projection (u + 0.5, v + 0.5) relative to (w/2, h/2)
+    cx = 0.5 * w
+    cy = 0.5 * h
 
     cam_pos = data.cam_xpos[cid].copy()
     # MuJoCo camera axes: +X right, +Y up, -Z forward (optical viewing ray = -Z!)
@@ -80,9 +82,9 @@ def backproject_mujoco_depth(
     v_v = vv[valid].astype(float)
     d_v = z[valid].astype(float)
 
-    # In MuJoCo camera frame: x_c right = (u - cx)/fx * d, y_c up = -(v - cy)/fy * d, z_c = -d
-    x_c = (u_v - cx) / fx * d_v
-    y_c = -(v_v - cy) / fy * d_v
+    # In MuJoCo camera frame: x_c right = (u + 0.5 - cx)/fx * d, y_c up = -(v + 0.5 - cy)/fy * d, z_c = -d
+    x_c = (u_v + 0.5 - cx) / fx * d_v
+    y_c = -(v_v + 0.5 - cy) / fy * d_v
     z_c = -d_v
     pts_cam = np.column_stack([x_c, y_c, z_c])
     pts_world = (cam_rot @ pts_cam.T).T + cam_pos
@@ -130,26 +132,34 @@ class OverheadMuJoCoObserver:
         if len(obj_pts) < 40:
             return CoarsePoseEstimate(False, np.zeros(3), np.zeros(3), 0.0, np.eye(3), len(obj_pts), round(lat_ms, 2), 0.0)
 
-        # Top surface points (upper 60 mm of the standing 465 mm tall workpiece) give clean, crisp 2D PCA axis!
-        z_hi = float(np.percentile(obj_pts[:, 2], 96))
-        top_pts = obj_pts[obj_pts[:, 2] >= z_hi - 0.08]
-        if len(top_pts) < 25:
+        # Top rim points ONLY (upper 25 mm of the standing 465 mm plate) eliminate oblique side-wall perspective shift!
+        z_hi = float(np.percentile(obj_pts[:, 2], 97))
+        top_pts = obj_pts[obj_pts[:, 2] >= z_hi - 0.025]
+        if len(top_pts) < 20:
+            top_pts = obj_pts[obj_pts[:, 2] >= z_hi - 0.060]
+        if len(top_pts) < 20:
             top_pts = obj_pts
 
         xy = top_pts[:, :2]
-        center_xy = xy.mean(axis=0)
-        cov = np.cov((xy - center_xy).T)
+        center_mean = xy.mean(axis=0)
+        cov = np.cov((xy - center_mean).T)
         eigvals, eigvecs = np.linalg.eigh(cov)
         major = eigvecs[:, 1]  # long axis of 454 mm x 76 mm shielding plate (= module +-X axis!)
-
-        # Disambiguate 180-deg sign using D-handle protrusion (handles protrude on module -Y side, facing robot -Y!)
-        # Project all workpiece points onto minor axis: side with larger spread near middle Z holds the D-handles
         minor = np.array([-major[1], major[0]])
-        # Default orientation: major points along module +X; in real cell nominal rpy=(pi, 0, ~2.936 rad),
-        # module +X points roughly toward world -X (i.e. major[0] < 0) and handles face world -Y (robot side)!
+
+        # Keep major axis oriented in the nominal robot-facing hemisphere (module +X toward -X world)
         if major[0] > 0.0:
             major = -major
             minor = -minor
+
+        # Use geometric bounding-box midpoint along (major, minor) rather than skewed pixel mean,
+        # which eliminates the ~38 mm oblique side-wall perspective bias on the 76 mm thick plate!
+        rel_xy = xy - center_mean[None, :]
+        p_maj = rel_xy @ major
+        p_min = rel_xy @ minor
+        mid_maj = 0.5 * (float(np.percentile(p_maj, 2)) + float(np.percentile(p_maj, 98)))
+        mid_min = 0.5 * (float(np.percentile(p_min, 2)) + float(np.percentile(p_min, 98)))
+        center_xy = center_mean + mid_maj * major + mid_min * minor
 
         yaw = float(math.atan2(major[1], major[0]))
         # Module frame sits upside-down relative to world (Rx(pi) then Rz(yaw) in world frame):
@@ -206,10 +216,11 @@ class OverheadMuJoCoObserver:
         obs_pts = pts_w[foreign_mask | red_dominant]
         lat_ms = (time.perf_counter() - t0) * 1000.0
         if len(obs_pts) < 12:
-            return DynamicObstacleDetection(False, None, 0.0, int(len(obs_pts)), round(lat_ms, 2))
+            return DynamicObstacleDetection(False, None, 0.0, int(len(obs_pts)), round(lat_ms, 2), 0.0)
         center = obs_pts.mean(axis=0)
         radius = float(np.percentile(np.linalg.norm(obs_pts[:, :2] - center[:2], axis=1), 95)) + 0.03
-        return DynamicObstacleDetection(True, center, round(radius, 3), int(len(obs_pts)), round(lat_ms, 2))
+        top_z = float(np.percentile(obs_pts[:, 2], 98))
+        return DynamicObstacleDetection(True, center, round(radius, 3), int(len(obs_pts)), round(lat_ms, 2), round(top_z, 3))
 
 
 class PhysicalUSBObserver:

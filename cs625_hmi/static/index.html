@@ -1,326 +1,562 @@
-<!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CS625 · Optical Assembly Industrial HMI</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CS625 光学元件装配控制台</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- Persistent 48px Industrial Top Safety & Interlock Bar -->
+  <!-- Persistent 48px Industrial Top Safety Bar -->
   <header class="topbar">
     <div class="topbar-brand">
       <span class="brand-mark">CS625</span>
-      <span class="brand-sub">OPTICAL CELL HMI</span>
-      <span id="badge-source" class="pill pill-neutral">SIM / MUJOCO</span>
+      <span class="brand-title">光学元件装配控制台</span>
+      <div class="seg-group" id="modeSwitch" title="同一页面切换仿真数据源与真机 ROS 2 数据源">
+        <button class="seg-btn active" data-source="sim">MuJoCo 仿真</button>
+        <button class="seg-btn" data-source="ros2">真机 ROS 2</button>
+      </div>
     </div>
 
-    <div class="topbar-gates" aria-label="Four-Gate Hardware Health">
-      <span id="gate-safety" class="gate-led ok"><i class="dot"></i>SAFETY NORMAL</span>
-      <span id="gate-robot" class="gate-led ok"><i class="dot"></i>ROBOT RUNNING</span>
-      <span id="gate-ctrl" class="gate-led ok"><i class="dot"></i>ARM CTRL</span>
-      <span id="gate-ft" class="gate-led ok"><i class="dot"></i>KWR75 FT</span>
-      <span id="badge-carry" class="pill pill-neutral">UNLOADED</span>
+    <div class="topbar-gates">
+      <div class="gate-led" id="ledSafety" title="safety_mode = 1 (NORMAL)"><span class="dot"></span>安全 <span class="mono">S=1</span></div>
+      <div class="gate-led" id="ledRobot" title="robot_mode = 7 (RUNNING)"><span class="dot"></span>运行 <span class="mono">R=7</span></div>
+      <div class="gate-led" id="ledCtrl" title="arm_controller active"><span class="dot"></span><span class="mono">ARM_CTRL</span></div>
+      <div class="gate-led" id="ledFt" title="KWR75 六维力在线"><span class="dot"></span><span class="mono">KWR75</span></div>
+      <span class="pill" id="driveChanBadge" title="Elite CS625 驱动 TCP 通道 (50001/50003/50004)">驱动 0/3</span>
+      <span class="pill" id="envModelBadge" title="runtime/environment/latest/model.json 点数与新鲜度">环境 --</span>
+      <span class="pill" id="loadBadge">空载</span>
     </div>
 
     <div class="topbar-actions">
-      <button id="btn-theme" class="btn btn-ghost" title="切换浅色工业仪表 / 深色 SCADA 主题">DARK</button>
-      <button id="btn-reset-estop" class="btn btn-outline hidden">RESET</button>
-      <button id="btn-estop" class="btn btn-estop" title="立即中止 (Esc)">STOP</button>
+      <button class="btn btn-sm" id="btnTheme" title="深色 SCADA / 浅色工业主题切换">浅色</button>
+      <button class="btn btn-sm" id="btnResetEstop" title="解除软件急停">复位</button>
+      <button class="btn btn-estop" id="btnEstop" title="全局急停 (Esc)">STOP</button>
     </div>
   </header>
 
   <div class="shell">
-    <!-- Compact Left Navigation Rail (5 Unified Workspaces) -->
-    <nav class="rail" aria-label="HMI Workspaces">
-      <div class="rail-section">WORKSPACES</div>
-      <button class="rail-item active" data-tab="mission">
-        <span class="rail-code">01</span><span>任务总控</span>
-      </button>
-      <button class="rail-item" data-tab="force">
-        <span class="rail-code">02</span><span>力控与拖拽</span>
-      </button>
-      <button class="rail-item" data-tab="gripper">
-        <span class="rail-code">03</span><span>夹爪与互锁</span>
-      </button>
-      <button class="rail-item" data-tab="nbv">
-        <span class="rail-code">04</span><span>双相机 NBV</span>
-      </button>
-      <button class="rail-item" data-tab="twin">
-        <span class="rail-code">05</span><span>数字孪生</span>
-      </button>
+    <!-- Compact Left Navigation Rail -->
+    <aside class="rail">
+      <div class="rail-section">功能区</div>
+      <button class="rail-item active" data-pane="mission"><span class="rail-code">01</span>任务运行</button>
+      <button class="rail-item" data-pane="force"><span class="rail-code">02</span>力控与拖拽</button>
+      <button class="rail-item" data-pane="gripper"><span class="rail-code">03</span>夹爪与维护</button>
+      <button class="rail-item" data-pane="vision"><span class="rail-code">04</span>主动感知</button>
+      <button class="rail-item" data-pane="twin"><span class="rail-code">05</span>仿真与孪生</button>
 
       <div class="rail-footer">
-        <div class="kv-mini"><span>TCP Z</span><strong id="rail-tcp-z" class="mono">0.466 m</strong></div>
-        <div class="kv-mini"><span>|F|</span><strong id="rail-f-norm" class="mono">0.0 N</strong></div>
-        <div class="kv-mini"><span>SPAN</span><strong id="rail-span" class="mono">240.0 mm</strong></div>
-        <div class="kv-mini"><span>WS</span><strong id="rail-ws" class="mono">CONN</strong></div>
+        <div class="kv-mini"><span>TCP Z</span><strong class="mono" id="railTcpZ">--</strong></div>
+        <div class="kv-mini"><span>Σ|τ|</span><strong class="mono" id="railSumTau">--</strong></div>
+        <div class="kv-mini"><span>|F|</span><strong class="mono" id="railForceNorm">--</strong></div>
+        <div class="kv-mini"><span>夹爪</span><strong class="mono" id="railGripper">--</strong></div>
+        <div class="kv-mini"><span>数据流</span><strong class="mono" id="railWs">连接中</strong></div>
       </div>
-    </nav>
+    </aside>
 
-    <!-- Main Workspace Area -->
+    <!-- Main Workspace -->
     <main class="workspace">
-      <!-- 01: Mission Control -->
-      <section id="tab-mission" class="pane active">
+      <!-- ==================== 01 任务运行 ==================== -->
+      <section class="pane active" id="pane-mission">
         <div class="pane-head">
-          <h2>任务总控 · 效率模式装配主线</h2>
-          <span id="mission-phase-pill" class="pill pill-info">IDLE</span>
+          <h2>任务运行与状态总览 <span class="tag-ros">efficiency mainline</span></h2>
+          <div class="btn-row">
+            <span class="pill pill-info" id="missionPhasePill">待命 IDLE</span>
+            <span class="pill hidden" id="procRunningPill"></span>
+          </div>
         </div>
 
-        <div class="pipeline-strip">
-          <div class="pipe-step"><span>01</span>俯视粗定位</div>
-          <div class="pipe-step"><span>02</span>NBV 精测</div>
-          <div class="pipe-step"><span>03</span>292mm 形锁抓</div>
-          <div class="pipe-step"><span>04</span>连续高速转运</div>
-          <div class="pipe-step"><span>05</span>444.6mm 枢轴插</div>
-          <div class="pipe-step"><span>06</span>释放退回</div>
-        </div>
-
-        <div class="grid-2">
+        <div class="mission-grid-3">
+          <!-- Column 1: Real YAML Phase Checklist & Runner -->
           <div class="card">
             <div class="card-head">
-              <h3>运行参数与预演控制</h3>
-              <span class="meta">默认 dry-run / 不触发真机运动</span>
+              <h3>效率主线阶段清单</h3>
+              <span class="tag-ros" id="yamlSourceTag">load_efficient.yaml</span>
             </div>
-            <div class="form-row">
-              <label for="sel-speed">长距离转运速度档位 (rad/s)</label>
-              <select id="sel-speed" class="input-ctrl">
-                <option value="0.10">0.10 rad/s · 保守分段 (17.86 s)</option>
-                <option value="0.20" selected>0.20 rad/s · 真机硬上限 (7.03 s)</option>
-                <option value="0.35">0.35 rad/s · MuJoCo Tier-1 (4.01 s)</option>
-                <option value="0.50">0.50 rad/s · MuJoCo Tier-2 (2.82 s)</option>
-                <option value="0.70">0.70 rad/s · MuJoCo Tier-3 (2.03 s)</option>
+
+            <div class="form-inline">
+              <label>任务范围</label>
+              <div class="seg-group" id="scopeGroup">
+                <button class="seg-btn active" data-scope="load">装入</button>
+                <button class="seg-btn" data-scope="unload">取出</button>
+                <button class="seg-btn" data-scope="full">全流程</button>
+              </div>
+            </div>
+
+            <div class="form-inline">
+              <label>目标环境</label>
+              <div class="seg-group" id="worldGroup">
+                <button class="seg-btn active" data-world="sim">仿真</button>
+                <button class="seg-btn" data-world="real">真机</button>
+              </div>
+            </div>
+
+            <div class="form-inline">
+              <label>运行模式</label>
+              <div class="seg-group" id="actionGroup">
+                <button class="seg-btn active" data-action="dry-run">配置检查</button>
+                <button class="seg-btn" data-action="plan-only">仅规划</button>
+                <button class="seg-btn" data-action="confirm">确认执行</button>
+              </div>
+            </div>
+
+            <div class="form-inline">
+              <label for="speedTierSel">转运速度</label>
+              <select class="input-ctrl" id="speedTierSel" style="width: 175px;">
+                <option value="0.10">0.10 rad/s (默认安全)</option>
+                <option value="0.20" selected>0.20 rad/s (真机白名单)</option>
+                <option value="0.35">0.35 rad/s (提速一档)</option>
+                <option value="0.50">0.50 rad/s (提速二档)</option>
+                <option value="0.70">0.70 rad/s (提速三档)</option>
               </select>
             </div>
+
             <div class="btn-row">
-              <button id="btn-dry-run" class="btn btn-primary">运行任务 Dry-Run 校验</button>
-              <button id="btn-mission-preview" class="btn btn-outline">MuJoCo 幽灵臂轨迹预筛</button>
+              <button class="btn btn-sm" id="btnPhaseAll">全选</button>
+              <button class="btn btn-sm" id="btnPhasePercept">仅感知</button>
+              <button class="btn btn-sm" id="btnPhaseManip">仅抓插</button>
+              <button class="btn btn-sm" id="btnPhaseNone">清空</button>
+              <span class="muted mono" id="phaseCountText" style="margin-left:auto;">0/0</span>
             </div>
-            <pre id="mission-dryrun-out" class="console-box">就绪。点击“运行任务 Dry-Run 校验”检查 load_efficient 合并配置与速度治理。</pre>
+
+            <div class="phase-list" id="phaseChecklist"></div>
+
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btnRunMission" style="flex:1;">执行所选阶段</button>
+              <button class="btn btn-danger-outline" id="btnStopProc">中止</button>
+            </div>
+            <div class="feedback-bar" id="missionFeedback"></div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <h3>六轴实时关节角与真机安全区间</h3>
-              <span class="meta">权威源 config/tasks/common.yaml:safety_limits</span>
-            </div>
-            <div id="joint-bars" class="joint-list"></div>
-            <div class="coord-strip">
-              <div><span class="lbl">TCP (base_link)</span><span id="val-tcp" class="mono">0.876, 0.250, 0.466 m</span></div>
-              <div><span class="lbl">PIVOT (-46,0,375.5)</span><span id="val-pivot" class="mono">0.876, 0.266, 0.190 m</span></div>
-            </div>
-          </div>
-        </div>
+          <!-- Column 2: Built-in Multi-View 3D / Camera Viewport + Console -->
+          <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
+            <div class="card">
+              <div class="card-head">
+                <h3>实时三维与相机视口</h3>
+                <div class="seg-group" id="camGroup">
+                  <button class="seg-btn active" data-cam="overview">全局 3D</button>
+                  <button class="seg-btn" data-cam="wrist">腕部相机</button>
+                  <button class="seg-btn" data-cam="overhead">俯视相机</button>
+                  <button class="seg-btn" data-cam="ros">真机相机</button>
+                </div>
+              </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h3>系统事件与安全日志</h3>
-            <span class="meta">按时间倒序</span>
+              <div class="viewport-box">
+                <img id="liveViewportImg" src="/stream/sim/overview" alt="实时三维与相机视口" />
+                <div class="viewport-hud" id="viewportHud">SIM · IDLE · 全局 3D</div>
+              </div>
+
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btnStartDemo">运行仿真演示</button>
+                <button class="btn btn-danger-outline" id="btnStopDemo">停止演示</button>
+                <button class="btn" id="btnToggleObstacle">注入障碍</button>
+                <button class="btn" id="btnLaunchStudioTop" style="margin-left:auto;">启动独立 3D 窗口</button>
+              </div>
+              <div class="muted mono" id="demoSummaryLine">点击“运行仿真演示”可在视口中实时观看主动感知、避障绕行、抓取与柔顺插装全流程。</div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>命令终端与运行事件</h3>
+                <div class="btn-row">
+                  <span class="tag-ros" id="consoleModeTag">stdout / events</span>
+                  <button class="btn btn-sm" id="btnClearConsole">清屏</button>
+                </div>
+              </div>
+              <pre class="console-box" id="consoleOutput">等待命令或仿真输出...</pre>
+            </div>
           </div>
-          <div id="event-log" class="event-log mono"></div>
+
+          <!-- Column 3: 6-Axis Joint Torque Mini-Charts (Pre-E-Stop!) + Joint Limits + Quick Actions -->
+          <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
+            <div class="card">
+              <div class="card-head">
+                <h3>六轴关节力矩监测（急停预判）</h3>
+                <span class="tag-ros">/joint_states</span>
+              </div>
+
+              <div class="sumtau-bar">
+                <div class="form-inline">
+                  <span style="font-size:11px; font-weight:600;">Σ|Δτ| 扰动力矩预警</span>
+                  <span class="mono" style="font-size:11px;" id="sumTauReadout">0.0 / 25.0 N·m</span>
+                </div>
+                <div class="bar-track"><div class="bar-fill ok" id="sumTauFill" style="width:0%;"></div></div>
+              </div>
+
+              <div class="effort-grid" id="effortMiniGrid"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>关节角安全区间与末端位姿</h3>
+                <span class="tag-ros">common.yaml</span>
+              </div>
+              <div class="joint-list" id="jointAngleList"></div>
+              <div class="coord-grid">
+                <div class="coord-cell">
+                  <span>TCP 坐标 (m)</span>
+                  <strong class="mono" id="tcpCoordText">--</strong>
+                </div>
+                <div class="coord-cell">
+                  <span>旋转枢轴 (m)</span>
+                  <strong class="mono" id="pivotCoordText">--</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>高频快捷动作</h3>
+                <span class="tag-ros">scripts/</span>
+              </div>
+              <div class="btn-row" id="quickActionBtns"></div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- 02: Force Control & Hand-Guiding -->
-      <section id="tab-force" class="pane">
+      <!-- ==================== 02 力控与拖拽 ==================== -->
+      <section class="pane" id="pane-force">
         <div class="pane-head">
-          <h2>六维力实时示波与空载柔顺拖拽</h2>
+          <h2>柔顺插装力控与空载拖拽 <span class="tag-ros">/ft_sensor/wrench_compensated · /force_control/state</span></h2>
           <div class="btn-row">
-            <button id="btn-ft-tare" class="btn btn-primary">空载归零 (Tare)</button>
-            <button id="btn-osc-pause" class="btn btn-outline">暂停波形</button>
-            <button id="btn-osc-csv" class="btn btn-outline">导出 CSV</button>
+            <span class="pill pill-info" id="fcDwellBadge">APPROACH · 0.0 s</span>
+            <span class="pill" id="fcContactClassBadge">接触态 FREE</span>
           </div>
         </div>
 
-        <div class="kpi-grid-6">
-          <div class="kpi"><span class="lbl">FX (N)</span><strong id="k-fx" class="val mono">0.00</strong></div>
-          <div class="kpi"><span class="lbl">FY (N)</span><strong id="k-fy" class="val mono">0.00</strong></div>
-          <div class="kpi"><span class="lbl">FZ (N)</span><strong id="k-fz" class="val mono">0.00</strong></div>
-          <div class="kpi"><span class="lbl">MX (N·m)</span><strong id="k-mx" class="val mono">0.000</strong></div>
-          <div class="kpi"><span class="lbl">MY (N·m)</span><strong id="k-my" class="val mono">0.000</strong></div>
-          <div class="kpi"><span class="lbl">MZ (N·m)</span><strong id="k-mz" class="val mono">0.000</strong></div>
+        <!-- 8-State Band & 8 Protection Lamps -->
+        <div class="card">
+          <div class="card-head">
+            <h3>插装状态机与安全保护指示</h3>
+            <span class="muted mono" id="fcRateText">频率 -- Hz · 延迟 -- ms</span>
+          </div>
+          <div class="state-band" id="forceStateBand">
+            <div class="state-chip active" data-st="APPROACH"><strong>APPROACH</strong>接近</div>
+            <div class="state-chip" data-st="ENTRY"><strong>ENTRY</strong>入口</div>
+            <div class="state-chip" data-st="ALIGN"><strong>ALIGN</strong>找正</div>
+            <div class="state-chip" data-st="SLIDE"><strong>SLIDE</strong>边转边插</div>
+            <div class="state-chip" data-st="BOTTOM"><strong>BOTTOM</strong>触底</div>
+            <div class="state-chip" data-st="STRAIGHTEN"><strong>STRAIGHTEN</strong>转正</div>
+            <div class="state-chip" data-st="RELAX"><strong>RELAX</strong>放松</div>
+            <div class="state-chip" data-st="DONE"><strong>DONE</strong>完成</div>
+          </div>
+
+          <div class="lamp-grid" id="protectionLampGrid">
+            <div class="lamp-item ok" id="lampProtect"><span>保护心跳</span><span class="lamp-val">正常</span></div>
+            <div class="lamp-item ok" id="lampSumTau"><span>Σ|τ| 裕度</span><span class="lamp-val">0.0 / 25</span></div>
+            <div class="lamp-item ok" id="lampFz"><span>Fz 接触力</span><span class="lamp-val">0.0 N</span></div>
+            <div class="lamp-item ok" id="lampTheta"><span>倾角裕度</span><span class="lamp-val">0.0° / 10°</span></div>
+            <div class="lamp-item ok" id="lampOffX"><span>X 柔顺偏移</span><span class="lamp-val">0.0 mm</span></div>
+            <div class="lamp-item ok" id="lampOffY"><span>Y 柔顺偏移</span><span class="lamp-val">0.0 mm</span></div>
+            <div class="lamp-item ok" id="lampDepth"><span>插入深度</span><span class="lamp-val">0.0 mm</span></div>
+            <div class="lamp-item ok" id="lampJ4"><span>J4 腕1占比</span><span class="lamp-val">0.0%</span></div>
+          </div>
         </div>
 
+        <!-- 6-Axis KWR75 KPI Cards -->
+        <div class="kpi-grid-6">
+          <div class="kpi"><span class="lbl"><span>Fx (N)</span><span class="mono" id="pctFx">0%</span></span><span class="val mono" id="valFx">0.00</span><span class="muted mono" id="kgFx">0.00 kg</span></div>
+          <div class="kpi"><span class="lbl"><span>Fy (N)</span><span class="mono" id="pctFy">0%</span></span><span class="val mono" id="valFy">0.00</span><span class="muted mono" id="kgFy">0.00 kg</span></div>
+          <div class="kpi"><span class="lbl"><span>Fz (N)</span><span class="mono" id="pctFz">0%</span></span><span class="val mono" id="valFz">0.00</span><span class="muted mono" id="kgFz">0.00 kg</span></div>
+          <div class="kpi"><span class="lbl"><span>Mx (N·m)</span><span class="mono" id="pctMx">0%</span></span><span class="val mono" id="valMx">0.000</span><span class="muted">量程 18 N·m</span></div>
+          <div class="kpi"><span class="lbl"><span>My (N·m)</span><span class="mono" id="pctMy">0%</span></span><span class="val mono" id="valMy">0.000</span><span class="muted">量程 18 N·m</span></div>
+          <div class="kpi"><span class="lbl"><span>Mz (N·m)</span><span class="mono" id="pctMz">0%</span></span><span class="val mono" id="valMz">0.000</span><span class="muted">量程 18 N·m</span></div>
+        </div>
+
+        <!-- Dual Oscilloscopes + Hand-Guiding Console -->
         <div class="grid-force">
           <div class="card">
             <div class="card-head">
-              <h3>KWR75 实时示波器 (Canvas 60 fps)</h3>
-              <span class="meta">红线：空载 25 N / 带件 45 N 安全阈值</span>
+              <h3>KWR75 实时波形与统计</h3>
+              <div class="btn-row">
+                <button class="btn btn-sm btn-primary" id="btnFtTare">空载归零</button>
+                <button class="btn btn-sm" id="btnFtBaseline">自重基线: 关</button>
+                <button class="btn btn-sm" id="btnFtPause">暂停</button>
+                <button class="btn btn-sm" id="btnFtRecord">录制 CSV</button>
+                <a class="btn btn-sm" href="/api/ft/csv" target="_blank" rel="noopener">下载 CSV</a>
+              </div>
             </div>
             <div class="osc-wrap">
-              <div class="osc-label">FORCE — Fx (蓝) · Fy (绿) · Fz (橙) [N]</div>
-              <canvas id="osc-force" width="760" height="170"></canvas>
-              <div class="osc-label">TORQUE — Mx (蓝) · My (绿) · Mz (橙) [N·m]</div>
-              <canvas id="osc-torque" width="760" height="140"></canvas>
+              <div class="muted" style="margin-bottom:3px;">力分量 Fx / Fy / Fz (N)</div>
+              <canvas id="canvasForce" height="120"></canvas>
             </div>
+            <div class="osc-wrap">
+              <div class="muted" style="margin-bottom:3px;">力矩分量 Mx / My / Mz (N·m)</div>
+              <canvas id="canvasTorque" height="105"></canvas>
+            </div>
+            <div class="muted mono" id="ftDiagLine">采样率 -- Hz | 累计帧 0 | 错帧 0 | 重同步 0 | 录制 0 行</div>
+            <table class="data-table">
+              <thead>
+                <tr><th>通道</th><th>当前</th><th>最小</th><th>最大</th><th>均值</th><th>标准差</th></tr>
+              </thead>
+              <tbody id="ftStatsBody"></tbody>
+            </table>
           </div>
 
           <div class="card">
             <div class="card-head">
               <h3>空载柔顺拖拽控制台</h3>
-              <span id="hg-status-pill" class="pill pill-neutral">DISARMED</span>
+              <span class="pill" id="hgStateBadge">未预备</span>
             </div>
-            <p class="hint">
-              仅限空载使用；启用前必须先执行空载归零（Tare）。拖拽时需持续按住下方死人开关（&gt;1 Hz 心跳），松手即刻冻结，线速度硬限 0.08 m/s 并受虚拟墙保护。
-            </p>
-            <div class="form-row">
-              <label for="sel-hg-mode">拖拽路线</label>
-              <select id="sel-hg-mode" class="input-ctrl">
-                <option value="kwr75_admittance">KWR75 六维力导纳拖拽 (3.5 N 死区 + 虚拟墙)</option>
-                <option value="official_freedrive">官方 CS625 freedrive_controller 封装</option>
-              </select>
+
+            <div class="interlock-box">
+              <div class="form-inline">
+                <label>拖拽模式</label>
+                <select class="input-ctrl" id="hgModeSel" style="width:190px;">
+                  <option value="kwr75_admittance">KWR75 导纳柔顺拖拽</option>
+                  <option value="freedrive_controller">官方 freedrive 拖拽</option>
+                </select>
+              </div>
+              <div class="kv-mini"><span>空载校验</span><strong class="mono" id="hgLoadCheck">--</strong></div>
+              <div class="kv-mini"><span>KWR75 归零校验</span><strong class="mono" id="hgTareCheck">--</strong></div>
+              <div class="kv-mini"><span>笛卡尔速度上限</span><strong class="mono">0.08 m/s · 虚拟墙开启</strong></div>
             </div>
+
             <div class="btn-row">
-              <button id="btn-hg-arm" class="btn btn-primary">预备拖拽 (ARM)</button>
-              <button id="btn-hg-disarm" class="btn btn-outline">撤防</button>
+              <button class="btn btn-primary" id="btnHgArm" style="flex:1;">预备拖拽</button>
+              <button class="btn" id="btnHgDisarm" style="flex:1;">撤防</button>
             </div>
-            <button id="btn-deadman" class="btn btn-deadman" disabled>按住死人开关 (HOLD TO GUIDE · &gt;1 Hz)</button>
-            <div id="hg-feedback" class="feedback-bar"></div>
+
+            <button class="btn btn-deadman" id="btnDeadman">按住启用拖动（松手立即刹停 · &gt;1 Hz 心跳）</button>
+
+            <div class="interlock-box" id="simPushBox">
+              <div class="muted">仿真模式导纳响应测试（需先归零并预备拖拽）</div>
+              <div class="btn-row">
+                <button class="btn btn-sm" id="btnSimPushY">+Y 推力测试</button>
+                <button class="btn btn-sm" id="btnSimPushWall">-Z 虚拟墙测试</button>
+              </div>
+            </div>
+
+            <div class="feedback-bar" id="hgFeedback"></div>
           </div>
         </div>
       </section>
 
-      <!-- 03: Gripper & Hardware Interlocks -->
-      <section id="tab-gripper" class="pane">
+      <!-- ==================== 03 夹爪与维护 ==================== -->
+      <section class="pane" id="pane-gripper">
         <div class="pane-head">
-          <h2>夹爪外撑控制与 9.85 kg 防坠落互锁</h2>
-          <span id="grip-state-pill" class="pill pill-neutral">240.0 mm · CLOSED</span>
+          <h2>夹爪控制、防坠落互锁与设备维护 <span class="tag-ros">Modbus / scripts/</span></h2>
+          <span class="pill" id="gripperCarryBadge">空载</span>
         </div>
 
         <div class="grid-2">
+          <!-- Gripper Control & Position Curve -->
           <div class="card">
             <div class="card-head">
-              <h3>外撑式形锁夹爪控制 (240 → 292 mm)</h3>
-              <span class="meta">内跨 244 mm · 单侧行程 0–30 mm</span>
+              <h3>末端夹爪行程控制</h3>
+              <span class="mono" style="font-size:15px; font-weight:700;" id="gripperSpanBig">240.0 mm</span>
             </div>
-            <div class="span-gauge">
-              <div class="span-readout"><strong id="val-span-big" class="val mono">240.0</strong><span>mm</span></div>
-              <div class="bar-track"><div id="bar-span-fill" class="bar-fill" style="width: 0%"></div></div>
-              <div class="bar-scale mono"><span>240 mm 闭合</span><span>244 mm 扶手内跨</span><span>292 mm 撑紧</span><span>300 mm 上限</span></div>
+
+            <div class="osc-wrap">
+              <div class="muted" style="margin-bottom:3px;">夹爪跨距历史曲线 (240–300 mm)</div>
+              <canvas id="canvasGripper" height="95"></canvas>
+            </div>
+
+            <div class="form-inline">
+              <label>点动步长</label>
+              <div class="seg-group" id="jogStepGroup">
+                <button class="seg-btn" data-step="0.1">0.1 mm</button>
+                <button class="seg-btn" data-step="0.5">0.5 mm</button>
+                <button class="seg-btn active" data-step="1">1 mm</button>
+                <button class="seg-btn" data-step="5">5 mm</button>
+                <button class="seg-btn" data-step="10">10 mm</button>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn" id="btnJogClose" style="flex:1;">← 闭合点动</button>
+              <button class="btn" id="btnJogOpen" style="flex:1;">撑开点动 →</button>
+            </div>
+
+            <div class="form-inline">
+              <label for="gripTargetInput">目标跨距 (mm)</label>
+              <div class="btn-row">
+                <input class="input-ctrl mono" id="gripTargetInput" type="number" min="240" max="300" step="0.5" value="292.0" style="width:96px;" />
+                <button class="btn btn-primary" id="btnGripMove">定位</button>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btnGripExpand" style="flex:1;">撑紧抓取</button>
+              <button class="btn btn-danger-outline" id="btnGripRelease" style="flex:1;">闭合松爪</button>
+              <button class="btn btn-danger-outline" id="btnGripInit">初始化</button>
             </div>
 
             <div class="interlock-box">
               <label class="check-row">
-                <input type="checkbox" id="chk-carrying" />
-                <span>模拟/标记当前携带 9.85 kg 工件（激活防坠落双锁）</span>
+                <input type="checkbox" id="chkCarrying" />
+                <span>当前携带工件（服务端开启防坠落硬锁，同时禁止初始化）</span>
               </label>
               <label class="check-row warn-row">
-                <input type="checkbox" id="chk-allow-release" />
-                <span>显式允许带件释放 (--allow-release，仅工件落座后勾选)</span>
+                <input type="checkbox" id="chkAllowRelease" />
+                <span>确认工件已安全落座，显式允许本次松爪释放</span>
               </label>
             </div>
-
-            <div class="btn-row">
-              <button id="btn-grip-open" class="btn btn-primary">撑紧抓取 (292 mm)</button>
-              <button id="btn-grip-close" class="btn btn-danger-outline">闭合松爪 (240 mm)</button>
-            </div>
-            <div id="grip-feedback" class="feedback-bar"></div>
+            <div class="feedback-bar" id="gripperFeedback"></div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <h3>子系统硬件与 C++17 运行时状态</h3>
-              <span class="meta">单一权威接口契约</span>
+          <!-- Maintenance Actions + C++17 Node Status -->
+          <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
+            <div class="card">
+              <div class="card-head">
+                <h3>设备维护与预设位姿</h3>
+                <span class="tag-ros">confirm guard</span>
+              </div>
+              <div class="maint-grid" id="maintActionsGrid"></div>
+              <div class="feedback-bar" id="maintFeedback"></div>
             </div>
-            <table class="data-table">
-              <thead><tr><th>模块</th><th>接口 / 频率</th><th>状态</th></tr></thead>
-              <tbody>
-                <tr><td>CS625 机械臂驱动</td><td class="mono">writeServoj · 125 Hz</td><td><span class="pill pill-ok">READY</span></td></tr>
-                <tr><td>C++17 常驻规划器</td><td class="mono">cs625_persistent_planner</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
-                <tr><td>C++17 实时导纳节点</td><td class="mono">p99 = 0.065 µs · 1 kHz</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
-                <tr><td>C++17 KWR75 驱动</td><td class="mono">28B RS485 · 1 kHz</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
-                <tr><td>C++17 CAD ICP 节点</td><td class="mono">2.34 ms · 6×6 Fisher</td><td><span class="pill pill-ok">COMPILED</span></td></tr>
-                <tr><td>俯视 USB 眼在手外</td><td class="mono">OpenCV4 · 60 fps</td><td><span class="pill pill-ok">READY</span></td></tr>
-              </tbody>
-            </table>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>C++17 实时节点编译与接口状态</h3>
+                <span class="tag-ros">install/</span>
+              </div>
+              <table class="data-table">
+                <thead>
+                  <tr><th>节点模块</th><th>功能包</th><th>接口</th><th>状态</th></tr>
+                </thead>
+                <tbody id="cppNodesBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- 04: Dual-Camera NBV -->
-      <section id="tab-nbv" class="pane">
+      <!-- ==================== 04 主动感知 ==================== -->
+      <section class="pane" id="pane-vision">
         <div class="pane-head">
-          <h2>双相机闭环主动感知 (Overhead USB + Wrist 6-DOF Fisher NBV)</h2>
-          <button id="btn-refresh-bench" class="btn btn-outline">刷新基准数据</button>
+          <h2>视觉测量与双相机主动感知 <span class="tag-ros">/perception/target_pose · /overhead_usb/*</span></h2>
+          <button class="btn btn-sm" id="btnRefreshVision">刷新测量文件</button>
         </div>
 
-        <div class="kpi-grid-4">
-          <div class="kpi"><span class="lbl">端到端全周期</span><strong id="nbv-cycle" class="val mono">-- s</strong></div>
-          <div class="kpi"><span class="lbl">双相机位置误差</span><strong id="nbv-pos-err" class="val mono">-- mm</strong></div>
-          <div class="kpi"><span class="lbl">双相机偏航误差</span><strong id="nbv-yaw-err" class="val mono">-- °</strong></div>
-          <div class="kpi"><span class="lbl">动态障碍避让</span><strong id="nbv-obs" class="val mono">--</strong></div>
+        <div class="grid-2">
+          <!-- VisionDataBox -->
+          <div class="card">
+            <div class="card-head">
+              <h3>现场视觉测量结果</h3>
+              <span class="tag-ros">runtime/measurements/</span>
+            </div>
+            <table class="data-table">
+              <thead>
+                <tr><th>指标</th><th>工件测量</th><th>插槽测量</th></tr>
+              </thead>
+              <tbody id="visionDataBoxBody"></tbody>
+            </table>
+          </div>
+
+          <!-- Camera Chain Telemetry -->
+          <div class="card">
+            <div class="card-head">
+              <h3>相机链路遥测</h3>
+              <span class="tag-ros">/camera/color · depth</span>
+            </div>
+            <table class="data-table">
+              <thead>
+                <tr><th>项目</th><th>状态 / 数值</th></tr>
+              </thead>
+              <tbody id="cameraChainBody"></tbody>
+            </table>
+          </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h3>MuJoCo 4.1 遮挡/炫光 5 方案配对基准对比</h3>
-            <span class="meta">数据源 runtime/sim_mujoco/nbv_benchmark_report.json</span>
+            <h3>MuJoCo 常规位姿五策略对比基准</h3>
+            <span class="tag-ros">nbv_benchmark_report.json</span>
           </div>
           <table class="data-table">
             <thead>
-              <tr>
-                <th>策略方案</th>
-                <th>平均位置误差 (mm)</th>
-                <th>平均偏航误差 (°)</th>
-                <th>6-DOF Yaw σ (°)</th>
-                <th>平均视角数</th>
-                <th>观测耗时 (s)</th>
-                <th>real_strict 通过率</th>
-              </tr>
+              <tr><th>视角规划策略</th><th>平移误差 (mm)</th><th>最大误差 (mm)</th><th>偏航误差 (°)</th><th>Fisher λ_min</th><th>视点数</th><th>平均耗时 (s)</th><th>真机约束通过率</th></tr>
             </thead>
-            <tbody id="tbl-nbv-body">
-              <tr><td colspan="7" class="meta">正在加载基准数据...</td></tr>
-            </tbody>
+            <tbody id="nbvNominalBody"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>大范围任意摆放双相机闭环对比</h3>
+            <span class="tag-ros">overhead USB + wrist NBV</span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr><th>策略</th><th>样本数</th><th>平均平移误差 (mm)</th><th>平均偏航误差 (°)</th><th>平均耗时 (s)</th><th>真机约束通过率</th></tr>
+            </thead>
+            <tbody id="nbvFreeBody"></tbody>
           </table>
         </div>
       </section>
 
-      <!-- 05: Digital Twin & MuJoCo Studio -->
-      <section id="tab-twin" class="pane">
+      <!-- ==================== 05 仿真与孪生 ==================== -->
+      <section class="pane" id="pane-twin">
         <div class="pane-head">
-          <h2>MuJoCo 4.1 实时数字孪生与运动前预演</h2>
+          <h2>MuJoCo 物理验证与数字孪生 <span class="tag-ros">sim_mujoco/ · Studio :8766</span></h2>
           <div class="btn-row">
-            <button id="btn-twin-preview" class="btn btn-primary">执行幽灵臂碰撞预筛</button>
-            <a id="link-studio" href="http://127.0.0.1:8766" target="_blank" class="btn btn-outline">独立窗口打开 Studio</a>
+            <span class="pill" id="studioStatusPill">Studio 未启动</span>
+            <button class="btn btn-sm btn-primary" id="btnStudioStart">启动独立 3D 窗口</button>
+            <button class="btn btn-sm" id="btnStudioStop">停止 Studio</button>
+            <a class="btn btn-sm" id="linkStudioOpen" href="http://127.0.0.1:8766/" target="_blank" rel="noopener">新标签页打开 :8766</a>
           </div>
         </div>
 
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <h3>MuJoCo N=30 配对扰动插装基准 (444.6 mm 绕枢轴)</h3>
-              <span class="meta">40 ms 延迟 + KWR75 噪声 · Common Random Numbers</span>
+              <h3>配对扰动插装基准对比</h3>
+              <span class="tag-ros">Common Random Numbers · N=30</span>
             </div>
             <table class="data-table">
               <thead>
-                <tr><th>方案</th><th>成功率</th><th>95% Wilson CI</th><th>平均深度 (mm)</th><th>峰值 Fz (N)</th></tr>
+                <tr><th>控制策略</th><th>成功率</th><th>95% CI</th><th>平均深度 (mm)</th><th>峰值 Fz (N)</th><th>峰值 My (N·m)</th></tr>
               </thead>
-              <tbody id="tbl-ins-body">
-                <tr><td colspan="5" class="meta">正在加载插装基准...</td></tr>
-              </tbody>
+              <tbody id="insertionBenchBody"></tbody>
             </table>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h3>运动前幽灵臂预筛结果 &amp; 孪生吞吐</h3>
-              <span id="twin-verdict" class="pill pill-neutral">READY</span>
+              <h3>运动前轨迹碰撞预演</h3>
+              <span class="tag-ros">real_strict screen</span>
             </div>
-            <pre id="twin-preview-out" class="console-box">点击“执行幽灵臂碰撞预筛”在 MuJoCo 中验证关节限位、防翻腕与零碰撞。</pre>
+            <div class="form-inline">
+              <label for="previewPresetSel">目标位姿</label>
+              <select class="input-ctrl" id="previewPresetSel" style="width:210px;">
+                <option value="-15,-90,-110,-68,90,-15">槽前预插入位姿</option>
+                <option value="25,-105,-100,-65,90,25">工件粗观测位姿</option>
+                <option value="0,-88,-112,-70,90,0">台面中转高点</option>
+              </select>
+              <button class="btn btn-primary" id="btnRunPreview">执行轨迹碰撞预演</button>
+            </div>
+            <div class="console-box" id="previewOutput" style="height:125px;">点击“执行轨迹碰撞预演”将在 MuJoCo 中校验关节限位、防腕部翻转与零碰撞。</div>
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h3>MuJoCo Studio Web 实时 3D 视口</h3>
-            <span class="meta">运行 `python3 sim_mujoco/digital_twin_monitor.py --port 8766` 后自动连接</span>
-          </div>
-          <div class="studio-frame-wrap">
-            <iframe id="studio-iframe" title="MuJoCo Studio Web Digital Twin" src="about:blank"></iframe>
-            <div id="studio-placeholder" class="studio-placeholder">
-              <p>MuJoCo Studio Web 端口：<code>http://127.0.0.1:8766</code>（实测无头同步吞吐 <strong id="twin-hz" class="mono">25,137 Hz</strong>）</p>
-              <button id="btn-load-studio" class="btn btn-outline">连接内嵌 Studio 视口</button>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>接触态识别混淆矩阵</h3>
+              <span class="pill pill-info" id="cmSummaryPill">准确率 -- · Macro-F1 --</span>
             </div>
+            <table class="data-table">
+              <thead>
+                <tr><th>真值 \ 预测</th><th>自由空间 FREE</th><th>侧壁接触 WALL</th><th>底部触底 BOTTOM</th></tr>
+              </thead>
+              <tbody id="confusionMatrixBody"></tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>无源变阻尼策略消融对比</h3>
+              <span class="tag-ros">rl_variable_damping_report.json</span>
+            </div>
+            <table class="data-table">
+              <thead>
+                <tr><th>控制器</th><th>成功率</th><th>平均深度 (mm)</th><th>峰值 Fz (N)</th><th>阻尼倍率区间</th></tr>
+              </thead>
+              <tbody id="rlAblationBody"></tbody>
+            </table>
           </div>
         </div>
       </section>

@@ -51,7 +51,7 @@ from sim_mujoco.overhead_vision import OverheadMuJoCoObserver, backproject_mujoc
 _CACHED_TEMPLATE: tuple[np.ndarray, np.ndarray] | None = None
 
 
-def load_workpiece_cad_template(n_points: int = 8000) -> tuple[np.ndarray, np.ndarray]:
+def load_workpiece_cad_template(n_points: int = 24000) -> tuple[np.ndarray, np.ndarray]:
     """Uniformly sample points + unit outward normals from real shielding_module.stl."""
     global _CACHED_TEMPLATE
     if _CACHED_TEMPLATE is not None and len(_CACHED_TEMPLATE[0]) == n_points:
@@ -340,23 +340,69 @@ def run_open3d_cad_icp(
     T_w_mod_init[:3, 3] = init_pos
     T_mod_w_init = np.linalg.inv(T_w_mod_init)
 
-    # Three-stage coarse-to-fine point-to-plane ICP (handles up to 100 mm / 25 deg initial offsets!)
-    reg1 = o3d.pipelines.registration.registration_icp(
-        src, tgt, max_correspondence_distance=0.12, init=T_mod_w_init,
-        estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(),
-        criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=35),
-    )
-    reg2 = o3d.pipelines.registration.registration_icp(
-        src, tgt, max_correspondence_distance=0.04, init=reg1.transformation,
-        estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(),
-        criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=35),
-    )
-    reg3 = o3d.pipelines.registration.registration_icp(
-        src, tgt, max_correspondence_distance=0.012, init=reg2.transformation,
-        estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(),
-        criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=45),
-    )
-    T_w_mod_est = np.linalg.inv(reg3.transformation)
+    # Multi-hypothesis coarse-to-fine point-to-plane ICP with normal-consistency scoring:
+    # Because the shielding module is a thin plate (~76 mm thick along local Y), a wide L2 radius
+    # without normal sign gating can snap front-face observations onto the opposite back face.
+    # Testing 3 local-Y hypotheses (0, ±45 mm) and scoring by normal-consistent inliers (dot(n_s, n_t) > 0.35)
+    # eliminates front/back thin-plate local minima while preserving wide-basin convergence.
+    loss_mid = o3d.pipelines.registration.HuberLoss(k=0.015)
+    loss_fine = o3d.pipelines.registration.TukeyLoss(k=0.005)
+    tgt_tree = o3d.geometry.KDTreeFlann(tgt)
+    src_pts_np = np.asarray(src.points, dtype=float)
+    src_nrms_np = np.asarray(src.normals, dtype=float)
+    tgt_pts_np = np.asarray(tgt.points, dtype=float)
+    tgt_nrms_np = np.asarray(tgt.normals, dtype=float)
+    eval_stride = max(1, len(src_pts_np) // 350)
+    sp_sub = src_pts_np[::eval_stride]
+    sn_sub = src_nrms_np[::eval_stride]
+
+    def _run_three_stage(T_init: np.ndarray, r1: float) -> np.ndarray:
+        r_1 = o3d.pipelines.registration.registration_icp(
+            src, tgt, max_correspondence_distance=r1, init=T_init,
+            estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(),
+            criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=35),
+        )
+        r_2 = o3d.pipelines.registration.registration_icp(
+            src, tgt, max_correspondence_distance=0.035, init=r_1.transformation,
+            estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(loss_mid),
+            criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=40),
+        )
+        r_3 = o3d.pipelines.registration.registration_icp(
+            src, tgt, max_correspondence_distance=0.012, init=r_2.transformation,
+            estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(loss_fine),
+            criteria=o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=50),
+        )
+        return r_3.transformation
+
+    def _score_normal_consistent(T_mod_w: np.ndarray) -> float:
+        R = T_mod_w[:3, :3]
+        t = T_mod_w[:3, 3]
+        pts_m = sp_sub @ R.T + t[None, :]
+        nrm_m = sn_sub @ R.T
+        good = 0
+        dist_sum = 0.0
+        for p, n in zip(pts_m, nrm_m):
+            k, idx, d2 = tgt_tree.search_knn_vector_3d(p, 1)
+            if k > 0 and d2[0] < 0.010 * 0.010:
+                if float(np.dot(n, tgt_nrms_np[idx[0]])) > 0.35:
+                    good += 1
+                    dist_sum += math.sqrt(d2[0])
+        if good == 0:
+            return -1e6
+        return float(good) - 120.0 * (dist_sum / good)
+
+    best_T = None
+    best_score = -1e9
+    for dy, r1 in ((0.0, 0.08), (0.0, 0.14), (0.045, 0.08), (-0.045, 0.08)):
+        T_try = T_mod_w_init.copy()
+        T_try[1, 3] += dy
+        T_sol = _run_three_stage(T_try, r1)
+        sc = _score_normal_consistent(T_sol)
+        if sc > best_score:
+            best_score = sc
+            best_T = T_sol
+
+    T_w_mod_est = np.linalg.inv(best_T)
     est_pos = T_w_mod_est[:3, 3].copy()
     est_rot = T_w_mod_est[:3, :3].copy()
 
@@ -401,10 +447,12 @@ def run_nbv_episode(
     target_yaw_sigma_deg: float = 0.25,
     transit_vmax_rad_s: float = 0.60,
     rng_seed: int = 2026,
+    animate_views: bool = False,
+    on_view_step=None,
 ) -> NBVEpisodeResult:
     """Execute one complete online closed-loop perception episode in MuJoCo 4.1."""
     rng = np.random.default_rng(rng_seed + trial_id * 37)
-    tpl_pts, tpl_nrms = load_workpiece_cad_template(8000)
+    tpl_pts, tpl_nrms = load_workpiece_cad_template(24000)
     true_pos, true_rot = cell.get_workpiece_pose()
 
     # Step 0: Initial coarse pose prior
@@ -516,8 +564,15 @@ def run_nbv_episode(
         scr = screen_trajectory_for_real(cell.model, traj, cell.dt, speed_cap_rad_s=max(transit_vmax_rad_s, 0.65))
         if not scr.passed or not best_cand.in_real_limits:
             all_real_strict = False
-        # Teleport-free kinematic placement (or fast step) so render reflects exact arm/camera pose
-        cell.set_arm_joints_immediate(best_cand.q_ik, finger_q_m=0.0)
+        if animate_views and on_view_step is not None:
+            stride = max(1, len(traj) // 24)
+            for k in range(0, len(traj), stride):
+                cell.set_arm_joints_immediate(traj[k], finger_q_m=0.0)
+                on_view_step(cell, {"phase": "nbv:workpiece", "view_idx": view_i + 1, "label": best_cand.label})
+            cell.set_arm_joints_immediate(best_cand.q_ik, finger_q_m=0.0)
+            on_view_step(cell, {"phase": "measure:workpiece_fine", "view_idx": view_i + 1, "label": best_cand.label})
+        else:
+            cell.set_arm_joints_immediate(best_cand.q_ik, finger_q_m=0.0)
         q_cur = best_cand.q_ik.copy()
         total_motion_s += dur + 0.25  # +0.25 s camera settle + capture
 

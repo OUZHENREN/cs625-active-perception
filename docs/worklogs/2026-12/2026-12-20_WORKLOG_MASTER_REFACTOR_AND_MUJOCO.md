@@ -75,7 +75,7 @@
   - `cs625_motion_adapter`：`include/cs625_motion_adapter/admittance_math.hpp`、`cs625_realtime_admittance_node`（125–1000 Hz 绕枢轴导纳 + 空载拖拽 + 虚拟墙 + 死人开关，默认 `execute:=false`）、`cs625_persistent_planner_executor`（常驻 MoveIt `/compute_ik` + 真机安全限位/防翻腕校验 + 五次多项式速度治理，消除 19 处 Python 子进程冷启）；实测 `test_admittance_cpp` 10,000 步 **`p50 = 0.062 µs / p99 = 0.065 µs`**；
   - `cs625_sensor_adapter`：`include/cs625_sensor_adapter/kwr75_protocol.hpp`、`kwr75_rt_driver_node`（1 kHz KWR75 28 字节解析 + 在线重力补偿 + 归零服务）、`overhead_usb_observer_node`（60 fps OpenCV 4 眼在手外粗定位与障碍告警）；实测 `test_kwr75_protocol_cpp` 10 万帧解析 **`1.76 ms`**；
   - `cs625_target_perception`：`include/cs625_target_perception/fast_cad_icp.hpp`（纯 C++17+Eigen 3.4 体素下采样 + 3D KD-tree + Huber 点对面 ICP + 6×6 Fisher 协方差，零 PCL 依赖）、`fast_cad_icp_node`；实测 `test_fast_cad_icp_cpp`（`+30 mm / +12°` 初始偏差）**`2.34 ms` 收敛至 `4.3e-13 mm / 5.3e-14°`**，`lambda_min = 454,211`。
-- **MuJoCo 4.1 实时数字孪生监测器**（`sim_mujoco/digital_twin_monitor.py`）：支持订阅真机 `/joint_states` 与 `/ft_sensor/wrench_compensated` 实时镜像至 `mujoco.studio`、实时碰撞距离与限位体检、运动前幽灵臂预演筛选；无头实测吞吐 **`25,137.2 Hz`**（远超 100 Hz 目标）。
+- **MuJoCo 4.1 实时数字孪生监测器**（`sim_mujoco/digital_twin_monitor.py`）：支持订阅真机 `/joint_states` 与 `/ft_sensor/wrench_compensated` 实时镜像至 `mujoco.studio`、实时碰撞距离与限位体检、运动前轨迹碰撞预演筛选；无头实测吞吐 **`25,137.2 Hz`**（远超 100 Hz 目标）。
 
 
 ## 17:04 阶段五收口：统一 Web 工业控制台（`cs625_hmi/` :7800）重构与 5 套旧 UI 归档
@@ -83,7 +83,7 @@
 - **统一 Web 工业控制台**（`cs625_hmi/server.py` + `cs625_hmi/static/{index.html,styles.css,app.js}`）：
   - Starlette + Uvicorn + WebSockets（20 Hz 实时流），浅色工业仪表（默认）与深色 SCADA 双主题自由切换，严格四档字号体系（`11/13/15/22px`）与 `tabular-nums` 等宽数字，无渐变/霓虹装饰；
   - 顶部常驻 48 px 四门健康灯 + 带件互锁徽标 + 全局急停 `STOP`（支持 `Esc` 快捷键）；
-  - 5 大统一工作区：① 任务总控（Dry-Run 校验、速度档位、六轴安全限位条、TCP/枢轴坐标、事件日志）② 力控与拖拽（60 fps Canvas 双示波器 + 归零/暂停/CSV 导出 + 死人开关按住拖拽）③ 夹爪与互锁（240→292 mm 标尺 + 带 9.85 kg 工件松爪服务端 HTTP 403 硬拦截 + 未归零/带件拖拽 HTTP 409 拒动）④ 双相机 NBV（直读 MuJoCo 5 方案基准与动态避障指标）⑤ MuJoCo 4.1 数字孪生与运动前幽灵臂预筛。
+  - 5 大统一工作区：① 任务总控（Dry-Run 校验、速度档位、六轴安全限位条、TCP/枢轴坐标、事件日志）② 力控与拖拽（60 fps Canvas 双示波器 + 归零/暂停/CSV 导出 + 死人开关按住拖拽）③ 夹爪与互锁（240→292 mm 标尺 + 带 9.85 kg 工件松爪服务端 HTTP 403 硬拦截 + 未归零/带件拖拽 HTTP 409 拒动）④ 双相机 NBV（直读 MuJoCo 5 方案基准与动态避障指标）⑤ MuJoCo 4.1 数字孪生与运动前轨迹碰撞预演。
 - **历史旧 UI 归档与入口更新**：
   - 将原 8 份分裂旧 UI 脚本与 4 份纯旧 UI 单测完整归档至 `docs/archive/2026-12-20-legacy-uis/`（配齐 `MANIFEST.md`），保留 `src/cs625_rviz_panel` 以维持 12 包 ROS 边界；
   - 同步更新 `.vscode/tasks.json`、`scripts/README.md`、`docs/README.md`、`docs/reference/architecture_current.md`、`docs/reference/project_layout.md`、`docs/agent_memory.md`、`test/test_safety_audit_fixes.py`，新增 `test/test_cs625_hmi.py` 全部通过。
@@ -100,3 +100,29 @@
 - **真机迁移、数字孪生与阶梯提速操作手册**（`docs/reference/real_transfer_and_speedup_guide.md`）：
   - 明确列出「仿真/C++17 已实测通过」与「仍需现场实机确认」边界表，给出四项就绪检查、Web HMI (`:7800`)、MuJoCo 数字孪生 (`:8766`)、5 个 C++17 实时节点、`0.10 → 0.70 rad/s` 五档阶梯提速、空载拖拽（`freedrive_guard.py` 与 KWR75 导纳）及未来 60 fps USB 相机四点单应标定的完整上机步骤。
 - **全仓终验与同步**：更新 `docs/TODO.md` 与 `docs/README.md`，通过 `scripts/sync_worklog.sh` 镜像日志至 Obsidian，并跑通全量 `pytest`、`check_docs.py`、`contract_checks.py` 与 12 包 ROS 边界核验。
+
+
+## 22:40 全面复查与深度补强（算法精度、C++17 去模拟壳、深岩灰 SCADA 控制台、YAML/任务清理与实机浏览器验收）
+
+针对所有者对初版交付的逐项复查反馈，完成 5 项深度补强并逐一实测闭环：
+
+- **MuJoCo 物理/感知指标与 Studio 3D 启动接口修复**：
+  - `sim_mujoco/force_control_core.py` 与 `run_insertion_suite.py` 将物理接触分类与插入深度进度解耦，N=30 混淆矩阵准确率升至 **`85.5%` / Macro-F1 `0.732`**（`B` 26/30，`B_klat0` 29/30，`A1/A2` 0/30）；
+  - `sim_mujoco/overhead_vision.py` 与 `sim_mujoco/nbv_perception.py` 修正 OpenGL 像素中心 `(u+0.5, v+0.5)`、采用 24k 模板 + L2/Huber/Tukey 三阶段多假设法向一致点对面 ICP：零噪声误差由 `2.611 mm` 降至 **`0.583 mm`**，常规 5 策略全达 **`0.78–1.35 mm / 0.01–0.03°`**（6/6 `real_strict`），大范围任意摆放双相机闭环 `dual_cam_free_nbv` 消除薄板前后吸附后达 **`1.06 mm / 0.01°`**；
+  - `sim_mujoco/run_full_pipeline_demo.py` 加入实时步进回调、插槽扰动（±1.5 mm / ±0.4°）与按障碍高度动态重规划（`top_z=0.43 m → via_z=1.06 m`，端到端 `40.75 s` 通过）；
+  - 修复 `sim_mujoco/digital_twin_monitor.py` 与 `studio_viewer.py` 的 MuJoCo 4.1.0 Web API（`launch_web.launch(ViewerConfig(gfx="web", http_port=port, private=True))` + `handle.set_model(model, data=data)`），实测 `:8766` 实时渲染 60 FPS 三维画面。
+- **5 个 C++17 ROS 2 节点补齐真实驱动/接口与双相机标定**：
+  - `kwr75_rt_driver_node.cpp` 补齐 POSIX `termios` 460800 8N1 RS485 串口、在线 `tf2_ros` 重力补偿、`/ft_sensor/diagnostics` 与 `/ft_sensor/set_carrying`；
+  - `realtime_admittance_node.cpp` 补齐 CS625 精确 Eigen FK（对齐 MuJoCo `0.00875 mm`）与 6×6 雅可比 DLS-IK、实时订阅 `/joint_states` 与 `/perception/slot_pose`、发布 8 态 `/force_control/state` 与 `execute:=true` 门控指令；
+  - `persistent_planner_executor.cpp` 补齐当前态+目标态 `/check_state_validity`、`q0` 种子最近支路防翻腕检验、连续不分段五次多项式重定时与 `FollowJointTrajectory` 客户端；
+  - `fast_cad_icp_node.cpp` 替换真实 k-NN PCA 法向估计（`4.68 ms`、`4.3e-13 mm`）并接入 `/overhead_usb/workpiece_coarse_pose` 先验；
+  - `overhead_usb_observer_node.cpp` 补齐 OpenCV YAML 单应性加载与走廊动态障碍背景差分；新增 `scripts/calibrate_overhead_usb.py`（腕部 PS800-E1 + 顶置 `2.8mm 110°` 相机共拍静止标定板一键外参标定，`--self-test` 0.0 mm 通过）与 `src/cs625_bringup/launch/cs625_cpp_realtime.launch.py`；保持恰好 **12 个 ROS 2 包**。
+- **统一深岩灰 SCADA Web 控制台重构与旧面板能力全量找回（`cs625_hmi/` :7800）**：
+  - 默认深岩灰 SCADA 主题（可一键切浅色）、同页一键切换 `MuJoCo 仿真` / `真机 ROS 2`、内置多视角实时三维/相机流（全局 3D / 腕部 / 俯视 / 真机相机）与一键运行仿真演示及拉起独立 `:8766` Studio；
+  - 找回原 5 套旧面板高价值遥测：2×3 六轴独立关节力矩曲线（`★ J4 腕1` 高亮 + 70%/100% 警戒线）+ `Σ|Δτ|` 扰动力矩急停预警条、真实 YAML 阶段勾选清单、8 态力控状态带与 8 盏保护灯、KWR75 `%FS`/统计表/CSV 录制、夹爪历史曲线/点动/带件禁初始化硬锁（HTTP 403）、现场视觉测量对比表（`workpiece_latest.json` / `slot_latest.json`）、驱动通道 `50001/50003/50004` 与环境模型 `valid_points=14938` 监测、设备维护预设位姿快捷动作；
+  - 全量清理冗余数字后缀与“幽灵臂”等不自然用语。
+- **YAML 冗余去重与 VS Code 一键任务整理**：
+  - 删除 `config/tasks/load_efficient.yaml` 与 `config/tasks/full_efficient.yaml` 中紧跟 `observe:workpiece_coarse_efficient` 的重复 `measure:workpiece_coarse`（单次运行节省 30–46 s 重复拍摄）；
+  - `.vscode/tasks.json` 精简归组为 10 项高频任务（保留 `[工具] DSH 启动/打开界面`），同步更新 `docs/README.md` 与 `docs/reference/real_transfer_and_speedup_guide.md`。
+- **实机浏览器全页目视验收**：
+  - 实启 `:7800` 与 `:8766`，在内置浏览器逐页核验全部 5 个工作区、动态 3D 演示、导纳推力测试、轨迹碰撞预演、`:8766` 60 FPS Studio 及深浅主题切换（零控制台错误、零 404），并现场修平顶栏单行排版、`valid_points` 读数、`Σ|Δτ|` 约束力矩计算与预演限位判定 5 处细节。

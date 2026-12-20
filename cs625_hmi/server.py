@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Unified CS625 Industrial Web HMI Server (Starlette + Uvicorn + WebSockets, port 7800).
+"""Unified CS625 Dual-Mode Industrial Web HMI Server (Starlette + Uvicorn + WebSockets, port 7800).
 
-Replaces all 5 fragmented legacy UIs (cs625_panel, cs625_ui, force_control_panel,
-ft_page, gripper_page) with one cohesive industrial instrument / SCADA web console.
-
-Server-side safety interlocks (enforced unconditionally in backend):
-  - Default mode is safe/read-only (sim/dry-run); physical robot execution is never triggered implicitly.
-  - Closing/releasing gripper while `carrying_workpiece=True` returns HTTP 403 unless `allow_release=True`.
-  - Arming hand-guiding while `carrying_workpiece=True` or untared returns HTTP 409.
-  - Hand-guiding auto-disarms if >1 Hz dead-man heartbeat expires (>1.0 s).
+Single entry point for BOTH MuJoCo 4.1 simulation and live CS625 ROS 2 hardware:
+  - Sim mode (`--source sim`, default): real MuJoCo physics telemetry (6-axis joint torques,
+    KWR75 wrench, live multi-view offscreen JPEG/MJPEG streaming, interactive full-pipeline demo
+    playback, unloaded admittance hand-guiding test, and one-click standalone MuJoCo Studio :8766).
+  - Real mode (`--source ros2`): background rclpy bridge subscribing to /joint_states (positions +
+    efforts), /ft_sensor/wrench_compensated, /force_control/state, /camera/color/image_raw, and
+    syncing the MuJoCo digital twin viewport in real time.
+  - Strict server-side safety interlocks:
+      * Gripper close/retract/init blocked (HTTP 403) while carrying 9.85 kg workpiece unless allow_release=true.
+      * Hand-guiding arm blocked (HTTP 409) while carrying workpiece or untared; dead-man >1 Hz required.
+      * Real robot motion commands require explicit confirmation token.
 """
 
 from __future__ import annotations
@@ -16,19 +19,24 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+import csv
+import io
 import json
 import math
+import os
 import pathlib
+import signal
 import subprocess
 import sys
+import threading
 import time
-from dataclasses import asdict, dataclass, field
+from collections import deque
 from typing import Any
 
 import numpy as np
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -41,123 +49,252 @@ if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import safety_limits as sl  # noqa: E402
-from sim_mujoco.digital_twin_monitor import MuJoCoDigitalTwin  # noqa: E402
+from cs625_hmi.ros_bridge import Ros2TelemetryBridge  # noqa: E402
+from cs625_hmi.sim_runtime import MuJoCoSimRuntime  # noqa: E402
+from cs625_hmi.task_catalog import (  # noqa: E402
+    JOINT_EFFORT_LIMITS_NM,
+    MAINTENANCE_ACTIONS,
+    detect_drive_channels,
+    load_scope_phases,
+    probe_cpp_nodes,
+    read_environment_model,
+    read_vision_measurements,
+)
 
-
-@dataclass
-class HMIState:
-    source: str = "sim"                    # "sim" | "ros2"
-    safety_mode_normal: bool = True
-    robot_mode_running: bool = True
-    arm_controller_active: bool = True
-    ft_connected: bool = True
-    carrying_workpiece: bool = False
-    ft_tared: bool = False
-    hand_guide_armed: bool = False
-    hand_guide_mode: str = "kwr75_admittance"  # "kwr75_admittance" | "official_freedrive"
-    hand_guide_last_hb: float = 0.0
-    estop_active: bool = False
-    speed_tier_rad_s: float = 0.20
-    gripper_span_mm: float = 240.0
-    contact_state: str = "FREE"
-    insert_depth_mm: float = 0.0
-    obstacle_detected: bool = False
-    mission_phase: str = "IDLE"
-    joints_deg: list[float] = field(default_factory=lambda: [25.0, -105.0, -100.0, -65.0, 90.0, 25.0])
-    tcp_xyz_m: list[float] = field(default_factory=lambda: [0.8761, 0.2502, 0.4656])
-    pivot_xyz_m: list[float] = field(default_factory=lambda: [0.8761, 0.2657, 0.1896])
-    wrench_n_nm: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    tare_offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    studio_port: int = 8766
-    events: list[dict[str, Any]] = field(default_factory=list)
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="6" fill="#0f172a"/>'
+    '<path d="M7 22V10h7a5 5 0 0 1 0 10h-4v2H7zm3-5h4a2 2 0 1 0 0-4h-4v4z" fill="#38bdf8"/>'
+    '<circle cx="24" cy="21" r="3" fill="#22c55e"/></svg>'
+)
 
 
 class HMIController:
     def __init__(self, source: str = "sim", studio_port: int = 8766) -> None:
-        self.state = HMIState(source=source, studio_port=studio_port)
+        self.source = source if source in ("sim", "ros2") else "sim"
+        self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
-        self._twin: MuJoCoDigitalTwin | None = None
-        self._t0 = time.monotonic()
-        self.log_event("INFO", f"CS625 Unified Industrial HMI initialized (source={source}, default safe mode)")
+        self.estop_active: bool = False
+        self.speed_tier_rad_s: float = 0.20
 
-    def _get_twin(self) -> MuJoCoDigitalTwin:
-        if self._twin is None:
-            self._twin = MuJoCoDigitalTwin()
-        return self._twin
+        # Gripper & hand-guiding safety flags
+        self.carrying_workpiece: bool = False
+        self.hand_guide_armed: bool = False
+        self.hand_guide_mode: str = "kwr75_admittance"
+        self.hand_guide_last_hb: float = 0.0
+
+        # CSV recording buffer for KWR75
+        self.ft_recording: bool = False
+        self.ft_record_rows: deque[list[float]] = deque(maxlen=20000)
+
+        # Async subprocess runner for run_task.py and maintenance scripts
+        self._proc_lock = threading.RLock()
+        self._proc: subprocess.Popen | None = None
+        self._proc_label: str = ""
+        self.console_lines: deque[str] = deque(maxlen=300)
+        self.events: deque[dict[str, Any]] = deque(maxlen=100)
+
+        self.sim = MuJoCoSimRuntime(studio_port=studio_port)
+        self.sim.set_event_callback(self.log_event)
+        self.ros = Ros2TelemetryBridge(on_joints_cb=self._on_ros_joints)
+        if self.source == "ros2":
+            self.ros.start()
+
+        self.log_event("INFO", f"CS625 统一控制台已启动（模式={self.source}，安全默认不触动真机）")
+
+    def _on_ros_joints(self, q_rad: np.ndarray) -> None:
+        if self.source == "ros2":
+            try:
+                self.sim.sync_from_ros_joints(q_rad, span_mm=self.sim.gripper_span_mm)
+            except Exception:
+                pass
 
     def log_event(self, level: str, msg: str) -> None:
-        ts = time.strftime("%H:%M:%S")
-        self.state.events.append({"ts": ts, "level": level, "msg": msg})
-        if len(self.state.events) > 80:
-            self.state.events = self.state.events[-80:]
+        self.events.append({"ts": time.strftime("%H:%M:%S"), "level": level, "msg": msg})
+
+    def append_console(self, line: str) -> None:
+        self.console_lines.append(line.rstrip("\r\n"))
+
+    def set_source(self, mode: str) -> dict[str, Any]:
+        if mode not in ("sim", "ros2"):
+            return {"ok": False, "error": "invalid source"}
+        self.source = mode
+        if mode == "ros2":
+            ok = self.ros.start()
+            self.log_event("INFO" if ok else "WARN", f"切换至真机 ROS 2 模式（rclpy={'在线' if ok else self.ros.error}）")
+        else:
+            self.log_event("INFO", "切换至 MuJoCo 仿真模式")
+        return {"ok": True, "source": self.source, "ros_running": self.ros.running, "ros_error": self.ros.error}
+
+    def start_subprocess(self, label: str, cmd: list[str]) -> tuple[bool, str]:
+        with self._proc_lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return False, f"已有命令正在运行：{self._proc_label}"
+            self.append_console(f"$ {' '.join(cmd)}")
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(REPO_ROOT),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.append_console(f"[启动失败] {exc}")
+                return False, str(exc)
+            self._proc = proc
+            self._proc_label = label
+            self.log_event("INFO", f"启动命令：{label}")
+
+            def _reader() -> None:
+                assert proc.stdout is not None
+                for ln in proc.stdout:
+                    self.append_console(ln)
+                code = proc.wait()
+                self.append_console(f"[完成] {label} (exit={code})")
+                self.log_event("INFO" if code == 0 else "WARN", f"命令结束：{label} (exit={code})")
+
+            threading.Thread(target=_reader, daemon=True).start()
+            return True, "started"
+
+    def stop_subprocess(self) -> bool:
+        with self._proc_lock:
+            if self._proc is not None and self._proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(self._proc.pid), signal.SIGINT)
+                except Exception:
+                    self._proc.terminate()
+                self.log_event("WARN", f"已发送 SIGINT 停止命令：{self._proc_label}")
+                return True
+            return False
+
+    def is_proc_running(self) -> tuple[bool, str]:
+        with self._proc_lock:
+            running = self._proc is not None and self._proc.poll() is None
+            return running, (self._proc_label if running else "")
 
     def sample_telemetry(self) -> dict[str, Any]:
-        now = time.monotonic()
-        t = now - self._t0
+        now_m = time.monotonic()
+        hb_alive = (now_m - self.hand_guide_last_hb) <= 1.0
 
-        # Auto-disarm hand-guiding if >1 Hz dead-man heartbeat expired
-        hb_alive = (now - self.state.hand_guide_last_hb) <= 1.0
-        hg_active = bool(self.state.hand_guide_armed and hb_alive and not self.state.estop_active and not self.state.carrying_workpiece)
+        ros_snap = self.ros.snapshot() if self.source == "ros2" else None
+        if self.source == "ros2" and ros_snap is not None:
+            joints_deg = ros_snap["joints_deg"]
+            efforts = ros_snap["joint_efforts_nm"]
+            wrench = ros_snap["wrench_n_nm"]
+            ft_stats = ros_snap["ft_stats"] or self.sim.ft_statistics()
+            ft_diag = ros_snap["ft_diag"]
+            fc = ros_snap["force_state"] or self.sim.force_state
+            carrying = self.carrying_workpiece
+            safety_ok = ros_snap["js_fresh"] and not self.estop_active
+            robot_ok = ros_snap["js_fresh"] and not self.estop_active
+            ctrl_ok = ros_snap["js_fresh"]
+            ft_ok = ros_snap["ft_fresh"]
+            cam_info = ros_snap["camera_info"]
+        else:
+            # Ensure sim cell initialized lazily on first telemetry tick
+            if self.sim._cell is None:
+                self.sim._ensure_cell()
+            joints_deg = list(self.sim.joints_deg)
+            efforts = list(self.sim.joint_efforts_nm)
+            wrench = [round(float(v), 3) for v in self.sim.ext_wrench]
+            ft_stats = self.sim.ft_statistics()
+            ft_diag = {"rate_hz": 50.0, "bad": 0, "resyncs": 0, "frames": self.sim.ft_frames}
+            fc = dict(self.sim.force_state)
+            carrying = self.carrying_workpiece or self.sim.carrying_workpiece
+            safety_ok = not self.estop_active
+            robot_ok = not self.estop_active
+            ctrl_ok = True
+            ft_ok = True
+            cam_info = {
+                "color_ok": True,
+                "depth_ok": True,
+                "resolution": "640×400 (OSMesa)",
+                "fps": 18.0,
+                "depth_valid_pct": 98.5,
+                "depth_median_m": 0.72,
+                "fx_fy": "931.6 / 931.6",
+                "last_stamp": time.strftime("%H:%M:%S"),
+            }
 
-        # In sim source, synthesize realistic low-noise KWR75 signal around current load state
-        if self.state.source == "sim":
-            base_fz = -154.47 if self.state.carrying_workpiece else -57.85
-            raw = [
-                0.22 * math.sin(1.9 * t),
-                0.18 * math.cos(2.3 * t),
-                base_fz + 0.35 * math.sin(1.1 * t),
-                0.015 * math.sin(1.7 * t),
-                0.020 * math.cos(1.3 * t),
-                0.010 * math.sin(0.9 * t),
-            ]
-            if self.state.ft_tared:
-                w = [round(raw[i] - self.state.tare_offset[i], 3) for i in range(6)]
-            else:
-                w = [round(v, 3) for v in raw]
-            self.state.wrench_n_nm = w
+        if self.ft_recording:
+            self.ft_record_rows.append([round(time.time(), 4)] + list(wrench))
 
-        f_norm = math.sqrt(sum(v * v for v in self.state.wrench_n_nm[:3]))
-        m_norm = math.sqrt(sum(v * v for v in self.state.wrench_n_nm[3:]))
+        sum_tau = round(sum(abs(float(v)) for v in efforts), 2) if self.source == "ros2" else float(self.sim.sum_delta_tau_nm)
+        sum_tau_lim = 45.0 if carrying else 25.0
+        j_limits_eff = list(JOINT_EFFORT_LIMITS_NM.values())
+        effort_pcts = [round(abs(efforts[i]) / j_limits_eff[i] * 100.0, 1) for i in range(6)]
+        f_norm = round(math.sqrt(sum(v * v for v in wrench[:3])), 2)
+        m_norm = round(math.sqrt(sum(v * v for v in wrench[3:])), 3)
+        rated = [500.0, 500.0, 700.0, 18.0, 18.0, 18.0]
+        ft_pct_fs = [round(abs(wrench[i]) / rated[i] * 100.0, 2) for i in range(6)]
+
+        hg_active = bool(self.hand_guide_armed and hb_alive and not self.estop_active and not carrying)
+        proc_running, proc_label = self.is_proc_running()
+
         return {
             "ts": round(time.time(), 3),
-            "source": self.state.source,
+            "source": self.source,
             "four_gate": {
-                "safety_normal": self.state.safety_mode_normal and not self.state.estop_active,
-                "robot_running": self.state.robot_mode_running and not self.state.estop_active,
-                "arm_controller": self.state.arm_controller_active,
-                "ft_connected": self.state.ft_connected,
+                "safety_normal": safety_ok,
+                "robot_running": robot_ok,
+                "arm_controller": ctrl_ok,
+                "ft_connected": ft_ok,
             },
-            "estop_active": self.state.estop_active,
-            "carrying_workpiece": self.state.carrying_workpiece,
-            "ft_tared": self.state.ft_tared,
+            "drive_channels": detect_drive_channels(),
+            "env_model": read_environment_model(),
+            "estop_active": self.estop_active,
+            "carrying_workpiece": carrying,
+            "ft_tared": self.sim.ft_tared,
+            "ft_baseline_on": self.sim.ft_baseline_on,
+            "ft_recording": self.ft_recording,
+            "ft_record_count": len(self.ft_record_rows),
             "hand_guide": {
-                "armed": self.state.hand_guide_armed,
+                "armed": self.hand_guide_armed,
                 "active": hg_active,
                 "deadman_ok": hb_alive,
-                "mode": self.state.hand_guide_mode,
+                "mode": self.hand_guide_mode,
                 "speed_cap_m_s": 0.08,
             },
-            "speed_tier_rad_s": self.state.speed_tier_rad_s,
-            "gripper_span_mm": round(self.state.gripper_span_mm, 2),
-            "contact_state": self.state.contact_state,
-            "insert_depth_mm": round(self.state.insert_depth_mm, 2),
-            "obstacle_detected": self.state.obstacle_detected,
-            "mission_phase": self.state.mission_phase,
-            "joints_deg": self.state.joints_deg,
+            "speed_tier_rad_s": self.speed_tier_rad_s,
+            "gripper_span_mm": self.sim.gripper_span_mm,
+            "gripper_history": list(self.sim.gripper_history)[-80:],
+            "obstacle_visible": self.sim.obstacle_visible,
+            "demo_running": self.sim.demo_running,
+            "demo_last_result": self.sim.demo_last_result,
+            "proc_running": proc_running,
+            "proc_label": proc_label,
+            "mission_phase": self.sim.active_phase,
+            "joints_deg": joints_deg,
             "joint_limits_deg": {k: list(v) for k, v in self.limits_deg.items()},
-            "tcp_xyz_m": self.state.tcp_xyz_m,
-            "pivot_xyz_m": self.state.pivot_xyz_m,
-            "wrench_n_nm": self.state.wrench_n_nm,
-            "force_norm_n": round(f_norm, 2),
-            "torque_norm_nm": round(m_norm, 3),
-            "studio_url": f"http://127.0.0.1:{self.state.studio_port}",
-            "events": self.state.events[-20:],
+            "joint_efforts_nm": efforts,
+            "joint_effort_limits_nm": j_limits_eff,
+            "joint_effort_pcts": effort_pcts,
+            "sum_tau_nm": sum_tau,
+            "sum_tau_limit_nm": sum_tau_lim,
+            "tcp_xyz_m": self.sim.tcp_xyz_m,
+            "pivot_xyz_m": self.sim.pivot_xyz_m,
+            "wrench_n_nm": wrench,
+            "wrench_kg": [round(wrench[i] / 9.80665, 3) for i in range(3)],
+            "ft_pct_fs": ft_pct_fs,
+            "ft_stats": ft_stats,
+            "ft_diag": ft_diag,
+            "force_norm_n": f_norm,
+            "torque_norm_nm": m_norm,
+            "force_state": fc,
+            "camera_info": cam_info,
+            "studio_running": self.sim.is_studio_running(),
+            "studio_url": f"http://127.0.0.1:{self.studio_port}/",
+            "console_tail": list(self.console_lines)[-80:],
+            "events": list(self.events)[-25:],
         }
 
     def close(self) -> None:
-        if self._twin is not None:
-            self._twin.close()
-            self._twin = None
+        self.stop_subprocess()
+        self.ros.stop()
+        self.sim.close()
 
 
 def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
@@ -166,8 +303,24 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
     async def index(_req: Request):
         return FileResponse(STATIC_DIR / "index.html")
 
+    async def favicon(_req: Request):
+        return Response(FAVICON_SVG, media_type="image/svg+xml")
+
     async def api_state(_req: Request):
         return JSONResponse(ctrl.sample_telemetry())
+
+    async def api_catalog(req: Request):
+        scope = req.query_params.get("scope", "load")
+        return JSONResponse({
+            "scope": scope,
+            "phases": load_scope_phases(scope),
+            "maintenance": {
+                k: {kk: vv for kk, vv in v.items() if kk != "cmd"}
+                for k, v in MAINTENANCE_ACTIONS.items()
+            },
+            "vision_measurements": read_vision_measurements(),
+            "cpp_nodes": probe_cpp_nodes(),
+        })
 
     async def api_benchmarks(_req: Request):
         sim_dir = REPO_ROOT / "runtime" / "sim_mujoco"
@@ -185,7 +338,6 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             if p.is_file():
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
-                    # Keep response compact (drop per-trial raw arrays)
                     if isinstance(data, dict):
                         data = {k: v for k, v in data.items() if k not in ("trials", "nominal_trials", "free_trials")}
                     out[key] = data
@@ -193,123 +345,271 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                     out[key] = None
             else:
                 out[key] = None
+        out["vision_measurements"] = read_vision_measurements()
+        out["cpp_nodes"] = probe_cpp_nodes()
         return JSONResponse(out)
 
+    async def api_mode(req: Request):
+        body = await req.json()
+        return JSONResponse(ctrl.set_source(str(body.get("source", "sim"))))
+
     async def api_stop(_req: Request):
-        ctrl.state.estop_active = True
-        ctrl.state.hand_guide_armed = False
-        ctrl.state.mission_phase = "STOPPED"
-        ctrl.log_event("ALARM", "EMERGENCY STOP triggered — motion halted & hand-guiding disarmed")
+        ctrl.estop_active = True
+        ctrl.hand_guide_armed = False
+        ctrl.sim.stop_full_demo()
+        ctrl.stop_subprocess()
+        ctrl.sim.active_phase = "STOPPED"
+        ctrl.log_event("ALARM", "全局急停触发：已中止仿真演示、外部命令与拖拽使能")
         return JSONResponse({"ok": True, "estop_active": True})
 
     async def api_reset_estop(_req: Request):
-        ctrl.state.estop_active = False
-        ctrl.state.mission_phase = "IDLE"
-        ctrl.log_event("INFO", "E-STOP cleared — ready for dry-run / preview")
+        ctrl.estop_active = False
+        ctrl.sim.active_phase = "IDLE"
+        ctrl.log_event("INFO", "已解除软件急停，恢复待命状态")
         return JSONResponse({"ok": True, "estop_active": False})
 
     async def api_ft_tare(_req: Request):
-        base_fz = -154.47 if ctrl.state.carrying_workpiece else -57.85
-        ctrl.state.tare_offset = [0.0, 0.0, base_fz, 0.0, 0.0, 0.0]
-        ctrl.state.ft_tared = True
-        ctrl.log_event("INFO", f"KWR75 tared in free space (offset Fz={base_fz:.2f} N)")
-        return JSONResponse({"ok": True, "ft_tared": True})
+        off = ctrl.sim.tare_ft()
+        ctrl.log_event("INFO", f"KWR75 已完成空载静止归零（Fz 偏置 {off[2]:.2f} N）")
+        return JSONResponse({"ok": True, "ft_tared": True, "offset": off})
+
+    async def api_ft_baseline(req: Request):
+        body = await req.json()
+        en = bool(body.get("enable", False))
+        ctrl.sim.set_baseline(en)
+        ctrl.log_event("INFO", f"KWR75 自重基线扣除已{'开启' if en else '关闭'}")
+        return JSONResponse({"ok": True, "ft_baseline_on": en})
+
+    async def api_ft_record(req: Request):
+        body = await req.json()
+        action = str(body.get("action", "toggle"))
+        if action == "start":
+            ctrl.ft_record_rows.clear()
+            ctrl.ft_recording = True
+            ctrl.log_event("INFO", "开始录制 KWR75 六维力 CSV")
+        elif action == "stop":
+            ctrl.ft_recording = False
+            ctrl.log_event("INFO", f"停止录制 KWR75 CSV（累计 {len(ctrl.ft_record_rows)} 帧）")
+        return JSONResponse({"ok": True, "recording": ctrl.ft_recording, "rows": len(ctrl.ft_record_rows)})
+
+    async def api_ft_csv(_req: Request):
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["timestamp", "fx_n", "fy_n", "fz_n", "mx_nm", "my_nm", "mz_nm"])
+        for row in list(ctrl.ft_record_rows):
+            w.writerow(row)
+        return Response(
+            buf.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="kwr75_record.csv"'},
+        )
 
     async def api_hand_guide_arm(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
-        mode = str(body.get("mode", ctrl.state.hand_guide_mode))
-        if ctrl.state.estop_active:
-            return JSONResponse({"ok": False, "error": "REFUSE: E-STOP is active"}, status_code=409)
-        if ctrl.state.carrying_workpiece:
-            ctrl.log_event("WARN", "Hand-guide refused: carrying 9.85 kg workpiece")
-            return JSONResponse(
-                {"ok": False, "error": "REFUSE: 空载限制——携带 9.85 kg 工件时禁止柔顺拖拽"},
-                status_code=409,
-            )
-        if not ctrl.state.ft_tared and mode == "kwr75_admittance":
-            ctrl.log_event("WARN", "Hand-guide refused: KWR75 not tared")
-            return JSONResponse(
-                {"ok": False, "error": "REFUSE: 开启 KWR75 导纳拖拽前必须先空载归零（Tare）"},
-                status_code=409,
-            )
-        ctrl.state.hand_guide_mode = mode
-        ctrl.state.hand_guide_armed = True
-        ctrl.log_event("INFO", f"Hand-guide ARMED ({mode}) — hold Dead-Man switch (>1 Hz) to move")
+        mode = str(body.get("mode", ctrl.hand_guide_mode))
+        carrying = ctrl.carrying_workpiece or ctrl.sim.carrying_workpiece
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，拒绝启用柔顺拖拽"}, status_code=409)
+        if carrying:
+            ctrl.log_event("WARN", "拒绝柔顺拖拽：当前携带工件")
+            return JSONResponse({"ok": False, "error": "空载硬锁：携带工件时严禁开启柔顺拖拽"}, status_code=409)
+        if not ctrl.sim.ft_tared and mode == "kwr75_admittance":
+            ctrl.log_event("WARN", "拒绝柔顺拖拽：KWR75 尚未静止归零")
+            return JSONResponse({"ok": False, "error": "启用导纳拖拽前必须先执行空载归零（Tare）"}, status_code=409)
+        ctrl.hand_guide_mode = mode
+        ctrl.hand_guide_armed = True
+        ctrl.log_event("INFO", f"柔顺拖拽已预备（{mode}），按住死人开关（>1 Hz）后方可拖动")
         return JSONResponse({"ok": True, "armed": True, "mode": mode})
 
     async def api_hand_guide_disarm(_req: Request):
-        ctrl.state.hand_guide_armed = False
-        ctrl.state.hand_guide_last_hb = 0.0
-        ctrl.log_event("INFO", "Hand-guide DISARMED")
+        ctrl.hand_guide_armed = False
+        ctrl.hand_guide_last_hb = 0.0
+        ctrl.log_event("INFO", "柔顺拖拽已撤防")
         return JSONResponse({"ok": True, "armed": False})
 
     async def api_hand_guide_hb(_req: Request):
-        if ctrl.state.hand_guide_armed and not ctrl.state.estop_active:
-            ctrl.state.hand_guide_last_hb = time.monotonic()
+        if ctrl.hand_guide_armed and not ctrl.estop_active:
+            ctrl.hand_guide_last_hb = time.monotonic()
             return JSONResponse({"ok": True, "active": True})
         return JSONResponse({"ok": False, "active": False}, status_code=409)
 
+    async def api_hand_guide_push(req: Request):
+        body = await req.json()
+        if not ctrl.hand_guide_armed or ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "请先预备拖拽并解除急停"}, status_code=409)
+        ctrl.hand_guide_last_hb = time.monotonic()
+        res = ctrl.sim.push_hand_guide_sim(
+            float(body.get("fx", 0.0)), float(body.get("fy", 15.0)), float(body.get("fz", 0.0))
+        )
+        return JSONResponse(res, status_code=200 if res.get("ok") else 409)
+
     async def api_gripper_command(req: Request):
         body = await req.json()
-        target_mm = float(body.get("span_mm", 240.0))
+        cmd = str(body.get("cmd", "pos"))
+        target_mm = float(body.get("span_mm", ctrl.sim.gripper_span_mm))
         allow_release = bool(body.get("allow_release", False))
         set_carrying = body.get("carrying_workpiece")
         if isinstance(set_carrying, bool):
-            ctrl.state.carrying_workpiece = set_carrying
-        if not (240.0 <= target_mm <= 300.0):
-            return JSONResponse({"ok": False, "error": "span_mm must be within [240.0, 300.0]"}, status_code=400)
-        # HARD SAFETY INTERLOCK: releasing 9.85 kg workpiece requires explicit allow_release=True!
-        if ctrl.state.carrying_workpiece and target_mm < 280.0 and not allow_release:
-            ctrl.log_event("ALARM", f"BLOCKED unsafe gripper release to {target_mm:.1f} mm while carrying 9.85 kg!")
+            ctrl.carrying_workpiece = set_carrying
+            ctrl.sim.carrying_workpiece = set_carrying
+
+        carrying = ctrl.carrying_workpiece or ctrl.sim.carrying_workpiece
+        if cmd == "init" and carrying:
+            ctrl.log_event("ALARM", "已拦截工件在位时的夹爪初始化指令（防止全闭导致工件坠落）")
             return JSONResponse(
-                {"ok": False, "error": "INTERLOCK_403: 携带 9.85 kg 工件时禁止松爪，必须显式开启防坠落解锁(allow_release=true)"},
+                {"ok": False, "error": "INTERLOCK_403: 工件在位时永久禁止夹爪初始化（init 会全闭导致坠落）"},
                 status_code=403,
             )
-        ctrl.state.gripper_span_mm = target_mm
-        if target_mm >= 285.0:
-            ctrl.log_event("INFO", f"Gripper expanded to {target_mm:.1f} mm (form-closure grip)")
-        else:
-            ctrl.state.carrying_workpiece = False
-            ctrl.log_event("INFO", f"Gripper retracted to {target_mm:.1f} mm (released)")
-        return JSONResponse({"ok": True, "gripper_span_mm": ctrl.state.gripper_span_mm, "carrying_workpiece": ctrl.state.carrying_workpiece})
+        if not (240.0 <= target_mm <= 300.0):
+            return JSONResponse({"ok": False, "error": "夹爪跨距需在 240.0–300.0 mm 范围内"}, status_code=400)
+        if carrying and target_mm < 280.0 and not allow_release:
+            ctrl.log_event("ALARM", f"已拦截带件不安全松爪指令（目标 {target_mm:.1f} mm）")
+            return JSONResponse(
+                {"ok": False, "error": "INTERLOCK_403: 携带工件时禁止松爪，请先确认落座并显式勾选防坠落解锁"},
+                status_code=403,
+            )
 
-    async def api_mission_dry_run(req: Request):
+        actual = ctrl.sim.command_gripper(target_mm)
+        if actual < 275.0:
+            ctrl.carrying_workpiece = False
+            ctrl.sim.carrying_workpiece = False
+        ctrl.log_event("INFO", f"夹爪动作完成：当前跨距 {actual:.1f} mm")
+        return JSONResponse({"ok": True, "gripper_span_mm": actual, "carrying_workpiece": ctrl.carrying_workpiece})
+
+    # --- Live MuJoCo Demo, Obstacle, Preview & Studio :8766 ---
+    async def api_sim_run_demo(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
-        speed_tier = float(body.get("speed_tier_rad_s", ctrl.state.speed_tier_rad_s))
-        ctrl.state.speed_tier_rad_s = float(np.clip(speed_tier, 0.10, 0.70))
-        ctrl.state.mission_phase = "DRY_RUN_CHECKING"
-        res = subprocess.run(
-            [sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
-             "--scope", "load", "--mode", "efficient", "--world", "sim", "--dry-run"],
-            capture_output=True, text=True, cwd=str(REPO_ROOT), check=False,
-        )
-        ok = res.returncode == 0
-        ctrl.state.mission_phase = "DRY_RUN_PASS" if ok else "DRY_RUN_FAIL"
-        ctrl.log_event("INFO" if ok else "WARN", f"Mission dry-run ({ctrl.state.speed_tier_rad_s:.2f} rad/s): {'PASS' if ok else 'FAIL'}")
-        return JSONResponse({"ok": ok, "speed_tier_rad_s": ctrl.state.speed_tier_rad_s, "output": res.stdout[-2400:], "stderr": res.stderr[-800:]})
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停"}, status_code=409)
+        vmax = float(np.clip(float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s)), 0.10, 0.70))
+        ctrl.speed_tier_rad_s = vmax
+        obs = bool(body.get("inject_obstacle", True))
+        ok = ctrl.sim.start_full_demo(speed_rad_s=vmax, inject_obstacle=obs)
+        return JSONResponse({"ok": ok, "running": ctrl.sim.demo_running}, status_code=200 if ok else 409)
+
+    async def api_sim_stop_demo(_req: Request):
+        ctrl.sim.stop_full_demo()
+        ctrl.log_event("WARN", "已请求停止仿真演示")
+        return JSONResponse({"ok": True})
+
+    async def api_sim_obstacle(req: Request):
+        body = await req.json()
+        vis = bool(body.get("visible", not ctrl.sim.obstacle_visible))
+        ok = ctrl.sim.set_obstacle(vis)
+        ctrl.log_event("INFO", f"跨桌走廊动态障碍已{'注入' if vis else '移除'}")
+        return JSONResponse({"ok": ok, "obstacle_visible": ctrl.sim.obstacle_visible})
+
+    async def api_studio_start(_req: Request):
+        res = await asyncio.to_thread(ctrl.sim.start_studio, ctrl.source == "ros2")
+        return JSONResponse(res, status_code=200 if res.get("ok") else 500)
+
+    async def api_studio_stop(_req: Request):
+        return JSONResponse(ctrl.sim.stop_studio())
 
     async def api_twin_preview(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
-        vmax = float(np.clip(float(body.get("max_speed_rad_s", ctrl.state.speed_tier_rad_s)), 0.10, 0.70))
-        twin = ctrl._get_twin()
-        q0 = np.radians(ctrl.state.joints_deg)
-        q1 = np.radians(body.get("target_joints_deg", [-15.0, -90.0, -110.0, -68.0, 90.0, -15.0]))
-        prev = twin.preview_trajectory(q0, q1, max_speed_rad_s=vmax)
-        snap = twin.sync_state(q1, gripper_span_mm=ctrl.state.gripper_span_mm)
-        ctrl.state.tcp_xyz_m = snap.tcp_xyz_m
-        ctrl.state.pivot_xyz_m = snap.pivot_xyz_m
+        vmax = float(np.clip(float(body.get("max_speed_rad_s", ctrl.speed_tier_rad_s)), 0.10, 0.70))
+        target_q = body.get("target_joints_deg", [-15.0, -90.0, -110.0, -68.0, 90.0, -15.0])
+        res = await asyncio.to_thread(ctrl.sim.preview_trajectory, target_q, vmax)
+        prev = res["preview"]
         ctrl.log_event(
             "INFO" if prev["screen_passed"] else "WARN",
-            f"MuJoCo Ghost-Arm Preview ({vmax:.2f} rad/s): {'PASS' if prev['screen_passed'] else 'REJECT'} ({prev['duration_s']} s, collisions={prev['collision_steps']})",
+            f"运动前轨迹碰撞预演（{vmax:.2f} rad/s）：{'通过' if prev['screen_passed'] else '拒绝'}（耗时 {prev['duration_s']} s，碰撞步 {prev['collision_steps']}）",
         )
-        return JSONResponse({"ok": prev["screen_passed"], "preview": prev, "snapshot": asdict(snap)})
+        return JSONResponse({"ok": prev["screen_passed"], **res})
+
+    # --- Real / Sim run_task.py & Maintenance Runner ---
+    async def api_mission_dry_run(req: Request):
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        scope = str(body.get("scope", "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        world = str(body.get("world", "real" if ctrl.source == "ros2" else "sim"))
+        if world not in ("sim", "real"):
+            world = "sim"
+        action = str(body.get("action", "dry-run"))
+        if action not in ("dry-run", "plan-only", "confirm"):
+            action = "dry-run"
+        if action == "confirm" and world == "real" and not bool(body.get("confirmed", False)):
+            return JSONResponse({"ok": False, "error": "真机确认执行必须勾选并提交显式二次确认"}, status_code=400)
+
+        speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
+        ctrl.speed_tier_rad_s = float(np.clip(speed_tier, 0.10, 0.70))
+        phases = body.get("phases")
+        action_flag = "--dry-run" if action == "dry-run" else f"--{action}"
+        cmd = [
+            sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
+            "--scope", scope, "--mode", "efficient", "--world", world, action_flag,
+        ]
+        if isinstance(phases, list) and phases:
+            cmd += ["--phases", ",".join(str(p) for p in phases)]
+
+        if action == "dry-run":
+            res = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO_ROOT), check=False)
+            ok = res.returncode == 0
+            for ln in (res.stdout or "").splitlines()[-40:]:
+                ctrl.append_console(ln)
+            ctrl.log_event("INFO" if ok else "WARN", f"配置检查 ({scope}/{world}): {'通过' if ok else '失败'}")
+            return JSONResponse({
+                "ok": ok,
+                "speed_tier_rad_s": ctrl.speed_tier_rad_s,
+                "command": " ".join(cmd),
+                "output": res.stdout[-3000:],
+                "stderr": res.stderr[-800:],
+            })
+
+        ok, msg = ctrl.start_subprocess(f"效率主线 ({scope}/{world}/{action})", cmd)
+        return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
+
+    async def api_task_stop(_req: Request):
+        stopped = ctrl.stop_subprocess()
+        return JSONResponse({"ok": True, "stopped": stopped})
+
+    async def api_maintenance_run(req: Request):
+        body = await req.json()
+        key = str(body.get("action", ""))
+        spec = MAINTENANCE_ACTIONS.get(key)
+        if spec is None:
+            return JSONResponse({"ok": False, "error": f"未知维护动作: {key}"}, status_code=400)
+        if spec.get("confirm_needed") and not bool(body.get("confirmed", False)):
+            return JSONResponse({"ok": False, "error": f"{spec['label']} 涉及真机或状态修改，需显式确认"}, status_code=400)
+        ok, msg = ctrl.start_subprocess(spec["label"], list(spec["cmd"]))
+        return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 409)
+
+    # --- Live Multi-View JPEG Snapshot & MJPEG Streams ---
+    async def snapshot_sim(req: Request):
+        cam = req.path_params.get("cam", "overview")
+        if cam not in ("overview", "wrist", "overhead"):
+            cam = "overview"
+        jpg = await asyncio.to_thread(ctrl.sim.get_jpeg_frame, cam)
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def stream_sim(req: Request):
+        cam = req.path_params.get("cam", "overview")
+        if cam not in ("overview", "wrist", "overhead"):
+            cam = "overview"
+
+        async def _gen():
+            while True:
+                jpg = await asyncio.to_thread(ctrl.sim.get_jpeg_frame, cam)
+                if jpg:
+                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+                await asyncio.sleep(0.08)
+
+        return StreamingResponse(_gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    async def snapshot_ros_cam(_req: Request):
+        jpg = ctrl.ros.camera_jpeg
+        if not jpg:
+            jpg = await asyncio.to_thread(ctrl.sim.get_jpeg_frame, "wrist")
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def ws_telemetry(ws: WebSocket):
         await ws.accept()
         try:
             while True:
                 await ws.send_json(ctrl.sample_telemetry())
-                await asyncio.sleep(0.05)  # 20 Hz smooth stream for 60 fps canvas oscilloscope
+                await asyncio.sleep(0.06)  # ~16-20 Hz smooth stream
         except WebSocketDisconnect:
             pass
 
@@ -320,32 +620,48 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         finally:
             ctrl.close()
 
-    app = Starlette(
+    return Starlette(
         routes=[
             Route("/", index),
+            Route("/favicon.ico", favicon),
             Route("/api/state", api_state),
+            Route("/api/catalog", api_catalog),
             Route("/api/benchmarks", api_benchmarks),
+            Route("/api/mode", api_mode, methods=["POST"]),
             Route("/api/stop", api_stop, methods=["POST"]),
             Route("/api/reset_estop", api_reset_estop, methods=["POST"]),
             Route("/api/ft/tare", api_ft_tare, methods=["POST"]),
+            Route("/api/ft/baseline", api_ft_baseline, methods=["POST"]),
+            Route("/api/ft/record", api_ft_record, methods=["POST"]),
+            Route("/api/ft/csv", api_ft_csv),
             Route("/api/hand_guide/arm", api_hand_guide_arm, methods=["POST"]),
             Route("/api/hand_guide/disarm", api_hand_guide_disarm, methods=["POST"]),
             Route("/api/hand_guide/heartbeat", api_hand_guide_hb, methods=["POST"]),
+            Route("/api/hand_guide/push", api_hand_guide_push, methods=["POST"]),
             Route("/api/gripper/command", api_gripper_command, methods=["POST"]),
+            Route("/api/sim/run_demo", api_sim_run_demo, methods=["POST"]),
+            Route("/api/sim/stop_demo", api_sim_stop_demo, methods=["POST"]),
+            Route("/api/sim/obstacle", api_sim_obstacle, methods=["POST"]),
+            Route("/api/studio/start", api_studio_start, methods=["POST"]),
+            Route("/api/studio/stop", api_studio_stop, methods=["POST"]),
             Route("/api/mission/dry_run", api_mission_dry_run, methods=["POST"]),
+            Route("/api/task/stop", api_task_stop, methods=["POST"]),
+            Route("/api/maintenance/run", api_maintenance_run, methods=["POST"]),
             Route("/api/twin/preview", api_twin_preview, methods=["POST"]),
+            Route("/snapshot/sim/{cam}", snapshot_sim),
+            Route("/stream/sim/{cam}", stream_sim),
+            Route("/snapshot/ros/camera", snapshot_ros_cam),
             WebSocketRoute("/ws/telemetry", ws_telemetry),
             Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
         ],
         lifespan=lifespan,
     )
-    return app
 
 
 def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
-    ap = argparse.ArgumentParser(description="CS625 Unified Industrial Web HMI (port 7800)")
+    ap = argparse.ArgumentParser(description="CS625 Unified Dual-Mode Industrial Web HMI (port 7800)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7800)
     ap.add_argument("--source", choices=("sim", "ros2"), default="sim")

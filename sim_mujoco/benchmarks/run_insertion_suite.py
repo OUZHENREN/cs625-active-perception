@@ -199,13 +199,9 @@ def run_insertion_trial(
                 t_pos, t_rot = out.target_tcp_pos, out.target_tcp_rot
                 fsm_counts[out.state.value] = fsm_counts.get(out.state.value, 0) + 1
 
-                # Record contact FSM vs MuJoCo <contact> ground-truth confusion cell
+                # Record decoupled real-time contact classifier vs MuJoCo <contact> ground-truth confusion cell
                 gt = cell.get_slot_contact_truth()["label"]
-                pred_bucket = (
-                    "FREE"
-                    if out.state == ContactState.FREE
-                    else ("BOTTOM_CONTACT" if out.state in (ContactState.BOTTOM_CONTACT, ContactState.Y_RELIEF, ContactState.SEATED) else "WALL_CONTACT")
-                )
+                pred_bucket = out.contact_class if out.contact_class != "JAM_ABORT" else "WALL_CONTACT"
                 ckey = f"gt:{gt}|pred:{pred_bucket}"
                 confusion[ckey] = confusion.get(ckey, 0) + 1
 
@@ -491,6 +487,30 @@ def main() -> int:
         for res in pool.map(_worker_star, tasks):
             results.append(res)
 
+    def _confusion_metrics(conf: dict[str, int]) -> dict[str, Any]:
+        if not conf:
+            return {}
+        classes = ("FREE", "WALL_CONTACT", "BOTTOM_CONTACT")
+        total = sum(conf.values())
+        correct = sum(conf.get(f"gt:{c}|pred:{c}", 0) for c in classes)
+        per_cls = {}
+        f1s = []
+        for c in classes:
+            tp = conf.get(f"gt:{c}|pred:{c}", 0)
+            fp = sum(conf.get(f"gt:{o}|pred:{c}", 0) for o in classes if o != c)
+            fn = sum(conf.get(f"gt:{c}|pred:{o}", 0) for o in classes if o != c)
+            prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+            per_cls[c] = {"precision": round(prec, 4), "recall": round(rec, 4), "f1": round(f1, 4), "support": tp + fn}
+            if (tp + fn) > 0:
+                f1s.append(f1)
+        return {
+            "accuracy": round(correct / max(1, total), 4),
+            "macro_f1": round(float(np.mean(f1s)) if f1s else 0.0, 4),
+            "per_class": per_cls,
+        }
+
     summary: dict[str, Any] = {}
     for arm in arms:
         sub = [r for r in results if r.arm == arm]
@@ -500,6 +520,7 @@ def main() -> int:
         for r in sub:
             for k, v in r.confusion.items():
                 conf_agg[k] = conf_agg.get(k, 0) + v
+        cm_metrics = _confusion_metrics(conf_agg)
         summary[arm] = {
             "n": len(sub),
             "success": succ,
@@ -511,12 +532,14 @@ def main() -> int:
             "mean_peak_my_nm": round(float(np.mean([r.peak_my_nm for r in sub])), 3),
             "mean_time_s": round(float(np.mean([r.sim_time_s for r in sub])), 2),
             "confusion_matrix": conf_agg,
+            "confusion_metrics": cm_metrics,
         }
+        cm_str = f" acc={cm_metrics['accuracy']*100:.1f}% F1={cm_metrics['macro_f1']:.3f}" if cm_metrics else ""
         print(
             f"  [{arm:8s}] success={succ:2d}/{len(sub):2d} ({summary[arm]['success_rate']*100:5.1f}%, CI={ci}) "
             f"depth={summary[arm]['mean_depth_mm']:6.1f}mm peakFz={summary[arm]['mean_peak_fz_n']:5.1f}N "
             f"peakFy={summary[arm]['mean_peak_fy_n']:4.1f}N peakMy={summary[arm]['mean_peak_my_nm']:5.2f}Nm "
-            f"t={summary[arm]['mean_time_s']:4.1f}s"
+            f"t={summary[arm]['mean_time_s']:4.1f}s{cm_str}"
         )
 
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"

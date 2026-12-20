@@ -1,357 +1,969 @@
-/* CS625 Unified Industrial HMI Frontend Logic (20 Hz WS Telemetry + 60 fps Canvas Oscilloscope) */
+/* CS625 Unified Dual-Mode Industrial SCADA Console Frontend */
+(() => {
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-const JOINT_ORDER = [
-  ["shoulder_pan_joint", "J1 Pan"],
-  ["shoulder_lift_joint", "J2 Lift"],
-  ["elbow_joint", "J3 Elbow"],
-  ["wrist_1_joint", "J4 Wrist1"],
-  ["wrist_2_joint", "J5 Wrist2"],
-  ["wrist_3_joint", "J6 Wrist3"],
-];
+  const JOINT_META = [
+    { key: "shoulder_pan_joint", short: "J1 基座", limitNm: 730, focus: false },
+    { key: "shoulder_lift_joint", short: "J2 大臂", limitNm: 730, focus: false },
+    { key: "elbow_joint", short: "J3 小臂", limitNm: 430, focus: false },
+    { key: "wrist_1_joint", short: "★ J4 腕1", limitNm: 100, focus: true },
+    { key: "wrist_2_joint", short: "J5 腕2", limitNm: 100, focus: false },
+    { key: "wrist_3_joint", short: "J6 腕3", limitNm: 100, focus: false },
+  ];
+  const FT_NAMES = ["Fx (N)", "Fy (N)", "Fz (N)", "Mx (N·m)", "My (N·m)", "Mz (N·m)"];
+  const NBV_LABELS = {
+    fixed_station: "固定观测表",
+    visible_area_nbv: "可见面积启发式",
+    global_nbv_reachable: "全局可达信息增益",
+    station_local_nbv: "候选站位局部优化",
+    dual_cam_free_nbv: "双相机闭环主动规划",
+  };
+  const INS_LABELS = {
+    A1: "A1 纯视觉位置控制",
+    A2: "A2 纯视觉绕枢轴插入",
+    B: "B 视触柔顺导纳控制",
+    B_klat0: "B_klat0 无横向回弹导纳",
+  };
 
-const state = {
-  paused: false,
-  history: [],          // {ts, w:[fx,fy,fz,mx,my,mz]}
-  maxHistory: 240,
-  latest: null,
-  hbTimer: null,
-};
+  const state = {
+    source: "sim",
+    scope: "load",
+    world: "sim",
+    action: "dry-run",
+    cam: "overview",
+    jogStepMm: 1.0,
+    ftPaused: false,
+    ftBaselineOn: false,
+    ftRecording: false,
+    carrying: false,
+    gripperSpanMm: 240.0,
+    phases: [],
+    effortHist: Array.from({ length: 6 }, () => []),
+    ftHist: [],
+    gripperHist: [],
+    rosCamTimer: null,
+    deadmanTimer: null,
+    lastTelemetry: null,
+  };
 
-const $ = (id) => document.getElementById(id);
+  async function apiJson(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, ok: res.ok, data };
+  }
 
-function setTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem("cs625_hmi_theme", theme);
-  $("btn-theme").textContent = theme === "dark" ? "LIGHT" : "DARK";
-}
+  function setFeedback(el, msg, isErr = false) {
+    if (!el) return;
+    el.textContent = msg || "";
+    el.className = "feedback-bar " + (msg ? (isErr ? "err" : "ok") : "");
+  }
 
-function initTabs() {
-  document.querySelectorAll(".rail-item").forEach((btn) => {
+  /* ==================== Theme (Dark Slate Default) ==================== */
+  function applyTheme(theme) {
+    const t = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", t);
+    localStorage.setItem("cs625_theme_v2", t);
+    $("#btnTheme").textContent = t === "dark" ? "浅色" : "深色";
+  }
+  applyTheme(localStorage.getItem("cs625_theme_v2") || "dark");
+  $("#btnTheme").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  /* ==================== Navigation Rail ==================== */
+  $$(".rail-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".rail-item").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".pane").forEach((p) => p.classList.remove("active"));
+      $$(".rail-item").forEach((b) => b.classList.remove("active"));
+      $$(".pane").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
+      const pane = $("#pane-" + btn.dataset.pane);
+      if (pane) pane.classList.add("active");
+      if (btn.dataset.pane === "vision" || btn.dataset.pane === "twin") {
+        loadBenchmarks();
+      }
     });
   });
-}
 
-async function postJson(url, payload = {}) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
-}
+  /* ==================== Build Static Skeletons ==================== */
+  function buildEffortMiniGrid() {
+    const grid = $("#effortMiniGrid");
+    grid.innerHTML = JOINT_META.map(
+      (m, i) => `
+      <div class="effort-mini ${m.focus ? "focus" : ""}">
+        <div class="effort-mini-head">
+          <span>${m.short}</span>
+          <span class="mono" id="effVal${i}">0.0 N·m (0%)</span>
+        </div>
+        <canvas id="effCanvas${i}" width="160" height="36"></canvas>
+      </div>`
+    ).join("");
+  }
 
-function setLed(id, ok) {
-  const el = $(id);
-  if (!el) return;
-  el.classList.toggle("ok", !!ok);
-  el.classList.toggle("bad", !ok);
-}
-
-function renderState(s) {
-  state.latest = s;
-  $("badge-source").textContent = s.source === "ros2" ? "REAL / ROS 2" : "SIM / MUJOCO";
-  setLed("gate-safety", s.four_gate.safety_normal);
-  setLed("gate-robot", s.four_gate.robot_running);
-  setLed("gate-ctrl", s.four_gate.arm_controller);
-  setLed("gate-ft", s.four_gate.ft_connected);
-
-  const carryBadge = $("badge-carry");
-  carryBadge.textContent = s.carrying_workpiece ? "CARRYING 9.85 kg" : "UNLOADED";
-  carryBadge.className = "pill " + (s.carrying_workpiece ? "pill-warn" : "pill-neutral");
-
-  $("btn-reset-estop").classList.toggle("hidden", !s.estop_active);
-  $("mission-phase-pill").textContent = s.mission_phase;
-
-  // Rail summary
-  $("rail-tcp-z").textContent = `${s.tcp_xyz_m[2].toFixed(3)} m`;
-  $("rail-f-norm").textContent = `${s.force_norm_n.toFixed(1)} N`;
-  $("rail-span").textContent = `${s.gripper_span_mm.toFixed(1)} mm`;
-
-  // TCP & Pivot
-  $("val-tcp").textContent = s.tcp_xyz_m.map((v) => v.toFixed(3)).join(", ") + " m";
-  $("val-pivot").textContent = s.pivot_xyz_m.map((v) => v.toFixed(3)).join(", ") + " m";
-
-  // Joint bars
-  const jb = $("joint-bars");
-  if (!jb.dataset.built) {
-    jb.innerHTML = JOINT_ORDER.map(([key, label], i) => `
+  function buildJointAngleList() {
+    const list = $("#jointAngleList");
+    list.innerHTML = JOINT_META.map(
+      (m, i) => `
       <div class="joint-row">
-        <span>${label}</span>
-        <div class="bar-track"><div id="jbar-${i}" class="bar-fill" style="width:50%"></div></div>
-        <span id="jval-${i}" class="mono" style="text-align:right">0.0°</span>
-      </div>`).join("");
-    jb.dataset.built = "1";
+        <span class="mono">${m.short.replace("★ ", "").slice(0, 4)}</span>
+        <div class="joint-track"><div class="joint-marker" id="jMark${i}" style="left:50%;"></div></div>
+        <span class="mono" style="text-align:right;" id="jDeg${i}">0.0°</span>
+      </div>`
+    ).join("");
   }
-  JOINT_ORDER.forEach(([key], i) => {
-    const val = s.joints_deg[i] || 0;
-    const lim = s.joint_limits_deg[key] || [-160, 160];
-    const pct = Math.max(0, Math.min(100, ((val - lim[0]) / Math.max(1, lim[1] - lim[0])) * 100));
-    $(`jbar-${i}`).style.width = `${pct.toFixed(1)}%`;
-    $(`jval-${i}`).textContent = `${val.toFixed(1)}°`;
+
+  buildEffortMiniGrid();
+  buildJointAngleList();
+
+  /* ==================== Dual-Mode Switch & Viewport ==================== */
+  function setViewportCamera(cam) {
+    state.cam = cam;
+    $$("#camGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === cam));
+    if (state.rosCamTimer) {
+      clearInterval(state.rosCamTimer);
+      state.rosCamTimer = null;
+    }
+    const img = $("#liveViewportImg");
+    if (cam === "ros") {
+      const tick = () => {
+        img.src = "/snapshot/ros/camera?t=" + Date.now();
+      };
+      tick();
+      state.rosCamTimer = setInterval(tick, 250);
+    } else {
+      img.src = `/stream/sim/${cam}?t=${Date.now()}`;
+    }
+    updateViewportHud();
+  }
+
+  function updateViewportHud() {
+    const camNames = { overview: "全局 3D", wrist: "腕部相机", overhead: "俯视相机", ros: "真机相机" };
+    const t = state.lastTelemetry;
+    const phase = t ? t.mission_phase : "IDLE";
+    const modeStr = state.source === "ros2" ? "ROS 2 真机" : "MuJoCo 仿真";
+    const obsStr = t && t.obstacle_visible ? " · 障碍在位" : "";
+    $("#viewportHud").textContent = `${modeStr} · ${phase} · ${camNames[state.cam] || state.cam}${obsStr}`;
+  }
+
+  $$("#camGroup .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setViewportCamera(btn.dataset.cam));
   });
 
-  // 6-axis FT readouts
-  const [fx, fy, fz, mx, my, mz] = s.wrench_n_nm;
-  $("k-fx").textContent = fx.toFixed(2);
-  $("k-fy").textContent = fy.toFixed(2);
-  $("k-fz").textContent = fz.toFixed(2);
-  $("k-mx").textContent = mx.toFixed(3);
-  $("k-my").textContent = my.toFixed(3);
-  $("k-mz").textContent = mz.toFixed(3);
+  $$("#modeSwitch .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const src = btn.dataset.source;
+      const r = await apiJson("/api/mode", { method: "POST", body: JSON.stringify({ source: src }) });
+      if (r.ok && r.data.ok) {
+        state.source = src;
+        $$("#modeSwitch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.source === src));
+        // Sync mission world selector conveniently
+        state.world = src === "ros2" ? "real" : "sim";
+        $$("#worldGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.world === state.world));
+        setViewportCamera(src === "ros2" ? "ros" : "overview");
+        $("#simPushBox").classList.toggle("hidden", src === "ros2");
+      }
+    });
+  });
 
-  if (!state.paused) {
-    state.history.push({ ts: s.ts, w: s.wrench_n_nm.slice() });
-    if (state.history.length > state.maxHistory) state.history.shift();
+  /* ==================== Global E-Stop & Reset ==================== */
+  async function triggerEstop() {
+    await apiJson("/api/stop", { method: "POST" });
+  }
+  $("#btnEstop").addEventListener("click", triggerEstop);
+  $("#btnResetEstop").addEventListener("click", () => apiJson("/api/reset_estop", { method: "POST" }));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") triggerEstop();
+  });
+
+  /* ==================== Catalog & Real YAML Phases ==================== */
+  function updatePhaseCount() {
+    const checks = $$("#phaseChecklist input[type='checkbox']");
+    const selected = checks.filter((c) => c.checked).length;
+    $("#phaseCountText").textContent = `${selected}/${checks.length}`;
   }
 
-  // Hand-guide status
-  const hgPill = $("hg-status-pill");
-  if (s.hand_guide.active) {
-    hgPill.textContent = "GUIDING (<=0.08 m/s)";
-    hgPill.className = "pill pill-ok";
-  } else if (s.hand_guide.armed) {
-    hgPill.textContent = "ARMED · HOLD DEADMAN";
-    hgPill.className = "pill pill-warn";
-  } else {
-    hgPill.textContent = "DISARMED";
-    hgPill.className = "pill pill-neutral";
+  function renderPhaseChecklist(phases) {
+    state.phases = phases || [];
+    const box = $("#phaseChecklist");
+    box.innerHTML = state.phases
+      .map(
+        (p) => `
+      <label class="phase-row" title="YAML key: ${p.key}" data-phase-key="${p.key}">
+        <input type="checkbox" data-idx="${p.index}" data-key="${p.key}" data-grp="${p.group}" ${p.default_checked ? "checked" : ""} />
+        <span class="phase-idx">${String(p.index + 1).padStart(2, "0")}</span>
+        <span>${p.label}</span>
+        <span class="phase-grp">${p.group}</span>
+      </label>`
+      )
+      .join("");
+    $$("#phaseChecklist input[type='checkbox']").forEach((c) => c.addEventListener("change", updatePhaseCount));
+    updatePhaseCount();
   }
-  $("btn-deadman").disabled = !s.hand_guide.armed || s.carrying_workpiece || s.estop_active;
 
-  // Gripper gauge
-  $("val-span-big").textContent = s.gripper_span_mm.toFixed(1);
-  const gPct = Math.max(0, Math.min(100, ((s.gripper_span_mm - 240) / 60) * 100));
-  $("bar-span-fill").style.width = `${gPct.toFixed(1)}%`;
-  $("grip-state-pill").textContent = `${s.gripper_span_mm.toFixed(1)} mm · ${s.gripper_span_mm >= 285 ? "FORM-CLOSURE" : "CLOSED"}`;
-  $("chk-carrying").checked = s.carrying_workpiece;
-
-  // Event log
-  const ev = $("event-log");
-  ev.innerHTML = (s.events || []).slice().reverse().map((e) =>
-    `<div class="ev-line"><span class="meta">${e.ts}</span><span class="ev-${e.level}">${e.level}</span><span>${e.msg}</span></div>`
-  ).join("");
-}
-
-function drawOsc(canvasId, indices, yRange, limitLines) {
-  const canvas = $(canvasId);
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
-  ctx.clearRect(0, 0, W, H);
-
-  // Background grid
-  ctx.strokeStyle = "#1e293b";
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i++) {
-    const y = (H * i) / 4;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  async function runMaintenanceAction(key, spec) {
+    if (spec.confirm_needed) {
+      const warn = spec.moves_robot ? "该动作会触发机械臂运动，请确认周边安全后再执行。" : "该动作会修改控制器状态，确认继续？";
+      if (!window.confirm(`${spec.label}\n\n${spec.hint}\n\n${warn}`)) return;
+    }
+    const r = await apiJson("/api/maintenance/run", {
+      method: "POST",
+      body: JSON.stringify({ action: key, confirmed: true }),
+    });
+    const fb = $("#maintFeedback");
+    setFeedback(fb, r.ok ? `已启动：${spec.label}` : (r.data.error || r.data.message || "启动失败"), !r.ok);
+    setFeedback($("#missionFeedback"), r.ok ? `已启动：${spec.label}` : (r.data.error || r.data.message || "启动失败"), !r.ok);
   }
-  // Zero line
-  ctx.strokeStyle = "#334155";
-  ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
 
-  // Safety limit lines
-  limitLines.forEach(({ val, color }) => {
-    const y = H / 2 - (val / yRange) * (H * 0.44);
-    ctx.strokeStyle = color;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  function renderMaintenanceAndNodes(cat) {
+    const quickBox = $("#quickActionBtns");
+    const maintBox = $("#maintActionsGrid");
+    quickBox.innerHTML = "";
+    maintBox.innerHTML = "";
+    Object.entries(cat.maintenance || {}).forEach(([key, spec]) => {
+      const btn = document.createElement("button");
+      btn.className = "btn btn-sm" + (spec.moves_robot ? " btn-danger-outline" : "");
+      btn.textContent = spec.label;
+      btn.title = spec.hint || "";
+      btn.addEventListener("click", () => runMaintenanceAction(key, spec));
+      if (spec.group === "quick") quickBox.appendChild(btn);
+      else maintBox.appendChild(btn);
+    });
+
+    const nodes = cat.cpp_nodes || [];
+    $("#cppNodesBody").innerHTML = nodes
+      .map(
+        (n) => `
+      <tr>
+        <td class="nowrap">${n.label}</td>
+        <td class="mono muted nowrap">${n.package}</td>
+        <td class="mono muted">${n.interface}</td>
+        <td class="nowrap"><span class="pill ${n.compiled ? "pill-ok" : "pill-warn"}">${n.compiled ? "已编译" : "未编译"}</span></td>
+      </tr>`
+      )
+      .join("");
+
+    renderVisionDataBox(cat.vision_measurements || {});
+  }
+
+  async function loadCatalog(scope = state.scope) {
+    state.scope = scope;
+    $("#yamlSourceTag").textContent = `${scope}_efficient.yaml`;
+    const r = await apiJson(`/api/catalog?scope=${encodeURIComponent(scope)}`);
+    if (r.ok) {
+      renderPhaseChecklist(r.data.phases);
+      renderMaintenanceAndNodes(r.data);
+    }
+  }
+
+  $$("#scopeGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      $$("#scopeGroup .seg-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      loadCatalog(b.dataset.scope);
+    });
+  });
+  $$("#worldGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      $$("#worldGroup .seg-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.world = b.dataset.world;
+    });
+  });
+  $$("#actionGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      $$("#actionGroup .seg-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.action = b.dataset.action;
+    });
+  });
+
+  $("#btnPhaseAll").addEventListener("click", () => {
+    $$("#phaseChecklist input").forEach((c) => (c.checked = true));
+    updatePhaseCount();
+  });
+  $("#btnPhaseNone").addEventListener("click", () => {
+    $$("#phaseChecklist input").forEach((c) => (c.checked = false));
+    updatePhaseCount();
+  });
+  $("#btnPhasePercept").addEventListener("click", () => {
+    $$("#phaseChecklist input").forEach((c) => (c.checked = c.dataset.grp === "感知" || c.dataset.grp === "建模"));
+    updatePhaseCount();
+  });
+  $("#btnPhaseManip").addEventListener("click", () => {
+    $$("#phaseChecklist input").forEach((c) => (c.checked = !["感知", "建模"].includes(c.dataset.grp)));
+    updatePhaseCount();
+  });
+
+  $("#btnRunMission").addEventListener("click", async () => {
+    const selectedKeys = $$("#phaseChecklist input:checked").map((c) => c.dataset.key);
+    let confirmed = false;
+    if (state.action === "confirm" && state.world === "real") {
+      if (!window.confirm("即将在真机执行效率主线，确认机械臂周围安全且已通过四项健康检查？")) return;
+      confirmed = true;
+    }
+    setFeedback($("#missionFeedback"), "正在提交任务...", false);
+    const r = await apiJson("/api/mission/dry_run", {
+      method: "POST",
+      body: JSON.stringify({
+        scope: state.scope,
+        world: state.world,
+        action: state.action,
+        speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+        phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
+        confirmed,
+      }),
+    });
+    if (r.ok && r.data.ok) {
+      setFeedback($("#missionFeedback"), state.action === "dry-run" ? "配置检查通过" : "已启动后台执行，请在终端查看输出");
+    } else {
+      setFeedback($("#missionFeedback"), r.data.error || r.data.message || "任务执行失败", true);
+    }
+  });
+
+  $("#btnStopProc").addEventListener("click", async () => {
+    await apiJson("/api/task/stop", { method: "POST" });
+    setFeedback($("#missionFeedback"), "已发送中止信号", false);
+  });
+
+  $("#btnClearConsole").addEventListener("click", () => {
+    $("#consoleOutput").textContent = "";
+  });
+
+  /* ==================== Live MuJoCo Demo, Obstacle & Studio ==================== */
+  $("#btnStartDemo").addEventListener("click", async () => {
+    const speed = parseFloat($("#speedTierSel").value);
+    const r = await apiJson("/api/sim/run_demo", {
+      method: "POST",
+      body: JSON.stringify({ speed_tier_rad_s: speed, inject_obstacle: true }),
+    });
+    if (!r.ok) {
+      setFeedback($("#missionFeedback"), r.data.error || "演示已在运行或急停激活", true);
+    } else {
+      setFeedback($("#missionFeedback"), "仿真全流程演示已启动，请观察上方三维视口与力矩曲线");
+    }
+  });
+
+  $("#btnStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
+
+  $("#btnToggleObstacle").addEventListener("click", async () => {
+    const cur = state.lastTelemetry ? !!state.lastTelemetry.obstacle_visible : false;
+    await apiJson("/api/sim/obstacle", { method: "POST", body: JSON.stringify({ visible: !cur }) });
+  });
+
+  async function launchStudio() {
+    $("#studioStatusPill").textContent = "Studio 启动中...";
+    const r = await apiJson("/api/studio/start", { method: "POST" });
+    if (r.ok && r.data.ok) {
+      $("#studioStatusPill").textContent = "Studio 运行中 (:8766)";
+      $("#studioStatusPill").className = "pill pill-ok";
+      window.open(r.data.url || "http://127.0.0.1:8766/", "_blank", "noopener");
+    } else {
+      $("#studioStatusPill").textContent = "Studio 启动失败";
+      $("#studioStatusPill").className = "pill pill-bad";
+    }
+  }
+  $("#btnLaunchStudioTop").addEventListener("click", launchStudio);
+  $("#btnStudioStart").addEventListener("click", launchStudio);
+  $("#btnStudioStop").addEventListener("click", async () => {
+    await apiJson("/api/studio/stop", { method: "POST" });
+    $("#studioStatusPill").textContent = "Studio 已停止";
+    $("#studioStatusPill").className = "pill";
+  });
+
+  /* ==================== Tab 02: Force Control & Hand Guiding ==================== */
+  $("#btnFtTare").addEventListener("click", async () => {
+    const r = await apiJson("/api/ft/tare", { method: "POST" });
+    setFeedback($("#hgFeedback"), r.ok ? "KWR75 已完成空载静止归零" : "归零失败", !r.ok);
+  });
+
+  $("#btnFtBaseline").addEventListener("click", async () => {
+    const next = !state.ftBaselineOn;
+    const r = await apiJson("/api/ft/baseline", { method: "POST", body: JSON.stringify({ enable: next }) });
+    if (r.ok) {
+      state.ftBaselineOn = next;
+      $("#btnFtBaseline").textContent = `自重基线: ${next ? "开" : "关"}`;
+    }
+  });
+
+  $("#btnFtPause").addEventListener("click", () => {
+    state.ftPaused = !state.ftPaused;
+    $("#btnFtPause").textContent = state.ftPaused ? "继续" : "暂停";
+  });
+
+  $("#btnFtRecord").addEventListener("click", async () => {
+    const act = state.ftRecording ? "stop" : "start";
+    const r = await apiJson("/api/ft/record", { method: "POST", body: JSON.stringify({ action: act }) });
+    if (r.ok) {
+      state.ftRecording = !!r.data.recording;
+      $("#btnFtRecord").textContent = state.ftRecording ? "停止录制" : "录制 CSV";
+    }
+  });
+
+  $("#btnHgArm").addEventListener("click", async () => {
+    const r = await apiJson("/api/hand_guide/arm", {
+      method: "POST",
+      body: JSON.stringify({ mode: $("#hgModeSel").value }),
+    });
+    setFeedback($("#hgFeedback"), r.ok ? "柔顺拖拽已预备，按住下方死人开关开始拖动" : (r.data.error || "预备失败"), !r.ok);
+  });
+
+  $("#btnHgDisarm").addEventListener("click", async () => {
+    await apiJson("/api/hand_guide/disarm", { method: "POST" });
+    setFeedback($("#hgFeedback"), "已撤防");
+  });
+
+  function startDeadman() {
+    $("#btnDeadman").classList.add("holding");
+    const beat = () => apiJson("/api/hand_guide/heartbeat", { method: "POST" });
+    beat();
+    if (!state.deadmanTimer) state.deadmanTimer = setInterval(beat, 250);
+  }
+  function stopDeadman() {
+    $("#btnDeadman").classList.remove("holding");
+    if (state.deadmanTimer) {
+      clearInterval(state.deadmanTimer);
+      state.deadmanTimer = null;
+    }
+  }
+  const dmBtn = $("#btnDeadman");
+  dmBtn.addEventListener("mousedown", startDeadman);
+  dmBtn.addEventListener("touchstart", (e) => { e.preventDefault(); startDeadman(); });
+  window.addEventListener("mouseup", stopDeadman);
+  window.addEventListener("touchend", stopDeadman);
+
+  $("#btnSimPushY").addEventListener("click", async () => {
+    const r = await apiJson("/api/hand_guide/push", { method: "POST", body: JSON.stringify({ fx: 0, fy: 15, fz: 0 }) });
+    setFeedback($("#hgFeedback"), r.ok ? `导纳跟随位移完成 · TCP=${JSON.stringify(r.data.tcp_xyz_m)}` : (r.data.error || "推力测试失败"), !r.ok);
+  });
+  $("#btnSimPushWall").addEventListener("click", async () => {
+    const r = await apiJson("/api/hand_guide/push", { method: "POST", body: JSON.stringify({ fx: 0, fy: 0, fz: -35 }) });
+    setFeedback(
+      $("#hgFeedback"),
+      r.ok ? `虚拟墙拦截=${r.data.virtual_wall_clamped ? "已触发限位" : "安全区内"} · TCP=${JSON.stringify(r.data.tcp_xyz_m)}` : (r.data.error || "虚拟墙测试失败"),
+      !r.ok
+    );
+  });
+
+  /* ==================== Tab 03: Gripper & Interlock ==================== */
+  $$("#jogStepGroup .seg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      $$("#jogStepGroup .seg-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.jogStepMm = parseFloat(b.dataset.step);
+    });
+  });
+
+  async function sendGripper(payload) {
+    const body = {
+      carrying_workpiece: $("#chkCarrying").checked,
+      allow_release: $("#chkAllowRelease").checked,
+      ...payload,
+    };
+    const r = await apiJson("/api/gripper/command", { method: "POST", body: JSON.stringify(body) });
+    if (r.ok && r.data.ok) {
+      setFeedback($("#gripperFeedback"), `夹爪到位：${r.data.gripper_span_mm.toFixed(1)} mm`);
+    } else {
+      setFeedback($("#gripperFeedback"), r.data.error || `夹爪指令被拦截 (HTTP ${r.status})`, true);
+    }
+  }
+
+  $("#chkCarrying").addEventListener("change", () => sendGripper({ cmd: "pos", span_mm: state.gripperSpanMm }));
+  $("#btnJogClose").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: Math.max(240, state.gripperSpanMm - state.jogStepMm) }));
+  $("#btnJogOpen").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: Math.min(300, state.gripperSpanMm + state.jogStepMm) }));
+  $("#btnGripMove").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: parseFloat($("#gripTargetInput").value) }));
+  $("#btnGripExpand").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: 292.0 }));
+  $("#btnGripRelease").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: 240.0 }));
+  $("#btnGripInit").addEventListener("click", () => sendGripper({ cmd: "init", span_mm: 240.0 }));
+
+  /* ==================== Tab 04 & 05: Vision & Benchmarks ==================== */
+  function fmtVal(v, suffix = "") {
+    if (v === null || v === undefined || v === "") return "—";
+    return `${v}${suffix}`;
+  }
+
+  function renderVisionDataBox(vm) {
+    const wp = vm.workpiece || {};
+    const sl = vm.slot || {};
+    const fmtCov = (x) => (typeof x === "number" ? `${(x <= 1 ? x * 100 : x).toFixed(1)}%` : "—");
+    const fmtGrp = (o) => (o.groups_trusted != null ? `${o.groups_trusted} 可信 / ${o.groups_degraded ?? 0} 退化` : "—");
+    const fmtCtr = (c) => (Array.isArray(c) ? `[${c.join(", ")}] mm` : "—");
+    const rows = [
+      ["定位判定", fmtVal(wp.verdict), fmtVal(sl.verdict)],
+      ["模板覆盖率", fmtCov(wp.coverage), fmtCov(sl.coverage)],
+      ["分组状态", fmtGrp(wp), fmtGrp(sl)],
+      ["平移重复性", fmtVal(wp.trans_rep_mm, " mm"), fmtVal(sl.trans_rep_mm, " mm")],
+      ["旋转重复性", fmtVal(wp.rot_rep_deg, "°"), fmtVal(sl.rot_rep_deg, "°")],
+      ["目标中心", fmtCtr(wp.center_mm), fmtCtr(sl.center_mm)],
+      ["更新时间", wp.updated_at ? `${wp.updated_at} (${wp.age_min} min 前)` : "未采集", sl.updated_at ? `${sl.updated_at} (${sl.age_min} min 前)` : "未采集"],
+    ];
+    $("#visionDataBoxBody").innerHTML = rows
+      .map(([k, a, b]) => `<tr><td class="muted">${k}</td><td class="mono">${a}</td><td class="mono">${b}</td></tr>`)
+      .join("");
+  }
+
+  async function loadBenchmarks() {
+    const r = await apiJson("/api/benchmarks");
+    if (!r.ok) return;
+    const d = r.data;
+    if (d.vision_measurements) renderVisionDataBox(d.vision_measurements);
+
+    // NBV Nominal & Free
+    if (d.nbv && d.nbv.nominal_summary) {
+      $("#nbvNominalBody").innerHTML = Object.entries(d.nbv.nominal_summary)
+        .map(
+          ([k, s]) => `
+        <tr>
+          <td>${NBV_LABELS[k] || k}</td>
+          <td class="mono">${Number(s.mean_pos_err_mm).toFixed(3)}</td>
+          <td class="mono">${Number(s.max_pos_err_mm).toFixed(3)}</td>
+          <td class="mono">${Number(s.mean_yaw_err_deg).toFixed(3)}</td>
+          <td class="mono">${Math.round(s.mean_lambda_min).toLocaleString()}</td>
+          <td class="mono">${s.mean_views}</td>
+          <td class="mono">${Number(s.mean_time_s).toFixed(2)}</td>
+          <td class="mono">${(s.real_strict_pass_rate * 100).toFixed(0)}%</td>
+        </tr>`
+        )
+        .join("");
+    }
+    if (d.nbv && d.nbv.free_placement_summary) {
+      $("#nbvFreeBody").innerHTML = Object.entries(d.nbv.free_placement_summary)
+        .map(
+          ([k, s]) => `
+        <tr>
+          <td>${NBV_LABELS[k] || k}</td>
+          <td class="mono">${s.n}</td>
+          <td class="mono">${Number(s.mean_pos_err_mm).toFixed(2)}</td>
+          <td class="mono">${Number(s.mean_yaw_err_deg).toFixed(3)}</td>
+          <td class="mono">${Number(s.mean_time_s).toFixed(2)}</td>
+          <td class="mono">${(s.real_strict_pass_rate * 100).toFixed(0)}%</td>
+        </tr>`
+        )
+        .join("");
+    }
+
+    // Insertion Benchmark & Repaired Confusion Matrix
+    if (d.insertion && d.insertion.summary) {
+      $("#insertionBenchBody").innerHTML = Object.entries(d.insertion.summary)
+        .map(
+          ([k, s]) => `
+        <tr>
+          <td>${INS_LABELS[k] || k}</td>
+          <td class="mono">${s.success}/${s.n} (${(s.success_rate * 100).toFixed(1)}%)</td>
+          <td class="mono">[${s.wilson_95_ci[0].toFixed(2)}, ${s.wilson_95_ci[1].toFixed(2)}]</td>
+          <td class="mono">${Number(s.mean_depth_mm).toFixed(1)}</td>
+          <td class="mono">${Number(s.mean_peak_fz_n).toFixed(1)}</td>
+          <td class="mono">${Number(s.mean_peak_my_nm).toFixed(2)}</td>
+        </tr>`
+        )
+        .join("");
+
+      const bSum = d.insertion.summary.B || {};
+      const cm = bSum.confusion_matrix || {};
+      const met = bSum.confusion_metrics || {};
+      if (met.accuracy != null) {
+        $("#cmSummaryPill").textContent = `准确率 ${(met.accuracy * 100).toFixed(1)}% · Macro-F1 ${Number(met.macro_f1).toFixed(3)}`;
+      }
+      const cls = ["FREE", "WALL_CONTACT", "BOTTOM_CONTACT"];
+      const clsName = { FREE: "自由空间 FREE", WALL_CONTACT: "侧壁接触 WALL", BOTTOM_CONTACT: "底部触底 BOTTOM" };
+      $("#confusionMatrixBody").innerHTML = cls
+        .map((gt) => {
+          const cells = cls.map((pr) => `<td class="mono">${cm[`gt:${gt}|pred:${pr}`] ?? 0}</td>`).join("");
+          return `<tr><td>${clsName[gt]}</td>${cells}</tr>`;
+        })
+        .join("");
+    }
+
+    // RL Variable Damping Ablation
+    if (d.rl_ablation && d.rl_ablation.comparison) {
+      const names = { B_fixed_damping: "固定导纳阻尼基线", C_rl_variable_damping: "无源变阻尼策略" };
+      $("#rlAblationBody").innerHTML = Object.entries(d.rl_ablation.comparison)
+        .map(
+          ([k, s]) => `
+        <tr>
+          <td>${names[k] || k}</td>
+          <td class="mono">${s.success}/${s.n} (${(s.success_rate * 100).toFixed(1)}%)</td>
+          <td class="mono">${Number(s.mean_depth_mm).toFixed(1)}</td>
+          <td class="mono">${Number(s.mean_peak_fz_n).toFixed(1)}</td>
+          <td class="mono">[${s.alpha_range[0]}, ${s.alpha_range[1]}]</td>
+        </tr>`
+        )
+        .join("");
+    }
+  }
+
+  $("#btnRefreshVision").addEventListener("click", () => loadBenchmarks());
+
+  $("#btnRunPreview").addEventListener("click", async () => {
+    const qDeg = $("#previewPresetSel").value.split(",").map(Number);
+    const vmax = parseFloat($("#speedTierSel").value);
+    $("#previewOutput").textContent = "正在 MuJoCo 中执行连续插值轨迹与全碰撞预演...";
+    const r = await apiJson("/api/twin/preview", {
+      method: "POST",
+      body: JSON.stringify({ target_joints_deg: qDeg, max_speed_rad_s: vmax }),
+    });
+    if (r.ok) {
+      const p = r.data.preview;
+      const s = r.data.snapshot;
+      const violCount = Array.isArray(p.real_limit_violations) ? p.real_limit_violations.length : Number(p.real_limit_violations || 0);
+      const limOk = violCount === 0;
+      $("#previewOutput").textContent = [
+        `预演结论: ${p.screen_passed ? "通过 (PASS)" : "拒绝 (REJECT)"}`,
+        `规划耗时: ${p.duration_s} s | 最大关节角速度: ${p.max_joint_speed_rad_s} rad/s`,
+        `真机关节限位: ${limOk ? "满足" : `超限 (${violCount})`} | 腕部翻转: ${p.wrist_flip_detected ? "触发翻转" : "无翻转"}`,
+        `碰撞检测步数: ${p.collision_steps} | 末端 TCP: [${s.tcp_xyz_m.join(", ")}] m`,
+      ].join("\n");
+    } else {
+      $("#previewOutput").textContent = `预演失败: ${r.data.error || r.status}`;
+    }
+  });
+
+  /* ==================== Canvas Renderers ==================== */
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function drawEffortMini(idx, series, limitNm) {
+    const c = $(`#effCanvas${idx}`);
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    const w = c.width;
+    const h = c.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // 70% yellow warning & 100% red trip dashed lines
+    const y70 = h * (1 - 0.7);
+    const y100 = 2;
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = cssVar("--warn");
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, y70);
+    ctx.lineTo(w, y70);
+    ctx.stroke();
+
+    ctx.strokeStyle = cssVar("--danger");
+    ctx.beginPath();
+    ctx.moveTo(0, y100);
+    ctx.lineTo(w, y100);
+    ctx.stroke();
     ctx.setLineDash([]);
-  });
 
-  const colors = ["#38bdf8", "#4ade80", "#fb923c"];
-  const hist = state.history;
-  if (hist.length < 2) return;
-  indices.forEach((idx, ci) => {
-    ctx.strokeStyle = colors[ci];
+    if (series.length < 2) return;
+    const last = series[series.length - 1];
+    const ratio = last / limitNm;
+    ctx.strokeStyle = ratio >= 0.9 ? cssVar("--danger") : ratio >= 0.7 ? cssVar("--warn") : (JOINT_META[idx].focus ? "#fbbf24" : cssVar("--accent"));
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    for (let k = 0; k < hist.length; k++) {
-      const x = (k / (state.maxHistory - 1)) * W;
-      const v = Math.max(-yRange, Math.min(yRange, hist[k].w[idx]));
-      const y = H / 2 - (v / yRange) * (H * 0.44);
-      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
+    series.forEach((v, k) => {
+      const x = (k / (Math.max(series.length - 1, 1))) * w;
+      const y = h - Math.min(1.0, Math.abs(v) / limitNm) * (h - 4) - 2;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
     ctx.stroke();
-  });
-}
-
-function animateOscilloscopes() {
-  drawOsc("osc-force", [0, 1, 2], 60, [
-    { val: 25, color: "#f59e0b" }, { val: -25, color: "#f59e0b" },
-    { val: 45, color: "#ef4444" }, { val: -45, color: "#ef4444" },
-  ]);
-  drawOsc("osc-torque", [3, 4, 5], 12, [{ val: 8, color: "#f59e0b" }, { val: -8, color: "#f59e0b" }]);
-  requestAnimationFrame(animateOscilloscopes);
-}
-
-async function loadBenchmarks() {
-  const res = await fetch("/api/benchmarks");
-  const d = await res.json();
-
-  if (d.full_demo) {
-    $("nbv-cycle").textContent = `${d.full_demo.total_sim_cycle_s} s`;
-    $("nbv-pos-err").textContent = `${d.full_demo.nbv.pos_err_mm} mm`;
-    $("nbv-yaw-err").textContent = `${d.full_demo.nbv.yaw_err_deg}°`;
-    $("nbv-obs").textContent = d.full_demo.obstacle_avoided ? "PASS" : "OFF";
   }
 
-  if (d.nbv && d.nbv.nominal_summary) {
-    const rows = Object.entries(d.nbv.nominal_summary).map(([arm, v]) => `
-      <tr>
-        <td class="mono"><strong>${arm}</strong></td>
-        <td class="mono">${v.mean_pos_err_mm.toFixed(2)}</td>
-        <td class="mono">${v.mean_yaw_err_deg.toFixed(2)}</td>
-        <td class="mono">${v.mean_yaw_sigma_deg.toFixed(3)}</td>
-        <td class="mono">${v.mean_views.toFixed(1)}</td>
-        <td class="mono">${v.mean_time_s.toFixed(1)}</td>
-        <td class="mono">${(v.real_strict_pass_rate * 100).toFixed(0)}%</td>
-      </tr>`).join("");
-    $("tbl-nbv-body").innerHTML = rows;
-  }
+  function drawOscilloscope(canvasId, hist, idxs, colors, maxScale) {
+    const c = $(canvasId);
+    if (!c) return;
+    const rect = c.getBoundingClientRect();
+    if (rect.width > 0 && c.width !== Math.round(rect.width)) c.width = Math.round(rect.width);
+    const ctx = c.getContext("2d");
+    const w = c.width;
+    const h = c.height;
+    ctx.clearRect(0, 0, w, h);
 
-  if (d.insertion && d.insertion.summary) {
-    const rows = Object.entries(d.insertion.summary).map(([arm, v]) => `
-      <tr>
-        <td class="mono"><strong>${arm}</strong></td>
-        <td class="mono">${v.success}/${v.n} (${(v.success_rate * 100).toFixed(1)}%)</td>
-        <td class="mono">[${v.wilson_95_ci[0].toFixed(2)}, ${v.wilson_95_ci[1].toFixed(2)}]</td>
-        <td class="mono">${v.mean_depth_mm.toFixed(1)}</td>
-        <td class="mono">${v.mean_peak_fz_n.toFixed(1)}</td>
-      </tr>`).join("");
-    $("tbl-ins-body").innerHTML = rows;
-  }
-
-  if (d.digital_twin && d.digital_twin.sync_hz) {
-    $("twin-hz").textContent = `${d.digital_twin.sync_hz.toLocaleString()} Hz`;
-  }
-}
-
-function connectWs() {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
-  ws.onopen = () => { $("rail-ws").textContent = "LIVE 20Hz"; };
-  ws.onmessage = (ev) => { renderState(JSON.parse(ev.data)); };
-  ws.onclose = () => {
-    $("rail-ws").textContent = "RETRY";
-    setTimeout(connectWs, 1500);
-  };
-}
-
-function wireControls() {
-  $("btn-theme").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") || "light";
-    setTheme(cur === "dark" ? "light" : "dark");
-  });
-
-  $("btn-estop").addEventListener("click", () => postJson("/api/stop"));
-  $("btn-reset-estop").addEventListener("click", () => postJson("/api/reset_estop"));
-  window.addEventListener("keydown", (e) => { if (e.key === "Escape") postJson("/api/stop"); });
-
-  $("btn-dry-run").addEventListener("click", async () => {
-    $("mission-dryrun-out").textContent = "正在执行 scripts/run_task.py --dry-run ...";
-    const r = await postJson("/api/mission/dry_run", { speed_tier_rad_s: parseFloat($("sel-speed").value) });
-    $("mission-dryrun-out").textContent = (r.data.output || r.data.stderr || "完成").trim();
-  });
-
-  async function runPreview() {
-    $("twin-preview-out").textContent = "正在 MuJoCo 中进行运动前幽灵臂预筛...";
-    const r = await postJson("/api/twin/preview", { max_speed_rad_s: parseFloat($("sel-speed").value) });
-    $("twin-preview-out").textContent = JSON.stringify(r.data.preview, null, 2);
-    const v = $("twin-verdict");
-    v.textContent = r.ok ? "SCREEN PASS" : "SCREEN REJECT";
-    v.className = "pill " + (r.ok ? "pill-ok" : "pill-danger");
-  }
-  $("btn-mission-preview").addEventListener("click", runPreview);
-  $("btn-twin-preview").addEventListener("click", runPreview);
-
-  $("btn-ft-tare").addEventListener("click", async () => {
-    await postJson("/api/ft/tare");
-    $("hg-feedback").textContent = "已完成空载归零（Tare）。";
-    $("hg-feedback").className = "feedback-bar ok";
-  });
-
-  $("btn-osc-pause").addEventListener("click", () => {
-    state.paused = !state.paused;
-    $("btn-osc-pause").textContent = state.paused ? "继续波形" : "暂停波形";
-  });
-
-  $("btn-osc-csv").addEventListener("click", () => {
-    const lines = ["ts,fx,fy,fz,mx,my,mz", ...state.history.map((r) => `${r.ts},${r.w.join(",")}`)];
-    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `cs625_kwr75_${Date.now()}.csv`;
-    a.click();
-  });
-
-  $("btn-hg-arm").addEventListener("click", async () => {
-    const r = await postJson("/api/hand_guide/arm", { mode: $("sel-hg-mode").value });
-    const fb = $("hg-feedback");
-    fb.textContent = r.ok ? "拖拽已预备，按住死人开关移动机械臂。" : (r.data.error || "拒绝预备");
-    fb.className = "feedback-bar " + (r.ok ? "ok" : "err");
-  });
-
-  $("btn-hg-disarm").addEventListener("click", () => postJson("/api/hand_guide/disarm"));
-
-  const dm = $("btn-deadman");
-  const startHb = () => {
-    if (dm.disabled) return;
-    dm.classList.add("holding");
-    postJson("/api/hand_guide/heartbeat");
-    state.hbTimer = setInterval(() => postJson("/api/hand_guide/heartbeat"), 300);
-  };
-  const stopHb = () => {
-    dm.classList.remove("holding");
-    if (state.hbTimer) { clearInterval(state.hbTimer); state.hbTimer = null; }
-  };
-  dm.addEventListener("pointerdown", startHb);
-  window.addEventListener("pointerup", stopHb);
-  window.addEventListener("pointercancel", stopHb);
-
-  $("chk-carrying").addEventListener("change", async () => {
-    await postJson("/api/gripper/command", {
-      span_mm: state.latest ? state.latest.gripper_span_mm : 240.0,
-      carrying_workpiece: $("chk-carrying").checked,
-      allow_release: true,
+    // Horizontal grid & zero line
+    ctx.strokeStyle = cssVar("--grid-line");
+    ctx.lineWidth = 1;
+    [0.25, 0.5, 0.75].forEach((f) => {
+      ctx.beginPath();
+      ctx.moveTo(0, h * f);
+      ctx.lineTo(w, h * f);
+      ctx.stroke();
     });
-  });
+    if (hist.length < 2) return;
 
-  $("btn-grip-open").addEventListener("click", async () => {
-    const r = await postJson("/api/gripper/command", { span_mm: 292.0, carrying_workpiece: $("chk-carrying").checked });
-    const fb = $("grip-feedback");
-    fb.textContent = r.ok ? "已撑紧至 292.0 mm（形锁抓持）。" : r.data.error;
-    fb.className = "feedback-bar " + (r.ok ? "ok" : "err");
-  });
+    let dynMax = maxScale;
+    hist.forEach((pt) => idxs.forEach((i) => { dynMax = Math.max(dynMax, Math.abs(pt[i]) * 1.15); }));
 
-  $("btn-grip-close").addEventListener("click", async () => {
-    const r = await postJson("/api/gripper/command", {
-      span_mm: 240.0,
-      carrying_workpiece: $("chk-carrying").checked,
-      allow_release: $("chk-allow-release").checked,
+    idxs.forEach((ch, ci) => {
+      ctx.strokeStyle = colors[ci];
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      hist.forEach((pt, k) => {
+        const x = (k / (hist.length - 1)) * w;
+        const norm = Math.max(-1, Math.min(1, pt[ch] / dynMax));
+        const y = h * 0.5 - norm * (h * 0.44);
+        if (k === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
     });
-    const fb = $("grip-feedback");
-    fb.textContent = r.ok ? "已闭合至 240.0 mm。" : r.data.error;
-    fb.className = "feedback-bar " + (r.ok ? "ok" : "err");
-  });
+  }
 
-  $("btn-refresh-bench").addEventListener("click", loadBenchmarks);
-  $("btn-load-studio").addEventListener("click", () => {
-    const url = state.latest ? state.latest.studio_url : "http://127.0.0.1:8766";
-    $("studio-iframe").src = url;
-    $("studio-placeholder").classList.add("hidden");
-  });
-}
+  function drawGripperPlot(hist) {
+    const c = $("#canvasGripper");
+    if (!c) return;
+    const rect = c.getBoundingClientRect();
+    if (rect.width > 0 && c.width !== Math.round(rect.width)) c.width = Math.round(rect.width);
+    const ctx = c.getContext("2d");
+    const w = c.width;
+    const h = c.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = cssVar("--grid-line");
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.stroke();
+    if (hist.length < 2) return;
+    ctx.strokeStyle = cssVar("--accent");
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    hist.forEach((pt, k) => {
+      const span = Array.isArray(pt) ? pt[1] : pt;
+      const x = (k / (hist.length - 1)) * w;
+      const norm = (span - 240.0) / 60.0;
+      const y = h - Math.max(0, Math.min(1, norm)) * (h - 10) - 5;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
 
-setTheme(localStorage.getItem("cs625_hmi_theme") || "light");
-initTabs();
-wireControls();
-loadBenchmarks();
-connectWs();
-requestAnimationFrame(animateOscilloscopes);
+  /* ==================== Live Telemetry Update ==================== */
+  function setLed(id, ok, warn = false) {
+    const el = $(id);
+    if (!el) return;
+    el.className = "gate-led " + (ok ? (warn ? "warn" : "ok") : "bad");
+  }
+
+  function setLamp(id, valText, level) {
+    const el = $(id);
+    if (!el) return;
+    el.className = "lamp-item " + level;
+    el.querySelector(".lamp-val").textContent = valText;
+  }
+
+  function applyTelemetry(t) {
+    state.lastTelemetry = t;
+    state.carrying = !!t.carrying_workpiece;
+    state.gripperSpanMm = Number(t.gripper_span_mm || 240);
+    state.ftBaselineOn = !!t.ft_baseline_on;
+    state.ftRecording = !!t.ft_recording;
+
+    // Top bar LEDs & badges
+    setLed("#ledSafety", t.four_gate.safety_normal);
+    setLed("#ledRobot", t.four_gate.robot_running);
+    setLed("#ledCtrl", t.four_gate.arm_controller);
+    setLed("#ledFt", t.four_gate.ft_connected);
+
+    const dc = Number(t.drive_channels || 0);
+    $("#driveChanBadge").textContent = `驱动 ${dc}/3`;
+    $("#driveChanBadge").className = "pill " + (dc >= 3 ? "pill-ok" : dc > 0 ? "pill-warn" : "");
+
+    const em = t.env_model || {};
+    $("#envModelBadge").textContent = em.present ? `环境 ${em.points}点 / ${em.age_h ?? "--"}h` : "环境 缺失";
+    $("#envModelBadge").className = "pill " + (em.fresh_ok ? "pill-ok" : em.present ? "pill-warn" : "");
+
+    $("#loadBadge").textContent = state.carrying ? "带件" : "空载";
+    $("#loadBadge").className = "pill " + (state.carrying ? "pill-warn" : "pill-ok");
+
+    // Left rail mini readouts
+    $("#railTcpZ").textContent = `${Number(t.tcp_xyz_m[2]).toFixed(3)} m`;
+    $("#railSumTau").textContent = `${Number(t.sum_tau_nm).toFixed(1)} N·m`;
+    $("#railForceNorm").textContent = `${Number(t.force_norm_n).toFixed(1)} N`;
+    $("#railGripper").textContent = `${state.gripperSpanMm.toFixed(1)} mm`;
+
+    // Mission header & demo status
+    $("#missionPhasePill").textContent = t.estop_active ? "急停 STOPPED" : (t.demo_running ? `演示中 · ${t.mission_phase}` : t.mission_phase);
+    $("#missionPhasePill").className = "pill " + (t.estop_active ? "pill-bad" : t.demo_running ? "pill-ok" : "pill-info");
+    if (t.proc_running) {
+      $("#procRunningPill").classList.remove("hidden");
+      $("#procRunningPill").textContent = `运行中: ${t.proc_label}`;
+      $("#procRunningPill").className = "pill pill-warn";
+    } else {
+      $("#procRunningPill").classList.add("hidden");
+    }
+
+    $("#btnToggleObstacle").textContent = t.obstacle_visible ? "移除障碍" : "注入障碍";
+    updateViewportHud();
+
+    if (t.demo_last_result) {
+      const dr = t.demo_last_result;
+      $("#demoSummaryLine").textContent = dr.passed
+        ? `最近仿真全流程通过：周期 ${dr.total_sim_cycle_s} s | NBV ${dr.nbv.pos_err_mm} mm / ${dr.nbv.yaw_err_deg}° | 避障通过 Z=${dr.reroute_via_z_m} m | 插深 ${dr.insert_depth_mm} mm | 峰值 Fz ${dr.insert_peak_fz_n} N`
+        : `最近仿真未通过: ${dr.reason || dr.insert_state}`;
+    }
+
+    // Console tail + recent events
+    const lines = [];
+    (t.events || []).slice(-6).forEach((e) => lines.push(`[${e.ts}][${e.level}] ${e.msg}`));
+    if ((t.console_tail || []).length) {
+      lines.push("--- 命令输出 ---");
+      lines.push(...t.console_tail.slice(-30));
+    }
+    const con = $("#consoleOutput");
+    const nextText = lines.join("\n");
+    if (con.textContent !== nextText) {
+      const atBottom = con.scrollHeight - con.scrollTop - con.clientHeight < 30;
+      con.textContent = nextText;
+      if (atBottom) con.scrollTop = con.scrollHeight;
+    }
+
+    // 6-Axis Individual Joint Torque Mini-Charts + Sum|tau| Pre-E-Stop Bar
+    const sumTau = Number(t.sum_tau_nm || 0);
+    const sumLim = Number(t.sum_tau_limit_nm || 25);
+    const sumPct = Math.min(100, (sumTau / sumLim) * 100);
+    $("#sumTauReadout").textContent = `${sumTau.toFixed(1)} / ${sumLim.toFixed(0)} N·m (${sumPct.toFixed(0)}%)`;
+    const fill = $("#sumTauFill");
+    fill.style.width = `${sumPct.toFixed(1)}%`;
+    fill.className = "bar-fill " + (sumPct >= 90 ? "bad" : sumPct >= 70 ? "warn" : "ok");
+
+    const effs = t.joint_efforts_nm || [0, 0, 0, 0, 0, 0];
+    const effPcts = t.joint_effort_pcts || [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 6; i++) {
+      state.effortHist[i].push(effs[i]);
+      if (state.effortHist[i].length > 80) state.effortHist[i].shift();
+      $(`#effVal${i}`).textContent = `${Number(effs[i]).toFixed(1)} N·m (${effPcts[i]}%)`;
+      drawEffortMini(i, state.effortHist[i], JOINT_META[i].limitNm);
+    }
+
+    // Joint Angle Limit Bars + Coords
+    const lims = t.joint_limits_deg || {};
+    (t.joints_deg || []).forEach((deg, i) => {
+      const pair = lims[JOINT_META[i].key] || [-160, 160];
+      const pct = Math.max(0, Math.min(100, ((deg - pair[0]) / Math.max(1e-3, pair[1] - pair[0])) * 100));
+      $(`#jMark${i}`).style.left = `${pct.toFixed(1)}%`;
+      $(`#jDeg${i}`).textContent = `${Number(deg).toFixed(1)}°`;
+    });
+    $("#tcpCoordText").textContent = (t.tcp_xyz_m || []).map((v) => Number(v).toFixed(3)).join(", ");
+    $("#pivotCoordText").textContent = (t.pivot_xyz_m || []).map((v) => Number(v).toFixed(3)).join(", ");
+
+    // Tab 02: Force 8-State Band & 8 Lamps & KWR75 KPIs
+    const fc = t.force_state || {};
+    const curSt = fc.state || "APPROACH";
+    const dwell = fc.state_since ? Math.max(0, Date.now() / 1000 - fc.state_since) : 0;
+    $("#fcDwellBadge").textContent = `${curSt} · ${dwell.toFixed(1)} s`;
+    $("#fcContactClassBadge").textContent = `接触态 ${fc.contact_class || "FREE"}`;
+    $("#fcRateText").textContent = `频率 ${Number(fc.rate_hz || 50).toFixed(0)} Hz · 延迟 ${Number(fc.latency_ms || 20).toFixed(1)} ms`;
+    $$("#forceStateBand .state-chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.st === curSt);
+      c.classList.toggle("abort", curSt === "ABORT");
+    });
+
+    const w = t.wrench_n_nm || [0, 0, 0, 0, 0, 0];
+    setLamp("#lampProtect", fc.protect_alive !== false ? "正常" : "断开", fc.protect_alive !== false ? "ok" : "bad");
+    setLamp("#lampSumTau", `${sumTau.toFixed(1)}/${sumLim}`, sumPct >= 90 ? "bad" : sumPct >= 70 ? "warn" : "ok");
+    setLamp("#lampFz", `${Number(w[2]).toFixed(1)} N`, Math.abs(w[2]) > 42 ? "bad" : Math.abs(w[2]) > 28 ? "warn" : "ok");
+    const th = Number(fc.theta_deg || 0);
+    const thMax = Number(fc.theta_max_deg || 10);
+    setLamp("#lampTheta", `${th.toFixed(1)}° / ${thMax.toFixed(1)}°`, th > thMax ? "warn" : "ok");
+    setLamp("#lampOffX", `${Number(fc.off_x_mm || 0).toFixed(1)} mm`, Math.abs(fc.off_x_mm || 0) > 6 ? "warn" : "ok");
+    setLamp("#lampOffY", `${Number(fc.off_y_mm || 0).toFixed(1)} mm`, Math.abs(fc.off_y_mm || 0) > 6 ? "warn" : "ok");
+    setLamp("#lampDepth", `${Number(fc.depth_mm || 0).toFixed(1)} mm`, "ok");
+    setLamp("#lampJ4", `${effPcts[3] || 0}%`, (effPcts[3] || 0) >= 90 ? "bad" : (effPcts[3] || 0) >= 70 ? "warn" : "ok");
+
+    const pcts = t.ft_pct_fs || [0, 0, 0, 0, 0, 0];
+    const kgs = t.wrench_kg || [0, 0, 0];
+    ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].forEach((k, i) => {
+      $(`#val${k}`).textContent = Number(w[i]).toFixed(i < 3 ? 2 : 3);
+      $(`#pct${k}`).textContent = `${pcts[i]}%`;
+      if (i < 3) $(`#kg${k}`).textContent = `${Number(kgs[i]).toFixed(2)} kg`;
+    });
+
+    if (!state.ftPaused) {
+      state.ftHist.push(w);
+      if (state.ftHist.length > 140) state.ftHist.shift();
+      drawOscilloscope("#canvasForce", state.ftHist, [0, 1, 2], ["#38bdf8", "#22c55e", "#f59e0b"], 25);
+      drawOscilloscope("#canvasTorque", state.ftHist, [3, 4, 5], ["#c084fc", "#f43f5e", "#14b8a6"], 3);
+    }
+
+    const diag = t.ft_diag || {};
+    $("#ftDiagLine").textContent = `采样率 ${diag.rate_hz ?? "--"} Hz | 累计帧 ${diag.frames ?? 0} | 错帧 ${diag.bad ?? 0} | 重同步 ${diag.resyncs ?? 0} | 录制 ${t.ft_record_count ?? 0} 行`;
+    const st = t.ft_stats || {};
+    if (Array.isArray(st.min)) {
+      $("#ftStatsBody").innerHTML = FT_NAMES.map(
+        (nm, i) => `
+        <tr>
+          <td>${nm}</td>
+          <td class="mono">${Number(w[i]).toFixed(2)}</td>
+          <td class="mono">${st.min[i]}</td>
+          <td class="mono">${st.max[i]}</td>
+          <td class="mono">${st.mean[i]}</td>
+          <td class="mono">${st.std[i]}</td>
+        </tr>`
+      ).join("");
+    }
+
+    // Hand-guiding status
+    const hg = t.hand_guide || {};
+    $("#hgStateBadge").textContent = hg.active ? "拖动激活" : hg.armed ? "已预备" : "未预备";
+    $("#hgStateBadge").className = "pill " + (hg.active ? "pill-ok" : hg.armed ? "pill-warn" : "");
+    $("#hgLoadCheck").textContent = state.carrying ? "带件（禁止拖拽）" : "空载（满足）";
+    $("#hgTareCheck").textContent = t.ft_tared ? "已静止归零" : "未归零（请先归零）";
+
+    // Tab 03: Gripper
+    $("#gripperSpanBig").textContent = `${state.gripperSpanMm.toFixed(1)} mm`;
+    $("#gripperCarryBadge").textContent = state.carrying ? "带件（防坠落锁生效）" : "空载";
+    $("#gripperCarryBadge").className = "pill " + (state.carrying ? "pill-warn" : "pill-ok");
+    if ($("#chkCarrying").checked !== state.carrying) $("#chkCarrying").checked = state.carrying;
+    if (Array.isArray(t.gripper_history)) {
+      drawGripperPlot(t.gripper_history);
+    }
+
+    // Tab 04: Camera Chain Telemetry
+    const ci = t.camera_info || {};
+    $("#cameraChainBody").innerHTML = [
+      ["彩色图像流", ci.color_ok ? "在线" : "未连接"],
+      ["深度图像流", ci.depth_ok ? "在线" : "未连接"],
+      ["分辨率", ci.resolution || "—"],
+      ["实时帧率", ci.fps ? `${ci.fps} fps` : "—"],
+      ["深度有效率", ci.depth_valid_pct != null ? `${ci.depth_valid_pct}%` : "—"],
+      ["中位深度", ci.depth_median_m != null ? `${ci.depth_median_m} m` : "—"],
+      ["相机焦距 fx/fy", ci.fx_fy || "—"],
+      ["最新时间戳", ci.last_stamp || "—"],
+    ]
+      .map(([k, v]) => `<tr><td class="muted">${k}</td><td class="mono">${v}</td></tr>`)
+      .join("");
+
+    // Tab 05: Studio status
+    if (t.studio_running) {
+      $("#studioStatusPill").textContent = "Studio 运行中 (:8766)";
+      $("#studioStatusPill").className = "pill pill-ok";
+    } else if ($("#studioStatusPill").textContent !== "Studio 启动中...") {
+      $("#studioStatusPill").textContent = "Studio 未启动";
+      $("#studioStatusPill").className = "pill";
+    }
+    if (t.studio_url) $("#linkStudioOpen").href = t.studio_url;
+  }
+
+  /* ==================== WebSocket Telemetry Loop ==================== */
+  function connectWs() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+    ws.onopen = () => {
+      $("#railWs").textContent = "在线 20Hz";
+      $("#railWs").style.color = cssVar("--ok");
+    };
+    ws.onmessage = (ev) => {
+      try {
+        applyTelemetry(JSON.parse(ev.data));
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      $("#railWs").textContent = "重连中";
+      $("#railWs").style.color = cssVar("--warn");
+      setTimeout(connectWs, 1200);
+    };
+  }
+
+  /* ==================== Bootstrap ==================== */
+  loadCatalog("load");
+  loadBenchmarks();
+  connectWs();
+})();

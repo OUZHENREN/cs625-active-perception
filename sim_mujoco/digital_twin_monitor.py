@@ -7,7 +7,7 @@ Capabilities:
      MuJoCo model via pure `mj_forward()` at 100+ Hz (<0.5 ms per frame!).
   2. Real-Time Collision & Safety Screening: reports exact closest arm/workpiece distance to tables
      and slot fixture, joint-limit margin, and KWR75 force/torque safety status.
-  3. Pre-Execution Ghost-Arm Trajectory Preview: runs `screen_trajectory_for_real` and animates
+  3. Pre-Motion Collision & Safety Trajectory Preview: runs `screen_trajectory_for_real` and animates
      any planned trajectory inside MuJoCo Studio BEFORE authorizing real-hardware motion!
   4. Headless Throughput Benchmark (`--bench-hz`): proves >= 500 Hz digital-twin sync throughput
      in WSL2 CPU-only environments without needing hardware online.
@@ -122,7 +122,7 @@ class MuJoCoDigitalTwin:
         )
 
     def preview_trajectory(self, q_start: np.ndarray, q_goal: np.ndarray, max_speed_rad_s: float = 0.20) -> dict[str, Any]:
-        """Pre-execution ghost-arm trajectory verification before authorizing physical arm motion."""
+        """Pre-motion collision and joint-limit trajectory verification before authorizing physical arm motion."""
         traj, dur = minimum_jerk_trajectory(q_start, q_goal, max_joint_speed_rad_s=max_speed_rad_s, dt=0.01)
         report = screen_trajectory_for_real(self.cell.model, traj, 0.01, speed_cap_rad_s=max_speed_rad_s)
         return {
@@ -166,7 +166,7 @@ def benchmark_headless_hz(frames: int = 1000) -> dict[str, Any]:
 
 
 def run_live_studio_twin(*, port: int = 8766, use_ros2: bool = False) -> int:
-    import mujoco.studio as mjs
+    from mujoco.studio import launch_web, viewer_protocol
 
     twin = MuJoCoDigitalTwin()
     q_live = np.radians([25.0, -105.0, -100.0, -65.0, 90.0, 25.0])
@@ -196,16 +196,26 @@ def run_live_studio_twin(*, port: int = 8766, use_ros2: bool = False) -> int:
         node.create_subscription(JointState, "/joint_states", _on_js, 10)
         node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", _on_w, 10)
 
-    handle = mjs.launch_web(twin.cell.model, twin.cell.data, port=port)
-    print(f"[digital_twin_monitor] MuJoCo Studio live twin on http://127.0.0.1:{port} (ros2={use_ros2})")
+    cfg = viewer_protocol.ViewerConfig(
+        title="CS625 Digital Twin",
+        gfx="web",
+        http_port=port,
+        private=True,
+        open_browser=False,
+    )
+    handle = launch_web.launch(cfg)
+    handle.set_model(twin.cell.model, data=twin.cell.data)
+    print(f"[digital_twin_monitor] MuJoCo Studio live twin on http://127.0.0.1:{port} (ros2={use_ros2})", flush=True)
     try:
         while handle.is_running():
             if node is not None:
                 import rclpy
                 rclpy.spin_once(node, timeout_sec=0.0)
             twin.sync_state(q_live, wrench_n_nm=w_live)
-            handle.sync()
+            handle.sync(twin.cell.model, twin.cell.data)
             time.sleep(0.01)  # 100 Hz monitor loop
+    except KeyboardInterrupt:
+        pass
     finally:
         handle.close()
         if node is not None:

@@ -10,6 +10,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(control_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(moveit_msgs REQUIRED)
@@ -55,7 +57,7 @@ target_include_directories(cs625_persistent_planner_executor PUBLIC
 )
 target_link_libraries(cs625_persistent_planner_executor Eigen3::Eigen)
 ament_target_dependencies(cs625_persistent_planner_executor
-  rclcpp geometry_msgs moveit_msgs sensor_msgs std_msgs std_srvs trajectory_msgs)
+  rclcpp rclcpp_action control_msgs geometry_msgs moveit_msgs sensor_msgs std_msgs std_srvs trajectory_msgs)
 
 # C++17 standalone unit & 1 kHz latency benchmark executable
 add_executable(test_admittance_cpp test/test_admittance_cpp.cpp)

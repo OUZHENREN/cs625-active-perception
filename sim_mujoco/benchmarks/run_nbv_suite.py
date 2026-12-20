@@ -53,9 +53,9 @@ def run_nbv_benchmark(
         (float(rng.uniform(-0.025, 0.025)), float(rng.uniform(-0.025, 0.025)), float(rng.uniform(-10.0, 10.0)))
         for _ in range(n_nominal)
     ]
-    # Arbitrary table placement & yaw (outside small fixed corner!) -> tests overhead USB + NBV!
+    # Wide arbitrary table placement & yaw strictly inside workpiece_table margins (-x:+323,+x:+21,-y:+221,+y:+158 mm)
     free_perts = [
-        (float(rng.uniform(-0.085, 0.065)), float(rng.uniform(-0.075, 0.075)), float(rng.uniform(-28.0, 28.0)))
+        (float(rng.uniform(-0.200, 0.012)), float(rng.uniform(-0.150, 0.120)), float(rng.uniform(-45.0, 45.0)))
         for _ in range(n_free)
     ]
 

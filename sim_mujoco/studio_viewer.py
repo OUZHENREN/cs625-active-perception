@@ -39,7 +39,7 @@ def export_cell_mjcf(out_xml: pathlib.Path) -> pathlib.Path:
 
 
 def launch_studio_session(*, port: int = 8765, demo: str = "idle", duration_s: float = 0.0) -> int:
-    import mujoco.studio as mjs
+    from mujoco.studio import launch_web, viewer_protocol
 
     cell = CS625MuJoCoCell()
     try:
@@ -61,8 +61,16 @@ def launch_studio_session(*, port: int = 8765, demo: str = "idle", duration_s: f
             ft = None
             q_cur = cell.get_arm_joints()
 
-        handle = mjs.launch_web(cell.model, cell.data, port=port)
-        print(f"[studio_viewer] MuJoCo Studio Web running on http://127.0.0.1:{port} (demo={demo})")
+        cfg = viewer_protocol.ViewerConfig(
+            title="CS625 Studio Viewer",
+            gfx="web",
+            http_port=port,
+            private=True,
+            open_browser=False,
+        )
+        handle = launch_web.launch(cfg)
+        handle.set_model(cell.model, data=cell.data)
+        print(f"[studio_viewer] MuJoCo Studio Web running on http://127.0.0.1:{port} (demo={demo})", flush=True)
         t0 = time.monotonic()
         ctrl_dt = 0.02
         substeps = max(1, int(round(ctrl_dt / cell.dt)))
@@ -80,10 +88,12 @@ def launch_studio_session(*, port: int = 8765, demo: str = "idle", duration_s: f
                     cell.step_physics(substeps)
                 else:
                     cell.step_physics(substeps)
-                handle.sync()
+                handle.sync(cell.model, cell.data)
                 time.sleep(ctrl_dt)
                 if duration_s > 0.0 and (time.monotonic() - t0) >= duration_s:
                     break
+        except KeyboardInterrupt:
+            pass
         finally:
             handle.close()
         return 0

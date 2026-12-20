@@ -13,8 +13,9 @@ using Vec3 = Eigen::Vector3d;
 using Vec6 = Eigen::Matrix<double, 6, 1>;
 using Mat3 = Eigen::Matrix3d;
 using Mat4 = Eigen::Matrix4d;
+using Mat6 = Eigen::Matrix<double, 6, 6>;
 
-// Authoritative real CS625 joint limits (rad) synced with config/tasks/common.yaml:safety_limits
+// Authoritative real CS625 joint limits & anti-flip guards (synced with config/tasks/common.yaml:safety_limits)
 struct RealSafetyLimits {
   static constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
   std::array<double, 6> joint_min_rad{
@@ -24,6 +25,7 @@ struct RealSafetyLimits {
        110.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
        160.0 * kDegToRad,  160.0 * kDegToRad,  160.0 * kDegToRad};
   double wrist3_flip_deg = 170.0;
+  double flip_travel_deg = 90.0;
   double default_joint_speed_rad_s = 0.10;
   double hard_max_joint_speed_rad_s = 0.20;
   double max_hand_guide_linear_m_s = 0.08;
@@ -33,22 +35,156 @@ struct RealSafetyLimits {
     static const char* kNames[6] = {"shoulder_pan", "shoulder_lift", "elbow",
                                     "wrist_1", "wrist_2", "wrist_3"};
     for (int i = 0; i < 6; ++i) {
-      if (q[i] < joint_min_rad[i] - 1e-4 || q[i] > joint_max_rad[i] + 1e-4) {
+      if (!std::isfinite(q[i]) || q[i] < joint_min_rad[i] - 1e-4 || q[i] > joint_max_rad[i] + 1e-4) {
         if (reason) {
           *reason = std::string(kNames[i]) + " out of real safety limits";
         }
         return false;
       }
     }
-    if (std::abs(q[5] / kDegToRad) > wrist3_flip_deg) {
+    const double lift_deg = q[1] / kDegToRad;
+    const double elbow_deg = q[2] / kDegToRad;
+    const double w3_deg = q[5] / kDegToRad;
+    if (std::abs(w3_deg) > wrist3_flip_deg) {
       if (reason) *reason = "wrist_3 flipped branch (>170 deg)";
+      return false;
+    }
+    if (lift_deg > -20.0 && std::abs(elbow_deg) > 100.0) {
+      if (reason) *reason = "low-shoulder extended-elbow table-sweep risk";
+      return false;
+    }
+    return true;
+  }
+
+  // Nearest-branch transition check matching scripts/plan_pose_ik.py
+  bool check_transition(const std::array<double, 6>& q0,
+                        const std::array<double, 6>& q1,
+                        bool allow_flip = false,
+                        std::string* reason = nullptr) const {
+    if (!check_joints(q1, reason)) return false;
+    const double w1_travel = std::abs(q1[3] - q0[3]) / kDegToRad;
+    const double w3_travel = std::abs(q1[5] - q0[5]) / kDegToRad;
+    if (!allow_flip && std::max(w1_travel, w3_travel) > flip_travel_deg) {
+      if (reason) *reason = "wrist_1/wrist_3 branch flip (>90 deg)";
+      return false;
+    }
+    // Same elbow-sign check prevents elbow-up <-> elbow-down branch jump
+    if (!allow_flip && (q0[2] * q1[2] < 0.0)) {
+      if (reason) *reason = "elbow sign branch jump";
       return false;
     }
     return true;
   }
 };
 
-// C2 minimum-jerk (quintic) trajectory re-timer obeying strict joint speed cap
+// ---------------------------------------------------------------------------
+// Exact CS625 URDF Forward Kinematics & 6x6 Geometric Jacobian (Eigen 3.4)
+// Parameters match eli_cs_robot_description/config/cs625/default_kinematics.yaml
+// ---------------------------------------------------------------------------
+struct Cs625FkResult {
+  Mat4 T_flange = Mat4::Identity();
+  Mat4 T_ft = Mat4::Identity();
+  Mat4 T_tcp = Mat4::Identity();
+  Mat4 T_pivot = Mat4::Identity();
+  std::array<Vec3, 6> joint_origins{};
+  std::array<Vec3, 6> joint_axes{};
+};
+
+inline Mat4 _rigid_xyz_rx(double x, double y, double z, double roll_rad) {
+  Mat4 T = Mat4::Identity();
+  if (std::abs(roll_rad) > 1e-12) {
+    T.block<3, 3>(0, 0) = Eigen::AngleAxisd(roll_rad, Vec3::UnitX()).toRotationMatrix();
+  }
+  T(0, 3) = x;
+  T(1, 3) = y;
+  T(2, 3) = z;
+  return T;
+}
+
+inline Mat4 _rot_z(double angle_rad) {
+  Mat4 T = Mat4::Identity();
+  T.block<3, 3>(0, 0) = Eigen::AngleAxisd(angle_rad, Vec3::UnitZ()).toRotationMatrix();
+  return T;
+}
+
+inline Cs625FkResult cs625_fk(const std::array<double, 6>& q) {
+  static constexpr double kRx[6] = {0.0, 1.5707999, 0.0, 0.0, 1.5707999, -1.5707999};
+  static constexpr double kTx[6] = {0.0, 0.0, -0.7505170, -0.6230980, 0.0, 0.0};
+  static constexpr double kTy[6] = {0.0, 0.0, 0.0, 0.0, -0.1279060, 0.1274780};
+  static constexpr double kTz[6] = {0.2310070, 0.0, 0.0, 0.1711440, 0.0, 0.0};
+
+  Cs625FkResult res;
+  Mat4 T = Mat4::Identity();
+  for (int i = 0; i < 6; ++i) {
+    T = T * _rigid_xyz_rx(kTx[i], kTy[i], kTz[i], kRx[i]);
+    res.joint_origins[i] = T.block<3, 1>(0, 3);
+    res.joint_axes[i] = T.block<3, 1>(0, 2);
+    T = T * _rot_z(q[i]);
+  }
+  res.T_flange = T;
+
+  Mat4 T_fl_ft = Mat4::Identity();
+  T_fl_ft(2, 3) = 0.045;
+  res.T_ft = T * T_fl_ft;
+
+  Mat4 T_fl_tcp = Mat4::Identity();
+  T_fl_tcp(0, 3) = -0.0305;
+  T_fl_tcp(2, 3) = 0.0995;
+  res.T_tcp = T * T_fl_tcp;
+
+  Mat4 T_fl_piv = Mat4::Identity();
+  T_fl_piv(0, 3) = -0.0460;
+  T_fl_piv(2, 3) = 0.3755;
+  res.T_pivot = T * T_fl_piv;
+  return res;
+}
+
+inline Mat6 cs625_jacobian_tcp(const Cs625FkResult& fk) {
+  Mat6 J = Mat6::Zero();
+  const Vec3 p_tcp = fk.T_tcp.block<3, 1>(0, 3);
+  for (int i = 0; i < 6; ++i) {
+    const Vec3 z = fk.joint_axes[i];
+    const Vec3 r = p_tcp - fk.joint_origins[i];
+    J.block<3, 1>(0, i) = z.cross(r);
+    J.block<3, 1>(3, i) = z;
+  }
+  return J;
+}
+
+inline std::array<double, 6> cs625_dls_ik_step(
+    const std::array<double, 6>& q_cur,
+    const Vec3& target_tcp_pos,
+    const Mat3& target_tcp_rot,
+    double max_dq_rad = 0.015,
+    double damping = 0.04) {
+  const Cs625FkResult fk = cs625_fk(q_cur);
+  const Vec3 pos_err = target_tcp_pos - fk.T_tcp.block<3, 1>(0, 3);
+  const Mat3 R_err = target_tcp_rot * fk.T_tcp.block<3, 3>(0, 0).transpose();
+  Eigen::AngleAxisd aa(R_err);
+  Vec3 rot_err = Vec3::Zero();
+  if (std::isfinite(aa.angle()) && std::abs(aa.angle()) > 1e-9) {
+    rot_err = aa.axis() * aa.angle();
+  }
+  Vec6 err;
+  err.head<3>() = pos_err;
+  err.tail<3>() = rot_err;
+
+  const Mat6 J = cs625_jacobian_tcp(fk);
+  const Mat6 JJt = J * J.transpose() + (damping * damping) * Mat6::Identity();
+  Vec6 dq = J.transpose() * JJt.ldlt().solve(err);
+
+  const double peak = dq.cwiseAbs().maxCoeff();
+  if (peak > max_dq_rad && peak > 1e-12) {
+    dq *= (max_dq_rad / peak);
+  }
+  std::array<double, 6> q_next = q_cur;
+  for (int i = 0; i < 6; ++i) {
+    q_next[i] = q_cur[i] + dq[i];
+  }
+  return q_next;
+}
+
+// C2 minimum-jerk (quintic) trajectory re-timer obeying strict joint speed cap (continuous single segment)
 struct RetimedPoint {
   double time_s = 0.0;
   std::array<double, 6> q{};
@@ -119,6 +255,21 @@ inline const char* contact_state_name(ContactState s) {
   return "UNKNOWN";
 }
 
+// Map internal ContactState to HMI 8-state convention
+inline const char* hmi_force_state_name(ContactState s) {
+  switch (s) {
+    case ContactState::FREE: return "APPROACH";
+    case ContactState::ENTRY_GUIDE: return "ENTRY";
+    case ContactState::WEDGE_SLIDE: return "SLIDE";
+    case ContactState::BOTTOM_CONTACT: return "BOTTOM";
+    case ContactState::Y_RELIEF: return "RELAX";
+    case ContactState::STRAIGHTEN: return "STRAIGHTEN";
+    case ContactState::SEATED: return "DONE";
+    case ContactState::JAM_ABORT: return "ABORT";
+  }
+  return "APPROACH";
+}
+
 struct PivotAdmittanceConfig {
   double stroke_m = 0.4446;
   double entry_tilt_deg = -10.0;
@@ -149,6 +300,7 @@ struct PivotAdmittanceOutput {
   Vec3 target_tcp_pos = Vec3::Zero();
   Mat3 target_tcp_rot = Mat3::Identity();
   ContactState state = ContactState::FREE;
+  std::string contact_class = "FREE";
   double depth_m = 0.0;
   double tilt_deg = -10.0;
   Vec3 corr_xyz_m = Vec3::Zero();
@@ -175,6 +327,14 @@ class PivotAdmittanceCore {
     T_piv_tcp_ = Mat4::Identity();
     T_piv_tcp_.block<3, 1>(0, 3) = -cfg_.tcp_to_pivot_m;
     tilt_deg_ = cfg_.entry_tilt_deg;
+  }
+
+  void update_slot_reference(const Vec3& slot_pos, const Mat3& slot_rot,
+                             const Vec3& str_tcp_pos, const Mat3& str_tcp_rot) {
+    slot_pos_ = slot_pos;
+    slot_rot_ = slot_rot;
+    str_tcp_pos_ = str_tcp_pos;
+    str_tcp_rot_ = str_tcp_rot;
   }
 
   double nominal_tilt_deg(double depth_m) const {
@@ -204,10 +364,11 @@ class PivotAdmittanceCore {
       state_ = ContactState::JAM_ABORT;
       compose_tcp(depth_m_, tilt_deg_, e_xyz_, out.target_tcp_pos, out.target_tcp_rot);
       out.state = state_;
+      out.contact_class = "JAM_ABORT";
       out.depth_m = depth_m_;
       out.tilt_deg = tilt_deg_;
       out.corr_xyz_m = e_xyz_;
-      out.corr_ry_deg = e_ry_ * 180.0 / 3.14159265358979323846;
+      out.corr_ry_deg = e_ry_ / RealSafetyLimits::kDegToRad;
       out.aborted = true;
       out.done = true;
       out.reason = "overforce_hold_triggered";
@@ -278,6 +439,16 @@ class PivotAdmittanceCore {
 
     compose_tcp(depth_m_, tilt_deg_, e_xyz_, out.target_tcp_pos, out.target_tcp_rot);
     out.state = state_;
+    const double f_lat = std::hypot(f_slot.x(), f_slot.y());
+    if (state_ == ContactState::BOTTOM_CONTACT || state_ == ContactState::Y_RELIEF ||
+        state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED ||
+        (depth_m_ >= cfg_.bottom_depth_min_m && f_slot.z() >= 10.0)) {
+      out.contact_class = "BOTTOM_CONTACT";
+    } else if (f_lat >= 2.2 || std::abs(m_slot.y()) >= 0.35 || f_slot.z() >= 4.5) {
+      out.contact_class = "WALL_CONTACT";
+    } else {
+      out.contact_class = "FREE";
+    }
     out.depth_m = depth_m_;
     out.tilt_deg = tilt_deg_;
     out.corr_xyz_m = e_xyz_;

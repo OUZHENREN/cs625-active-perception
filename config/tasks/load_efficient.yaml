@@ -3,7 +3,6 @@ mode: efficient
 flow: pick_place
 phases:
 - observe:workpiece_coarse_efficient
-- measure:workpiece_coarse
 - nbv:workpiece
 - measure:workpiece_fine
 - observe:slot_coarse

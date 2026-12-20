@@ -13,8 +13,8 @@
 | 形锁抓持（9.85 kg） | 外撑 240→292 mm 抬升 155 mm，滑移 0.003 mm、倾角 0.001°、KWR75 `-154.47 N`（含 $\mu=0.02$ 纯形锁对照） | 新夹爪实机开合跨距重复性与向下脱座余量 |
 | 绕枢轴 444.6 mm 导纳插装 | 24 核 N=30 配对扰动（±2.5 mm / ±0.8° + 40 ms 延迟）：开环 A1/A2 为 0/30，解析导纳 B 为 26/30（86.7%），横向零刚度消融 `B_klat0` 为 29/30（96.7%） | 真机控制环实测延迟与铝槽薄壁接触刚度 $k_c$（运行 `scripts/ft_latency_probe.py --apply` 与 `scripts/ft_contact_test.py`） |
 | 效率模式阶梯提速 | `0.10 → 0.20 → 0.35 → 0.50 → 0.70 rad/s` 长距离转运全部通过 `real_strict` 限位/无翻腕/零碰撞复筛，2.03 s 完成跨桌转运 | 实机在 16.259 kg 满载下的惯性启停抑振与关节力矩峰值，必须按档位逐级放开 |
-| 双相机闭环 NBV | 眼在手外粗定位 + 2 视角腕部 NBV 3.8–4.6 s 收敛至 3.12–3.27 mm / 0.14–0.15°，全流程端到端 39.08 s | 眼在手外 USB 相机固定架安装与 4 点平面单应性标定；PS800-E1 实测点云配准复核 |
-| C++17 实时节点 | 导纳步长 `p50 = 0.062 µs`、KWR75 10 万帧 1.76 ms、CAD-ICP 2.34 ms（4.3e-13 mm） | 接通真机串口 `/dev/ttyUSB0`、`/compute_ik` 与 `/scaled_joint_trajectory_controller` 联调 |
+| 双相机闭环 NBV | 眼在手外粗定位 + 2 视角腕部 NBV 3.6–5.4 s 收敛至 0.75–1.33 mm / 0.01–0.04°（零噪声 ICP 0.583 mm），全流程端到端 40.8 s | 顶置 2.8 mm 110° 无畸变 USB 相机吊装与双相机共拍标定板（`scripts/calibrate_overhead_usb.py`）；PS800-E1 实测点云配准复核 |
+| C++17 实时节点 | 导纳步长 `p50 = 0.076 µs`（FK 对齐 0.00875 mm）、KWR75 10 万帧 1.74 ms、真实 k-NN PCA 法向 CAD-ICP 4.68 ms | 接通真机串口 `/dev/ttyUSB0`、`/compute_ik`、`/check_state_validity` 与 `/scaled_joint_trajectory_controller` 联调 |
 | 空载柔顺拖拽 | MuJoCo 零漂移（0.0 mm）、随动 118.5 mm、硬限速 ≤0.08 m/s、虚拟墙限幅、带件拒动 | 官方 `freedrive_controller` 与 KWR75 实时导纳拖拽空载手感验收 |
 
 ---
@@ -52,16 +52,16 @@ python3 -m cs625_hmi.server --source sim --port 7800
 python3 -m cs625_hmi.server --source ros2 --port 7800 --studio-port 8766
 ```
 
-- 正常现象：终端打印 `Uvicorn running on http://127.0.0.1:7800`，浏览器打开后顶部 48 px 状态栏持续刷新 20 Hz 遥测，右侧可一键切换浅色工业仪表 / 深色 SCADA 主题，按 `Esc` 或点击红色 `STOP` 立即触发全局急停。
-- 服务端硬互锁：携带 9.85 kg 工件时，松开夹爪接口（`/api/gripper/command`）在服务端强制返回 HTTP `403`；未静止归零或携带工件时，启用柔顺拖拽（`/api/hand_guide/arm`）返回 HTTP `409`。
+- 正常现象：终端打印 `Uvicorn running on http://127.0.0.1:7800`，浏览器打开后默认深色 SCADA 主题，顶部 48 px 状态栏持续刷新 20 Hz 遥测并可一键切换 `MuJoCo 仿真` / `真机 ROS 2` 与浅色工业主题；首页内置多视角实时三维/相机画面、六轴独立关节力矩曲线（`★ J4 腕1` 重点监视 + `Σ|τ|` 25/45 N·m 急停预警）及可一键拉起独立 MuJoCo Studio `:8766`；按 `Esc` 或点击红色 `STOP` 立即触发全局急停。
+- 服务端硬互锁：携带 9.85 kg 工件时，松开夹爪或夹爪初始化（`/api/gripper/command`）在服务端强制返回 HTTP `403`；未静止归零或携带工件时，启用柔顺拖拽（`/api/hand_guide/arm`）返回 HTTP `409`。
 
 ### 3.2 MuJoCo 4.1 真机实时数字孪生监测器（`:8766`）
 
 ```bash
 source scripts/source_dev_env.sh --full
-# 先跑 1000 帧无头吞吐与运动前幽灵臂预筛自检（正常 >100 Hz，本机实测 25,137 Hz）：
+# 先跑 1000 帧无头吞吐与运动前轨迹碰撞预演自检（正常 >100 Hz，本机实测 25,137 Hz）：
 python3 sim_mujoco/digital_twin_monitor.py --bench-hz
-# 真机运行时同步启动实时 3D 镜像监测（订阅 /joint_states 与 /ft_sensor/wrench_compensated）：
+# 真机运行时同步启动实时 3D 镜像监测（或直接在 :7800 控制台点击“启动独立 3D 窗口”）：
 python3 sim_mujoco/digital_twin_monitor.py --ros2 --port 8766
 ```
 
@@ -69,25 +69,20 @@ python3 sim_mujoco/digital_twin_monitor.py --ros2 --port 8766
 
 ### 3.3 C++17 实时控制与感知节点（位于既有 3 个 ROS 2 包内）
 
-所有 C++17 节点均已编入 `install/`，不新增 ROS 2 功能包，默认处于安全观测/干跑态（`execute:=false`）：
+所有 C++17 节点均已编入 `install/`，不新增 ROS 2 功能包，默认处于安全观测/干跑态（`execute:=false`），支持一键 launch 或单节点启停：
 
 ```bash
 source scripts/source_dev_env.sh --full
 
-# 1. KWR75 1 kHz 实时六维力驱动与在线重力补偿（串口设备默认 /dev/ttyUSB0）
+# 推荐：一键拉起全部 5 个 C++17 节点（默认安全干跑 execute:=false，KWR75 与 USB 按需填写真实设备）
+ros2 launch cs625_bringup cs625_cpp_realtime.launch.py execute:=false kwr75_port:=/dev/ttyUSB0 usb_device:=0
+
+# 也可按需单节点启动：
 ros2 run cs625_sensor_adapter kwr75_rt_driver_node --ros-args -p serial_port:=/dev/ttyUSB0
-
-# 2. C++17 常驻 MoveIt 规划/限位/速度治理执行器（消除 Python 子进程冷启）
 ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args -p execute:=false
-
-# 3. C++17 125–1000 Hz 绕枢轴实时导纳与空载拖拽节点（默认干跑 execute:=false）
 ros2 run cs625_motion_adapter cs625_realtime_admittance_node --ros-args -p execute:=false -p mode:=admittance
-
-# 4. C++17 + Eigen 3.4 快速点对面 CAD-ICP + 6×6 Fisher 协方差节点（<5 ms）
 ros2 run cs625_target_perception fast_cad_icp_node
-
-# 5. 可选：C++17 + OpenCV 4 60 fps 眼在手外 USB 粗定位与障碍监测节点
-ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args -p device_index:=0
+ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args -p device_index:=0 -p homography_yaml:=config/real/overhead_usb_homography.yaml
 ```
 
 离线 C++17 基准自检命令（随时可复跑确认零退化）：
@@ -102,7 +97,7 @@ install/cs625_target_perception/lib/cs625_target_perception/test_fast_cad_icp_cp
 
 ## 4. 效率模式阶梯提速与分段放开操作规程
 
-权威安全参数统一由 `config/tasks/common.yaml` 的 `safety_limits` 段与 `scripts/safety_limits.py` 加载，任何提速前先完成 MuJoCo 数字孪生幽灵臂预演（`real_strict` 零碰撞、六轴留裕度、无翻腕）。
+权威安全参数统一由 `config/tasks/common.yaml` 的 `safety_limits` 段与 `scripts/safety_limits.py` 加载，任何提速前先完成 MuJoCo 数字孪生运动前轨迹碰撞预演（`real_strict` 零碰撞、六轴留裕度、无翻腕）。
 
 | 档位 | 空载长距离转运上限 | 负载转运上限 | 自由空间分段策略 | 近工件/插槽区 | 紧配合 444.6 mm 插入区 | 上机放行条件 |
 |---|---|---|---|---|---|---|
@@ -142,9 +137,15 @@ install/cs625_target_perception/lib/cs625_target_perception/test_fast_cad_icp_cp
 
 ## 6. 眼在手外 60 fps USB 相机接入与标定步骤（可选硬件扩展）
 
-软件接口已在 `sim_mujoco/overhead_vision.py:PhysicalUSBObserver` 与 `src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp` 预留完成，后续购入任意百元级 60 fps 免驱 USB 广角相机（720p/1080p MJPG）按 4 步接入：
+软件接口已在 `sim_mujoco/overhead_vision.py:PhysicalUSBObserver`、`scripts/calibrate_overhead_usb.py` 与 `src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp` 完备落地，推荐选用 **2.8 mm 110° 无畸变 UVC 广角相机（720p/1080p MJPG 60 fps）+ 2.8 m 悬臂支架 + 5 m/10 m 带芯片有源 USB 2.0 延长线**，按 4 步接入：
 
-1. **架设安装**：将 USB 相机固定于工位上方约 1.3–1.6 m 处，俯视覆盖整张工件桌与跨桌转运走廊，避免与机械臂包络干涉。
-2. **桌面四点单应性标定**：在工件桌台面平面（已知 $Z_{\text{table}}$）摆放 4 个已知基坐标系 $(X_i, Y_i)$ 标定角点（或用机械臂 TCP 依次轻触台面 4 个标记点记录基系坐标），使用 OpenCV `cv2.findHomography` 计算像素→台面 $(X, Y)$ 的 $3\times 3$ 单应矩阵并写入配置。
-3. **启动 C++17 60 fps 观测节点**：运行 `ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args -p device_index:=0`，检查 `/perception/overhead_coarse_pose` 与 `/safety/dynamic_obstacle_alert` 刷新频率是否稳定 ≥ 30–60 Hz。
-4. **接入闭环 NBV 与动态避障**：工件不再需要摆放于固定小范围内——粗定位直接将工件 $(x, y, \text{yaw})$ 送入局部 6-DOF NBV 候选生成器，机械臂仅用 2 个腕部精选视角即可在 5 秒内完成毫米级精配准；跨桌转运时若走廊内出现手部/工具等异物，障碍告警立即触发抬高绕行或暂停。
+1. **架设安装**：将 USB 相机悬挑固定于工位上方约 2.0–2.4 m 处（距离台面约 1.3–1.6 m），俯视覆盖整张工件桌与跨桌转运走廊，避免进入机械臂运动包络。
+2. **双相机共拍静止标定板一键外参标定**（无需 TCP 逐点轻触）：在台面放置棋盘格/ChArUco 标定板，由已标定手眼（0.50 mm）的腕部 PS800-E1 与顶置 USB 相机静止共拍，经共同标定板坐标系直接求解顶置相机到 `base_link` 的全 6-DOF 外参 `T_base_overhead` 与桌面 3×3 单应矩阵：
+   ```bash
+   # 先做离线闭环自检（验证外参与台面投影误差为 0.0 mm）：
+   python3 scripts/calibrate_overhead_usb.py --self-test
+   # 上机实际标定输出 config/real/overhead_usb_extrinsics.json 与 config/real/overhead_usb_homography.yaml：
+   python3 scripts/calibrate_overhead_usb.py --dual-board --usb-device 0 --pattern 9x6 --square-mm 25
+   ```
+3. **启动 C++17 60 fps 观测节点与背景采集**：运行 `ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args -p device_index:=0 -p homography_yaml:=config/real/overhead_usb_homography.yaml`，清空转运走廊后调用 `/overhead_usb/capture_background` 采集参考背景，检查 `/overhead_usb/workpiece_coarse_pose` 与 `/overhead_usb/obstacle_alert` 刷新频率是否稳定 ≥ 30–60 Hz。
+4. **接入闭环 NBV 与动态避障**：工件不再需要摆放于固定小范围内——粗定位直接将工件 $(x, y, \text{yaw})$ 注入 `fast_cad_icp_node` 与局部 6-DOF NBV 候选生成器，机械臂仅用 2 个腕部精选视角即可在 4–5 s 内完成毫米级精配准；跨桌转运时若走廊内出现手部/工具等异物，障碍告警立即触发抬高绕行或暂停。

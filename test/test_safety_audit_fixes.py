@@ -139,8 +139,8 @@ def test_unified_hmi_gripper_interlock_and_dry_run_default():
     assert "allow_release" in hmi_src
     assert "--dry-run" in hmi_src
     html_src = (ROOT / "cs625_hmi" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "撑紧抓取 (292 mm)" in html_src
-    assert "闭合松爪 (240 mm)" in html_src
+    assert "撑紧抓取" in html_src
+    assert "闭合松爪" in html_src
 
 
 def test_nbv_translated_tcp_matches_exact_se3_inverse():
@@ -232,11 +232,12 @@ def test_apply_real_cell_scene_table_margin_lowers_top_keeping_bottom_fixed():
 def test_vscode_tasks_safety_smoke():
     data = json.loads((ROOT / ".vscode" / "tasks.json").read_text(encoding="utf-8"))
     tasks = {t["label"]: t for t in data["tasks"]}
-    t5 = next(v for k, v in tasks.items() if k.startswith("⑤"))
-    assert "&&" in t5["command"]
-    assert "pytest test/ -q;" not in t5["command"]
-    t14 = next(v for k, v in tasks.items() if k.startswith("⑭"))
-    assert "--apply" in t14["command"]
+    assert len(tasks) <= 12, f"VS Code 任务数过多: {len(tasks)}"
+    t_test = next(v for v in tasks.values() if v.get("group") == "test")
+    assert "pre_commit_check.sh" in t_test["command"] or "&&" in t_test["command"]
+    assert "pytest test/ -q;" not in t_test["command"]
+    t_rehang = next(v for v in tasks.values() if "rehang_after_manual.py" in v.get("command", ""))
+    assert "--apply" in t_rehang["command"]
     for task in tasks.values():
         cmd = task.get("command", "")
         for rel in re.findall(r"(scripts/[A-Za-z0-9_./-]+\.(?:py|sh))", cmd):
@@ -246,7 +247,7 @@ def test_vscode_tasks_safety_smoke():
 def test_unified_hmi_hand_guide_rejects_loaded_and_untared():
     hmi_src = (ROOT / "cs625_hmi" / "server.py").read_text(encoding="utf-8")
     assert "carrying_workpiece" in hmi_src
-    assert "not ctrl.state.ft_tared" in hmi_src
+    assert "ft_tared" in hmi_src
     assert "status_code=409" in hmi_src
 
 

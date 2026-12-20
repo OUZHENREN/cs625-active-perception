@@ -140,7 +140,6 @@ phase_speeds:
     chunks: 1
 phases:
 - observe:workpiece_coarse_efficient
-- measure:workpiece_coarse
 - nbv:workpiece
 - measure:workpiece_fine
 - observe:slot_coarse
@@ -162,7 +161,6 @@ phases:
 - observe:slot_coarse
 phases_load:
 - observe:workpiece_coarse_efficient
-- measure:workpiece_coarse
 - nbv:workpiece
 - measure:workpiece_fine
 - observe:slot_coarse

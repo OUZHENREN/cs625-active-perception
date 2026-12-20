@@ -189,6 +189,7 @@ class AdmittanceStepOutput:
     corr_xyz_mm: tuple[float, float, float]
     corr_ry_deg: float
     damping_scale: float
+    contact_class: str = "FREE"           # Decoupled real-time physical contact class: FREE | WALL_CONTACT | BOTTOM_CONTACT | JAM_ABORT
     aborted: bool = False
     abort_reason: str = ""
     done: bool = False
@@ -311,6 +312,7 @@ class PivotAdmittanceController:
                 corr_xyz_mm=tuple(round(float(v * 1000.0), 3) for v in self.e_xyz),
                 corr_ry_deg=round(math.degrees(self.e_ry), 3),
                 damping_scale=self.last_damping_scale,
+                contact_class="JAM_ABORT",
                 aborted=True,
                 abort_reason=f"overforce |F|={f_mag:.1f}N |M|={m_mag:.2f}Nm",
                 done=True,
@@ -450,6 +452,21 @@ class PivotAdmittanceController:
             done = True
 
         pos, rot = self._compose_tcp_from_pivot(self.depth_m, self.tilt_deg, self.e_xyz)
+
+        # Decoupled real-time physical contact classifier (based on measured contact wrench, NOT depth alone!)
+        f_lat = math.hypot(float(f_slot[0]), float(f_slot[1]))
+        fz_up = float(f_slot[2])
+        my_abs = abs(float(m_slot[1]))
+        if (
+            self.state in (ContactState.BOTTOM_CONTACT, ContactState.Y_RELIEF, ContactState.STRAIGHTEN, ContactState.SEATED)
+            or (self.depth_m >= self.p.bottom_depth_min_m and fz_up >= 10.0)
+        ):
+            contact_class = "BOTTOM_CONTACT"
+        elif f_lat >= 2.2 or my_abs >= 0.35 or fz_up >= 4.5:
+            contact_class = "WALL_CONTACT"
+        else:
+            contact_class = "FREE"
+
         return AdmittanceStepOutput(
             target_tcp_pos=pos,
             target_tcp_rot=rot,
@@ -459,6 +476,7 @@ class PivotAdmittanceController:
             corr_xyz_mm=tuple(round(float(v * 1000.0), 3) for v in self.e_xyz),
             corr_ry_deg=round(math.degrees(self.e_ry), 3),
             damping_scale=round(alpha_b, 3),
+            contact_class=contact_class,
             aborted=False,
             done=done,
         )

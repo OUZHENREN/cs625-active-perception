@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(tf2_ros REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -33,13 +34,13 @@ target_include_directories(kwr75_rt_driver_node PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(kwr75_rt_driver_node Eigen3::Eigen)
-ament_target_dependencies(kwr75_rt_driver_node rclcpp geometry_msgs std_srvs)
+ament_target_dependencies(kwr75_rt_driver_node rclcpp tf2_ros geometry_msgs std_msgs std_srvs)
 
 # C++17 + OpenCV 4 60 fps overhead eye-to-hand USB observer
 add_executable(overhead_usb_observer_node src/overhead_usb_observer_node.cpp)
 target_link_libraries(overhead_usb_observer_node ${OpenCV_LIBS})
 target_include_directories(overhead_usb_observer_node PUBLIC ${OpenCV_INCLUDE_DIRS})
-ament_target_dependencies(overhead_usb_observer_node rclcpp geometry_msgs std_msgs)
+ament_target_dependencies(overhead_usb_observer_node rclcpp geometry_msgs std_msgs std_srvs)
 
 # C++17 standalone protocol & throughput benchmark
 add_executable(test_kwr75_protocol_cpp test/test_kwr75_protocol_cpp.cpp)

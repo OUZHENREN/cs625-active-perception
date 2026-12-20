@@ -54,6 +54,18 @@ class KdTree3D {
     return best_idx;
   }
 
+  std::vector<int> k_nearest(const Eigen::Vector3d& q, int k) const {
+    std::vector<std::pair<double, int>> heap;
+    heap.reserve(static_cast<size_t>(k) + 1);
+    if (root_ >= 0 && k > 0) {
+      knn_rec(root_, q, k, heap);
+    }
+    std::vector<int> out;
+    out.reserve(heap.size());
+    for (const auto& kv : heap) out.push_back(kv.second);
+    return out;
+  }
+
  private:
   struct Node {
     int pt_idx = -1;
@@ -92,6 +104,29 @@ class KdTree3D {
     search_rec(first, q, best_idx, best_d2);
     if (diff * diff < best_d2) {
       search_rec(second, q, best_idx, best_d2);
+    }
+  }
+
+  void knn_rec(int nid, const Eigen::Vector3d& q, int k,
+               std::vector<std::pair<double, int>>& heap) const {
+    if (nid < 0) return;
+    const Node& nd = nodes_[nid];
+    const Eigen::Vector3d& p = (*pts_)[nd.pt_idx].p;
+    const double d2 = (q - p).squaredNorm();
+    if (static_cast<int>(heap.size()) < k) {
+      heap.push_back({d2, nd.pt_idx});
+      std::push_heap(heap.begin(), heap.end());
+    } else if (d2 < heap.front().first) {
+      std::pop_heap(heap.begin(), heap.end());
+      heap.back() = {d2, nd.pt_idx};
+      std::push_heap(heap.begin(), heap.end());
+    }
+    const double diff = q[nd.axis] - p[nd.axis];
+    const int first = diff < 0.0 ? nd.left : nd.right;
+    const int second = diff < 0.0 ? nd.right : nd.left;
+    knn_rec(first, q, k, heap);
+    if (static_cast<int>(heap.size()) < k || diff * diff < heap.front().first) {
+      knn_rec(second, q, k, heap);
     }
   }
 
@@ -136,6 +171,38 @@ inline std::vector<PointNormal> voxel_downsample(const std::vector<PointNormal>&
     out.push_back(PointNormal{p, n});
   }
   return out;
+}
+
+// Local k-NN PCA surface normal estimation oriented toward sensor_origin (zero PCL dependency!)
+inline void estimate_normals_pca(
+    std::vector<PointNormal>& pts,
+    const Eigen::Vector3d& sensor_origin = Eigen::Vector3d(0.0, 0.0, 1.0),
+    int k = 12) {
+  if (pts.size() < 6) return;
+  KdTree3D tree;
+  tree.build(pts);
+  const int kk = std::min<int>(k, static_cast<int>(pts.size()));
+  for (size_t i = 0; i < pts.size(); ++i) {
+    auto nbrs = tree.k_nearest(pts[i].p, kk);
+    if (nbrs.size() < 3) continue;
+    Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+    for (int idx : nbrs) mean += pts[static_cast<size_t>(idx)].p;
+    mean /= static_cast<double>(nbrs.size());
+
+    Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+    for (int idx : nbrs) {
+      const Eigen::Vector3d d = pts[static_cast<size_t>(idx)].p - mean;
+      cov.noalias() += d * d.transpose();
+    }
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+    Eigen::Vector3d n = es.eigenvectors().col(0);
+    const double nn = n.norm();
+    if (nn > 1e-9) {
+      n /= nn;
+      if (n.dot(sensor_origin - pts[i].p) < 0.0) n = -n;
+      pts[i].n = n;
+    }
+  }
 }
 
 inline Eigen::Matrix4d se3_exp(const Eigen::Matrix<double, 6, 1>& xi) {

@@ -2,10 +2,10 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "① 开工 · 真机",
-      "detail": "启动驱动栈 + MoveIt + 相机（已在跑就跳过），然后打印四项门与自检汇总。相机默认 auto：检测到 Windows RVS_AI_Center 占用相机就跳过并说明原因（--no-camera 可显式跳过）。控制器激活由本任务负责。",
+      "label": "[真机] 开工启动驱动栈",
+      "detail": "启动驱动栈 + MoveIt + 相机（已在跑就跳过），随后打印四项健康状态与自检汇总。控制器激活由本任务负责。",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; bash scripts/start_real_stack.sh; code=$?; if [ $code -eq 0 ]; then echo '[开工] 完成：① 真机就绪后可运行 ②/③'; else echo \"[开工] 未完成（exit $code）：见上方原因\"; fi; exit $code",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; bash scripts/start_real_stack.sh; code=$?; if [ $code -eq 0 ]; then echo '[开工] 完成：真机就绪'; else echo \"[开工] 未完成（exit $code）：见上方原因\"; fi; exit $code",
       "problemMatcher": [],
       "group": {
         "kind": "build",
@@ -13,90 +13,8 @@
       }
     },
     {
-      "label": "② 安全模式 · 示教",
-      "detail": "完整示教链路：自动重启驱动栈 → 激活控制器 → 从最后成功阶段续跑（--resume）。门检/静置/fitness/位姿库全开，是演示与取数据用的模式。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; bash scripts/resume_teaching.sh",
-      "problemMatcher": []
-    },
-    {
-      "label": "③ 效率模式 · 全流程（先 dry-run）",
-      "detail": "真正的效率模式入口：run_task.py --scope load --mode efficient。第一段是【工件粗观测】，不是插槽。默认 --dry-run：只合并配置、过环境门、打印阶段与速度，不动臂。确认无误后用 ③a 实际执行。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --dry-run",
-      "problemMatcher": []
-    },
-    {
-      "label": "③a 效率模式 · 实际执行（会动臂）",
-      "detail": "同上，但带 --confirm，会真实移动机械臂（观测→精测→抓取→抬升→转运→插入→释放）。运行前确认：工件在台面、四周清空、你在场。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --confirm",
-      "problemMatcher": []
-    },
-    {
-      "label": "③t 示教链 · 交互调试（插槽优先）",
-      "detail": "这是【示教链路】的调试入口（teaching_debug→teaching_sequence）：顺序是插槽精观测在前、工件观测在后，和效率模式相反。只用于示教/RVS 那一侧，不要当效率模式用。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/teaching/teaching_debug.py --interactive",
-      "problemMatcher": []
-    },
-    {
-      "label": "④ 统一 Web 工业控制台（HMI :7800）",
-      "detail": "统一 Web 工业控制台（取代原 5 套分裂界面）：任务总控 + 60 fps 六维力示波与空载柔顺拖拽 + 夹爪 9.85 kg 防坠落双锁 + 双相机 NBV + MuJoCo 4.1 数字孪生。默认 sim 安全模式。",
-      "type": "shell",
-      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; port=\"${CS625_HMI_PORT:-7800}\"; URL=\"http://127.0.0.1:$port/\"; echo \"  CS625 统一 Web HMI: $URL\"; ( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) & exec python3 -m cs625_hmi.server --port \"$port\"'",
-      "problemMatcher": []
-    },
-    {
-      "label": "⑤ 自检 · 离线",
-      "detail": "不碰机器人：pytest + 文档一致性 + 环境校验。改代码后先跑这个。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 -m pytest test/ -q && echo '--- 文档一致性 ---' && python3 scripts/check_docs.py && echo '--- 环境 ---' && ros2 pkg list >/dev/null && echo 'ROS 环境正常'",
-      "problemMatcher": [],
-      "group": "test"
-    },
-    {
-      "label": "⑦a 相机 · 查看/换档（只碰相机）",
-      "detail": "打开 ROS 端相机查看器：看彩色/深度/红外原图，按钮切 fast / modeling / high 与查询状态。只操作 runtime/camera.pid 里的相机 launch，不发机械臂指令、不启动夹爪。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/camera_view.py",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "⑦b MuJoCo 数字孪生 · 实时监测 (:8766)",
-      "detail": "启动 MuJoCo 4.1 Studio Web 实时数字孪生监测器（100+ Hz 同步、碰撞间隙与运动前幽灵臂预筛，可与真机 ROS 2 联调 --ros2）。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 sim_mujoco/digital_twin_monitor.py --port 8766",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "⑦c 空载拖拽 · 官方 Freedrive 安全预检 (dry-run)",
-      "detail": "空载柔顺拖拽预检（默认 --dry-run 不切控制器；实机上机加 --apply，强制检查空载与 >1 Hz 死人开关）。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/freedrive_guard.py --dry-run",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "⑥ DSH · 启动/打开界面",
-      "detail": "先在系统里找正在运行的 dsh web 实例（任何端口，优先最新的）：找到就用日志里带 token 的 URL 打开，或直接打开 http://127.0.0.1:<端口>/（浏览器 cookie 30 天内有效）。有 dsh 正在启动时只等待，不启动第二个。都没有才启动：优先用全局 dsh，其次用固定版本的 npx（版本取 ~/.cs625_local.env 的 CS625_DSH_VERSION）；不使用裸 npx —— @deepseek-ai/dsh 只有预发布版本，裸包名会被 npm 解析成 @* 而匹配不到，直接报 ETARGET。 要重启时：先结束占用端口的 dsh 进程（或在其终端 Ctrl+C），再点本任务——本任务在没有实例时会用固定版本启动；不要在 DSH 内部用 nohup 编排自杀式重启，DSH 退出时会清理自己的子进程，编排脚本会跟着被杀。",
-      "type": "shell",
-      "command": "bash -lc 'cd \"${workspaceFolder}\" || exit 1\nif [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\n# 让 dsh 在当前 shell 的 PATH 里（不放在函数里，命令替换是子 shell，PATH 改不回来）\nif [ -s \"$HOME/.nvm/nvm.sh\" ]; then . \"$HOME/.nvm/nvm.sh\" >/dev/null 2>&1; fi\nmkdir -p runtime/logs\nlog=\"runtime/logs/dsh_web.log\"\nport=\"${CS625_DSH_PORT:-3080}\"\n\nlistening() { (exec 3<>\"/dev/tcp/127.0.0.1/$1\") 2>/dev/null; }\n\nopen_url() {\n  local url=\"$1\"\n  if grep -qi microsoft /proc/version 2>/dev/null && command -v cmd.exe >/dev/null 2>&1; then\n    ( cd /mnt/c && cmd.exe /c start \"\" \"$url\" ) >/dev/null 2>&1 && return 0\n  fi\n  if command -v xdg-open >/dev/null 2>&1; then\n    xdg-open \"$url\" >/dev/null 2>&1 && return 0\n  fi\n  echo \"  (浏览器没有自动打开，请手动复制上面的 URL)\"\n  return 1\n}\n\ntoken_url() {\n  grep -oE \"http://127\\.0\\.0\\.1:$1/\\?token=[A-Za-z0-9_-]+\" \"$log\" 2>/dev/null | tail -1\n}\n\nurl_ok() {\n  local code\n  code=$(curl -s -o /dev/null -w \"%{http_code}\" --max-time 4 \"$1\" 2>/dev/null)\n  [ \"$code\" = \"200\" ] || [ \"$code\" = \"302\" ] || [ \"$code\" = \"303\" ] || [ \"$code\" = \"304\" ]\n}\n\ndsh_cmd() {\n  local want=\"${CS625_DSH_VERSION:-}\" got=\"\"\n  if [ -s \"$HOME/.nvm/nvm.sh\" ]; then . \"$HOME/.nvm/nvm.sh\" >/dev/null 2>&1; fi\n  if command -v dsh >/dev/null 2>&1; then\n    got=$(dsh --version 2>/dev/null | head -1)\n    if [ -n \"$want\" ] && [ \"$got\" != \"$want\" ]; then\n      echo \"[dsh] 警告：全局 dsh 是 $got，固定版本是 $want（profile 插件按 $want 安装）\" >&2\n      echo \"[dsh] 对齐用：npm install -g @deepseek-ai/dsh@$want\" >&2\n    fi\n    echo \"dsh web\"\n    return 0\n  fi\n  if command -v npx >/dev/null 2>&1; then\n    if [ -n \"$want\" ]; then\n      echo \"npx -y @deepseek-ai/dsh@$want web\"\n      return 0\n    fi\n    echo \"[dsh] 没有全局 dsh，也没有固定版本；裸 npx 会被解析成 @* 而匹配不到预发布版本\" >&2\n    echo \"npx -y @deepseek-ai/dsh@latest web\"\n    return 0\n  fi\n  _np=$(ls -dt \"$HOME\"/.npm/_npx/*/node_modules/.bin/dsh 2>/dev/null | head -1)\n  if [ -n \"$_np\" ] && [ -x \"$_np\" ]; then echo \"$_np web\"; return 0; fi\n  return 1\n}\n\ndsh_pids() {\n  local p cmd\n  for p in $(pgrep -f \"dsh web\" 2>/dev/null); do\n    if [ ! -r \"/proc/$p/cmdline\" ]; then continue; fi\n    cmd=$(tr \"\\0\" \" \" < \"/proc/$p/cmdline\" 2>/dev/null)\n    case \"$cmd\" in\n      *bash*|*pgrep*|*grep*) continue ;;\n    esac\n    case \"$cmd\" in\n      *dsh*web*) echo \"$p\" ;;\n    esac\n  done\n}\n\ndsh_ports() {\n  local p et lp\n  for p in $(dsh_pids); do\n    et=$(ps -o etimes= -p \"$p\" 2>/dev/null | tr -d \" \")\n    for lp in $(ss -ltnp 2>/dev/null | grep -F \"pid=$p,\" | grep -oE \"127\\.0\\.0\\.1:[0-9]+\" | cut -d: -f2); do\n      printf \"%s %s\\n\" \"${et:-999999}\" \"$lp\"\n    done\n  done | sort -n -k1,1 | cut -d\" \" -f2\n}\n\nopen_running() {\n  local lp u\n  for lp in \"$@\"; do\n    u=$(token_url \"$lp\")\n    if [ -n \"$u\" ] && url_ok \"$u\"; then\n      echo \"[dsh] 复用本任务启动的实例 127.0.0.1:$lp\"\n      echo \"[dsh] $u\"\n      open_url \"$u\"\n      return 0\n    fi\n    echo \"[dsh] 127.0.0.1:$lp 上已有 DSH Web（不是本任务启动的，token 只在它自己的终端里）\"\n    echo \"[dsh] 打开 http://127.0.0.1:$lp/ —— 浏览器里已有登录 cookie 就能进\"\n    echo \"      若页面提示 401：到启动它的终端复制带 token 的 URL，或先关掉它（在它自己的终端按 Ctrl+C）再重跑本任务\"\n    open_url \"http://127.0.0.1:$lp/\"\n    return 0\n  done\n  return 1\n}\n\nports=$(dsh_ports)\nif [ -n \"$ports\" ]; then\n  echo \"[dsh] 已在运行：$(echo $ports | tr \" \" \",\")\"\n  open_running $ports && exit 0\nfi\n\nif [ -n \"$(dsh_pids)\" ]; then\n  echo \"[dsh] 检测到 DSH 正在启动（第一次可能是 npx 装包，要几分钟）\"\n  echo \"[dsh] 这次不再启动第二个进程（那才会报端口被占用），等它就绪，最多 10 分钟\"\n  n=0\n  for i in $(seq 1 1200); do\n    ports=$(dsh_ports)\n    [ -n \"$ports\" ] && break\n    n=$((n + 1))\n    if [ $((n % 60)) -eq 0 ]; then echo \"[dsh] 等待中，已 $((n / 2)) 秒\"; fi\n    sleep 0.5\n  done\n  if [ -n \"$ports\" ]; then\n    open_running $ports && exit 0\n  fi\n  echo \"[dsh] 10 分钟都没有端口在监听，改为自己启动\"\nfi\n\ncmd=$(dsh_cmd) || { echo \"[dsh] 找不到可用的 dsh：先 npm install -g @deepseek-ai/dsh@<版本>，并在 ~/.cs625_local.env 写 CS625_DSH_VERSION=<版本>\"; exit 1; }\n: > \"$log\"\nver=\"\"\ncase \"$cmd\" in dsh*) ver=$(dsh --version 2>/dev/null | head -1) ;; esac\necho \"[dsh] 没在运行 → 后台启动：$cmd --port $port（日志 $log）\"\nif [ -n \"$ver\" ]; then echo \"[dsh] 运行时版本：dsh $ver\"; fi\nsetsid nohup $cmd --no-open --port \"$port\" >>\"$log\" 2>&1 < /dev/null &\nn=0\nports=\"\"\nfor i in $(seq 1 1200); do\n  ports=$(dsh_ports)\n  [ -n \"$ports\" ] && break\n  if grep -q \"EADDRINUSE\" \"$log\" 2>/dev/null; then\n    echo \"[dsh] 启动失败：端口已被别的进程占用。日志末尾：\"\n    tail -12 \"$log\"\n    echo \"[dsh] 如果刚才已经有一个实例在跑，直接重跑本任务就会复用它\"\n    exit 1\n  fi\n  n=$((n + 1))\n  if [ $((n % 60)) -eq 0 ]; then echo \"[dsh] 启动中，已 $((n / 2)) 秒（首次装包可能要几分钟）\"; fi\n  sleep 0.5\ndone\nif [ -z \"$ports\" ]; then\n  echo \"[dsh] 10 分钟没起来，日志末尾：\"\n  tail -20 \"$log\"\n  exit 1\nfi\nopen_running $ports && exit 0\nexit 1\n'",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "⑧ 收工 · 关闭所有驱动",
+      "label": "[真机] 收工关闭所有驱动",
+      "detail": "按安全顺序关闭机械臂驱动、相机与查看器进程。",
       "type": "shell",
       "command": "source scripts/source_dev_env.sh --full || exit 1; bash scripts/stop_all_drivers.sh; code=$?; if [ $code -eq 0 ]; then echo '[收工] 完成：机械臂驱动 / 相机 / 查看器 已全部关闭'; else echo \"[收工] 有残留（exit $code）：见上方列表\"; fi; exit $code",
       "problemMatcher": [],
@@ -107,90 +25,71 @@
       }
     },
     {
-      "label": "⑨ 提交前检查 · 三连",
-      "detail": "不碰机器人：pytest 离线单元测试 + 文档一致性 + 仓库治理合同，任一步失败立即停止并说明是哪一步；脚本自己加载开发环境，可在任意目录运行。只改文档时用 bash scripts/pre_commit_check.sh --fast 跳过 pytest。",
+      "label": "[真机] 切回远程重挂",
+      "detail": "示教器切本地或手拖后对齐控制器记忆并重新挂起外部控制，保留全部安全校验与四项复核。",
       "type": "shell",
-      "command": "bash scripts/pre_commit_check.sh",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/rehang_after_manual.py --apply --accept-drift",
+      "problemMatcher": []
+    },
+    {
+      "label": "[控制台] 启动统一 Web 控制台（仿真/真机共用 :7800）",
+      "detail": "统一单入口工业控制台：同页切换 MuJoCo 仿真与真机 ROS 2，内置实时三维/相机视口、六轴关节力矩急停预警、力控状态与拖拽、夹爪互锁、预设位姿维护及独立 MuJoCo Studio :8766 启停。",
+      "type": "shell",
+      "command": "bash -lc 'source scripts/source_dev_env.sh --full || exit 1; port=\"${CS625_HMI_PORT:-7800}\"; URL=\"http://127.0.0.1:$port/\"; echo \"  CS625 统一 Web 控制台: $URL\"; ( sleep 1; for o in cmd.exe xdg-open; do command -v $o >/dev/null 2>&1 || continue; if [ \"$o\" = cmd.exe ]; then ( cd /mnt/c && cmd.exe /c start \"\" \"$URL\" ) >/dev/null 2>&1 && break; else $o \"$URL\" >/dev/null 2>&1 && break; fi; done ) & exec python3 -m cs625_hmi.server --port \"$port\"'",
+      "problemMatcher": []
+    },
+    {
+      "label": "[任务] 效率主线配置检查（dry-run）",
+      "detail": "合并效率主线配置、校验环境模型并打印阶段与速度清单，不触发真机运动。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --dry-run",
+      "problemMatcher": []
+    },
+    {
+      "label": "[任务] 效率主线确认执行（真机）",
+      "detail": "带 --confirm 在真机执行效率主线（观测→精测→抓取→抬升→转运→插入→释放）。运行前确认工件在台面、周边清空且操作者在场。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/run_task.py --scope load --mode efficient --world real --confirm",
+      "problemMatcher": []
+    },
+    {
+      "label": "[任务] 效率主线断点续跑",
+      "detail": "读取 runtime/run_task_resume.json，从上次中止阶段继续执行。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; bash scripts/resume_task.sh",
+      "problemMatcher": []
+    },
+    {
+      "label": "[仿真] MuJoCo 端到端全流程离线基准",
+      "detail": "离线 MuJoCo 4.1 端到端闭环基准：顶置相机粗定位 + 腕部闭环主动观测 + 动态避障绕行 + 抓取与绕枢轴柔顺插入。",
+      "type": "shell",
+      "command": "source scripts/source_dev_env.sh --full || exit 1; MUJOCO_GL=osmesa python3 sim_mujoco/run_full_pipeline_demo.py",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "[工具] DSH 启动/打开界面",
+      "detail": "复用或启动本地 DSH Web 实例（固定版本取 ~/.cs625_local.env 的 CS625_DSH_VERSION）。",
+      "type": "shell",
+      "command": "bash -lc 'cd \"${workspaceFolder}\" || exit 1\nif [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi\n# 让 dsh 在当前 shell 的 PATH 里（不放在函数里，命令替换是子 shell，PATH 改不回来）\nif [ -s \"$HOME/.nvm/nvm.sh\" ]; then . \"$HOME/.nvm/nvm.sh\" >/dev/null 2>&1; fi\nmkdir -p runtime/logs\nlog=\"runtime/logs/dsh_web.log\"\nport=\"${CS625_DSH_PORT:-3080}\"\n\nlistening() { (exec 3<>\"/dev/tcp/127.0.0.1/$1\") 2>/dev/null; }\n\nopen_url() {\n  local url=\"$1\"\n  if grep -qi microsoft /proc/version 2>/dev/null && command -v cmd.exe >/dev/null 2>&1; then\n    ( cd /mnt/c && cmd.exe /c start \"\" \"$url\" ) >/dev/null 2>&1 && return 0\n  fi\n  if command -v xdg-open >/dev/null 2>&1; then\n    xdg-open \"$url\" >/dev/null 2>&1 && return 0\n  fi\n  echo \"  (浏览器没有自动打开，请手动复制上面的 URL)\"\n  return 1\n}\n\ntoken_url() {\n  grep -oE \"http://127\\.0\\.0\\.1:$1/\\?token=[A-Za-z0-9_-]+\" \"$log\" 2>/dev/null | tail -1\n}\n\nurl_ok() {\n  local code\n  code=$(curl -s -o /dev/null -w \"%{http_code}\" --max-time 4 \"$1\" 2>/dev/null)\n  [ \"$code\" = \"200\" ] || [ \"$code\" = \"302\" ] || [ \"$code\" = \"303\" ] || [ \"$code\" = \"304\" ]\n}\n\ndsh_cmd() {\n  local want=\"${CS625_DSH_VERSION:-}\" got=\"\"\n  if [ -s \"$HOME/.nvm/nvm.sh\" ]; then . \"$HOME/.nvm/nvm.sh\" >/dev/null 2>&1; fi\n  if command -v dsh >/dev/null 2>&1; then\n    got=$(dsh --version 2>/dev/null | head -1)\n    if [ -n \"$want\" ] && [ \"$got\" != \"$want\" ]; then\n      echo \"[dsh] 警告：全局 dsh 是 $got，固定版本是 $want（profile 插件按 $want 安装）\" >&2\n      echo \"[dsh] 对齐用：npm install -g @deepseek-ai/dsh@$want\" >&2\n    fi\n    echo \"dsh web\"\n    return 0\n  fi\n  if command -v npx >/dev/null 2>&1; then\n    if [ -n \"$want\" ]; then\n      echo \"npx -y @deepseek-ai/dsh@$want web\"\n      return 0\n    fi\n    echo \"[dsh] 没有全局 dsh，也没有固定版本；裸 npx 会被解析成 @* 而匹配不到预发布版本\" >&2\n    echo \"npx -y @deepseek-ai/dsh@latest web\"\n    return 0\n  fi\n  _np=$(ls -dt \"$HOME\"/.npm/_npx/*/node_modules/.bin/dsh 2>/dev/null | head -1)\n  if [ -n \"$_np\" ] && [ -x \"$_np\" ]; then echo \"$_np web\"; return 0; fi\n  return 1\n}\n\ndsh_pids() {\n  local p cmd\n  for p in $(pgrep -f \"dsh web\" 2>/dev/null); do\n    if [ ! -r \"/proc/$p/cmdline\" ]; then continue; fi\n    cmd=$(tr \"\\0\" \" \" < \"/proc/$p/cmdline\" 2>/dev/null)\n    case \"$cmd\" in\n      *bash*|*pgrep*|*grep*) continue ;;\n    esac\n    case \"$cmd\" in\n      *dsh*web*) echo \"$p\" ;;\n    esac\n  done\n}\n\ndsh_ports() {\n  local p et lp\n  for p in $(dsh_pids); do\n    et=$(ps -o etimes= -p \"$p\" 2>/dev/null | tr -d \" \")\n    for lp in $(ss -ltnp 2>/dev/null | grep -F \"pid=$p,\" | grep -oE \"127\\.0\\.0\\.1:[0-9]+\" | cut -d: -f2); do\n      printf \"%s %s\\n\" \"${et:-999999}\" \"$lp\"\n    done\n  done | sort -n -k1,1 | cut -d\" \" -f2\n}\n\nopen_running() {\n  local lp u\n  for lp in \"$@\"; do\n    u=$(token_url \"$lp\")\n    if [ -n \"$u\" ] && url_ok \"$u\"; then\n      echo \"[dsh] 复用本任务启动的实例 127.0.0.1:$lp\"\n      echo \"[dsh] $u\"\n      open_url \"$u\"\n      return 0\n    fi\n    echo \"[dsh] 127.0.0.1:$lp 上已有 DSH Web（不是本任务启动的，token 只在它自己的终端里）\"\n    echo \"[dsh] 打开 http://127.0.0.1:$lp/ —— 浏览器里已有登录 cookie 就能进\"\n    echo \"      若页面提示 401：到启动它的终端复制带 token 的 URL，或先关掉它（在它自己的终端按 Ctrl+C）再重跑本任务\"\n    open_url \"http://127.0.0.1:$lp/\"\n    return 0\n  done\n  return 1\n}\n\nports=$(dsh_ports)\nif [ -n \"$ports\" ]; then\n  echo \"[dsh] 已在运行：$(echo $ports | tr \" \" \",\")\"\n  open_running $ports && exit 0\nfi\n\nif [ -n \"$(dsh_pids)\" ]; then\n  echo \"[dsh] 检测到 DSH 正在启动（第一次可能是 npx 装包，要几分钟）\"\n  echo \"[dsh] 这次不再启动第二个进程（那才会报端口被占用），等它就绪，最多 10 分钟\"\n  n=0\n  for i in $(seq 1 1200); do\n    ports=$(dsh_ports)\n    [ -n \"$ports\" ] && break\n    n=$((n + 1))\n    if [ $((n % 60)) -eq 0 ]; then echo \"[dsh] 等待中，已 $((n / 2)) 秒\"; fi\n    sleep 0.5\n  done\n  if [ -n \"$ports\" ]; then\n    open_running $ports && exit 0\n  fi\n  echo \"[dsh] 10 分钟都没有端口在监听，改为自己启动\"\nfi\n\ncmd=$(dsh_cmd) || { echo \"[dsh] 找不到可用的 dsh：先 npm install -g @deepseek-ai/dsh@<版本>，并在 ~/.cs625_local.env 写 CS625_DSH_VERSION=<版本>\"; exit 1; }\n: > \"$log\"\nver=\"\"\ncase \"$cmd\" in dsh*) ver=$(dsh --version 2>/dev/null | head -1) ;; esac\necho \"[dsh] 没在运行 → 后台启动：$cmd --port $port（日志 $log）\"\nif [ -n \"$ver\" ]; then echo \"[dsh] 运行时版本：dsh $ver\"; fi\nsetsid nohup $cmd --no-open --port \"$port\" >>\"$log\" 2>&1 < /dev/null &\nn=0\nports=\"\"\nfor i in $(seq 1 1200); do\n  ports=$(dsh_ports)\n  [ -n \"$ports\" ] && break\n  if grep -q \"EADDRINUSE\" \"$log\" 2>/dev/null; then\n    echo \"[dsh] 启动失败：端口已被别的进程占用。日志末尾：\"\n    tail -12 \"$log\"\n    echo \"[dsh] 如果刚才已经有一个实例在跑，直接重跑本任务就会复用它\"\n    exit 1\n  fi\n  n=$((n + 1))\n  if [ $((n % 60)) -eq 0 ]; then echo \"[dsh] 启动中，已 $((n / 2)) 秒（首次装包可能要几分钟）\"; fi\n  sleep 0.5\ndone\nif [ -z \"$ports\" ]; then\n  echo \"[dsh] 10 分钟没起来，日志末尾：\"\n  tail -20 \"$log\"\n  exit 1\nfi\nopen_running $ports && exit 0\nexit 1\n'",
       "options": {
         "cwd": "${workspaceFolder}"
       },
       "problemMatcher": []
     },
     {
-      "label": "⑩ 续跑 · 效率入口",
+      "label": "[开发] 提交前离线全量自检",
+      "detail": "不碰机器人：pytest 离线单测 + 文档一致性 + 仓库治理合同检查（只改文档可跑 bash scripts/pre_commit_check.sh --fast）。",
       "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; bash scripts/resume_task.sh",
+      "command": "bash scripts/pre_commit_check.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
       "problemMatcher": [],
-      "detail": "从上次失败的那个阶段重试（读 runtime/run_task_resume.json）；先重挂、可选重启驱动栈"
-    },
-    {
-      "label": "⑪ 回停车位姿 · J4 安全位",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_park_pose.py --execute",
-      "problemMatcher": [],
-      "detail": "回到 j4_park_pose（J4 转轴与重力平行，断电后不摆动）；记录当前位姿用 --record"
-    },
-    {
-      "label": "⑫ 记录停车位姿",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_park_pose.py --record",
-      "problemMatcher": [],
-      "detail": "把当前六轴位姿写入 config/tasks/common.yaml 的 j4_park_pose（不动臂）"
-    },
-    {
-      "label": "⑬ 回工件粗观测位 · 效率模式起点",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_workpiece_coarse.py --execute --allow-flip",
-      "problemMatcher": [],
-      "detail": "回到 config observe.workpiece_coarse_efficient（效率模式起点）。停车位与粗观测位之间 wrist_1 天生差 94°（停车位就是为此设计的），所以内置 --allow-flip：执行前会打印六个关节角与行程，其余安全闸（关节区间、轨迹碰撞、在线看门狗、到位复核）全部保留。"
-    },
-    {
-      "label": "⑭ 切回远程后：校正记忆 + 重挂为运动中",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/rehang_after_manual.py --apply --accept-drift",
-      "problemMatcher": [],
-      "detail": "示教器切本地 / 手拖过之后的**一键真重挂**：把控制器记忆对齐到当前实测位置，再重发外部控制脚本进入 RUNNING。脚本内部仍保留全部安全检查：safety≠NORMAL 直接拒绝；校正前后采样关节角，位移 >1° 立即中止（伺服释放下坠检测）；末尾跑四项门复核。只想看状态不加 --apply 时请直接在终端运行脚本。"
-    },
-    {
-      "label": "⑮ 到插槽精观测位 · 示教 S0（不分段）",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_slot_fine.py",
-      "problemMatcher": [],
-      "detail": "到 config observe.slot_fine（= 示教 S0，离插槽 0.252 m）。默认只规划；执行请手动加 --execute。执行时带 --phase observe:slot_fine，该段在安全换位白名单里 → 安全区间内不分段（所有者 2026-11-26 批准），但工作空间/关节区间/碰撞/翻转闸/看门狗/到位复核全部保留。"
-    },
-    {
-      "label": "⑯ 回易拆装位 · 拆换夹爪/加装 KWR75",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_tool_change_pose.py --execute --max-joint-speed 0.02",
-      "group": "build",
-      "problemMatcher": [],
-      "detail": "回到 owner 于 2026-12-02 16:04 亲手摆放并记录的易拆装位（TCP [0.7906,-0.2442,0.0761]，工具 z 近竖直向下）。该段已登记为安全区间 `goto_tool_change_pose`（纯自由空间换位，不按 25° 分段）；速度 0.02 rad/s。若需重新记录当前位置，跑 `python3 scripts/goto_tool_change_pose.py --record`。"
-    },
-    {
-      "label": "⑰ 回末端工具安装位 · 加装夹爪/末端工具",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; python3 scripts/goto_tool_change_pose.py --pose-file runtime/tool_install_pose.json --execute --max-joint-speed 0.02",
-      "group": "build",
-      "problemMatcher": [],
-      "detail": "回到所有者 2026-12-13 18:06 手摆的末端工具安装位（法兰 Z 竖直向下，关节 [-2.85,-116.55,-126.47,-26.98,90.00,135.79]°）。用关节模式，不经过 TCP 工作空间闸（该姿态 TCP z 低于 tool_change 下界）。重新记录：同命令加 --record 去掉 --execute。"
-    },
-    {
-      "label": "⑱ 夹爪 · 延迟20秒闭合（取卡住的工件）",
-      "detail": "一个人操作时用：先摆好夹爪→启动→倒计时期间离开→到点**全闭到 0 mm**夹住卡住的工件。取消：Ctrl-C 或 touch runtime/gripper_close_cancel。用 pos 闭合（不是 init/close）。",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; if [ -f \"$HOME/.cs625_local.env\" ]; then . \"$HOME/.cs625_local.env\"; fi; python3 scripts/gripper_delayed_close.py --delay 20 --width 0 --unlock",
-      "problemMatcher": []
-    },
-    {
-      "label": "⑲ MuJoCo 端到端全流程演示（NBV+抓取+444.6mm导纳）",
-      "type": "shell",
-      "command": "source scripts/source_dev_env.sh --full || exit 1; MUJOCO_GL=osmesa python3 sim_mujoco/run_full_pipeline_demo.py",
-      "detail": "离线 MuJoCo 4.1 端到端验证：离位工件俯视粗定位 + 闭环 6-DOF NBV + 动态避障 + 292 mm 形锁抓取 + 444.6 mm 绕枢轴导纳插装，总耗时 <40 s。",
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated"
-      }
+      "group": "test"
     }
   ]
 }

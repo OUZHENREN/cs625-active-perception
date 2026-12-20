@@ -106,25 +106,20 @@ python3 -m cs625_hmi.server --port 7800
 
 ---
 
-## VS Code 任务（以 `.vscode/tasks.json` 为唯一权威）
+## VS Code 任务（以 `.vscode/tasks.json` 为唯一权威，共 10 项高频分组；低频维护位姿收归 Web 控制台「夹爪与维护」页）
 
-| # | 任务 | 说明 |
+| 分组 | 任务名称 | 说明 |
 |---|---|---|
-| ① | 开工 · 真机 | 驱动栈 + MoveIt + 四项门 |
-| ② | 安全模式 · 示教 | `resume_teaching.sh`（已冻结） |
-| ③ | 效率模式 · 调试 | `teaching_debug.py --interactive`（旧示教调试外壳，已冻结） |
-| ④ | `④ 统一 Web 工业控制台（HMI :7800）` | `cs625_hmi/server.py`（取代原 5 套旧 UI） |
-| ⑤ | 自检 · 离线 | pytest + 文档一致性 + 环境 |
-| ⑥ | DSH · 启动/打开界面 | 复用已在跑的 dsh web 实例 |
-| ⑦ | 相机 · 查看/换档 | `camera_view.py`（只碰相机，不碰机械臂/夹爪） |
-| ⑧ | 收工 · 关闭所有驱动 | `stop_all_drivers.sh` |
-| ⑨ | 提交前检查 · 三连 | `pre_commit_check.sh`（--fast 跳过 pytest） |
-| ⑩ | 续跑 · 效率入口 | `resume_task.sh`（读 run_task_resume.json） |
-| ⑪ | 回停车位姿 · J4 安全位 | `goto_park_pose.py --execute` |
-| ⑫ | 记录停车位姿 | `goto_park_pose.py --record` |
-| ⑬ | 回工件粗观测位 · 效率模式起点 | `goto_workpiece_coarse.py --execute` |
-| ⑭ | 切回远程后：校正记忆 + 重挂为运动中（`rehang_after_manual.py`） | 示教器切本地 + 手拖过之后的必做动作（需时带 `--apply --accept-drift`） |
-| ⑮ | 到插槽精观测位 · 示教 S0（`goto_slot_fine.py`，安全区间内不分段） | 粗→精观测换位 |
+| `[真机]` | `[真机] 开工启动驱动栈` | 驱动栈 + MoveIt + 相机 + 四项健康检查（默认构建任务） |
+| `[真机]` | `[真机] 收工关闭所有驱动` | 按顺序安全关闭驱动、相机与查看器 |
+| `[真机]` | `[真机] 切回远程重挂` | `rehang_after_manual.py --apply --accept-drift`（示教器/手拖后重挂） |
+| `[控制台]` | `[控制台] 启动统一 Web 控制台（仿真/真机共用 :7800）` | `cs625_hmi.server`（同页切换仿真/真机、实时三维视口、六轴力矩预警与 Studio :8766） |
+| `[任务]` | `[任务] 效率主线配置检查（dry-run）` | `run_task.py --scope load --mode efficient --world real --dry-run` |
+| `[任务]` | `[任务] 效率主线确认执行（真机）` | `run_task.py --scope load --mode efficient --world real --confirm` |
+| `[任务]` | `[任务] 效率主线断点续跑` | `resume_task.sh`（读取 `runtime/run_task_resume.json`） |
+| `[仿真]` | `[仿真] MuJoCo 端到端全流程离线基准` | `sim_mujoco/run_full_pipeline_demo.py` |
+| `[工具]` | `[工具] DSH 启动/打开界面` | 复用或启动本地 DSH Web 实例 |
+| `[开发]` | `[开发] 提交前离线全量自检` | `bash scripts/pre_commit_check.sh`（pytest + 文档 + 合同） |
 
 ---
 
