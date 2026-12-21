@@ -3020,6 +3020,8 @@ def main() -> int:
                              "(only after real-cell validation)")
     parser.add_argument("--allow-release", action="store_true",
                         help="required for any gripper release: owner must approve each time")
+    parser.add_argument("--nbv-mode", choices=("", "station", "fisher_local"), default="",
+                        help="NBV 选位模式：station（默认已验证站位）或 fisher_local（站位邻域 D+E Fisher 优化+自动回退）")
     args = parser.parse_args()
 
     global ALLOW_UNEVEN_CLEARANCE
@@ -3583,9 +3585,11 @@ def main() -> int:
                                          / "workpiece_zero.json")
                 current_measurement = (REPO / "runtime" / "measurements"
                                        / "workpiece_coarse.json")
+                nbv_mode = args.nbv_mode or str(getattr(cfg, "nbv_mode", "") or "station")
                 station_cmd = [sys.executable, "-u",
                                str(REPO / "scripts" / "nbv_from_reference.py"),
                                "--auto-station",
+                               "--nbv-mode", nbv_mode,
                                "--reference-measurement", str(reference_measurement),
                                "--current-measurement", str(current_measurement)]
                 if plan_only:

@@ -11,10 +11,10 @@
 | 模块 | 已在 MuJoCo / C++17 实测通过 | 上机时仍需在物理现场确认 |
 |---|---|---|
 | 形锁抓持（9.85 kg） | 外撑 240→292 mm 抬升，补齐 `tool0` 电机保护座碰撞体与预抓取工具 +X 10 mm 错位防碰（下降余量 +10.84 mm、抓取余量 +2.35 mm、零干涉），持件重力前馈将 9.85 kg 提举臂端下垂由 12.77 mm 压至 0.16 mm（KWR75 增量力 96.61 N） | 新夹爪实机开合跨距重复性与向下脱座余量 |
-| 绕枢轴 444.6 mm 导纳插装 | 高刚度铝合金插槽（`solref=0.0012, impratio=20`，静压入 0.002 mm）**真实 −10° 斜向插入 + 槽底锁 X/Y 纯 +10° 绕枢轴转正**（及对称 −10° 倒序斜拔取出）：24 核 N=30 标准集开环垂直 A1 0/30、开环斜插 A2 26/30，解析导纳 B 与 `B_klat0` 均达 **30/30（100.0%，峰值 Fz 22.8 N、终态倾角 0.001°、转正段 Δcorr_x=0.00 mm）**；第 5.5 节 3 种子无源 MLP 变阻尼 `C_RL` 达 **30/30（14.37 s，提速 22.4%）**，并在未知底面 `±4 mm` + 高摩擦 + 60 ms 延迟恶劣集将成功率由 B 的 28/30 推升至 **30/30（100.0%）**、底面误差由 1.606 mm 压至 0.064 mm、侧向力 Fy 由 13.30 N 压至 4.65 N、最坏峰值 Fz 由 40.53 N 压至 33.87 N | 真机控制环实测延迟与铝槽薄壁接触刚度 $k_c$（运行 `scripts/ft_latency_probe.py --apply` 与 `scripts/ft_contact_test.py`） |
-| 效率模式阶梯提速 | `0.10 → 0.20 → 0.35 → 0.50 → 0.70 rad/s` 长距离转运全部通过 `real_strict` 限位/无翻腕/零碰撞复筛，2.03 s 完成跨桌转运；16 组真机实拍工件位姿（`−34.1°..+33.5°`）批量回放 **16/16 全通过**（零保护座碰撞、倾角 0.00°）；装入+对称 −10° 斜拔取出完整双循环 91.86 s | 实机在 16.259 kg 满载下的惯性启停抑振与关节力矩峰值，必须按档位逐级放开 |
-| 双相机闭环 NBV | 升级 48×36 角向 Z-buffer 自遮挡/环境遮挡预测 + 物理尺度归一化 D+E 最优 Fisher（直击最弱特征向量 `v_min` + Top-2 局部连续精调）+ 平移优先腕部保护代价（`w=[1,1,1,3,5,6]`）：2 视角 4.3–5.6 s 收敛（标准集 0.75–0.78 mm、200 mm/±45° 自由摆放 0.70 mm 胜过固定表 0.78 mm、前向遮挡压测 0.54 mm 全场最优），全部场景 `real_strict` 100% 通过 | 顶置 2.8 mm 110° 无畸变 USB 相机吊装与双相机共拍标定板（`scripts/calibrate_overhead_usb.py`）；PS800-E1 实测点云配准复核 |
-| C++17 实时节点 | 导纳步长 `p50 = 0.08 µs, p99 = 0.11 µs`（1:1 同步 −10° 斜向插入、槽底锁定 X/Y 纯 +10° 绕枢轴转正、半隐式欧拉与 0.432 m 自主探底 Z 卸力，FK 对齐 0.00875 mm）、KWR75 10 万帧 1.62 ms、真实 k-NN PCA 法向 CAD-ICP 4.48 ms | 接通真机串口 `/dev/ttyUSB0`、`/compute_ik`、`/check_state_validity` 与 `/scaled_joint_trajectory_controller` 联调 |
+| 绕枢轴 444.6 mm 导纳插装 | 高刚度铝合金四机制真实插槽（底部 `Ø26.2 mm` 双滚轮 + 左右 `12.62°/5.004°` 收敛楔形导槽 + 底部滚轮枢轴窝 + 中部限位凸耳与插槽上滚轮互锁 + 下侧斜坡限位 + 槽口 Y 倒角；`solref=0.0012, impratio=20`），0° 竖直上拔被上滚轮物理锁死（抬升 5.89 mm、反力 694 N，1:1 复现手册 #72）；6-DOF 滚轮轴水平对称导纳（`X/Y/Z(K_z=0)/Rx/Ry/Rz`）：N=30 标准集 `A1` 0/30、`A2` 26/30、`B/B_klat0` **30/30**（`Fz=22.4 N, Fy=2.9 N, t=18.5 s`）、`C_RL` **30/30**（`Fz=22.7 N, t=14.5 s`，提速 21.6%）；未知底面 `±4 mm` + `μ=0.26` + `60 ms` 延迟恶劣集 `B` 与 `C_RL` 均达 **30/30（100.0%，0 中止）**（`C_RL` `15.28 s` 提速 19.9%、最坏峰值 Fz 39.9 N < B 的 40.5 N） | 真机控制环实测延迟与铝槽薄壁接触刚度 $k_c$（运行 `scripts/ft_latency_probe.py --apply` 与 `scripts/ft_contact_test.py`） |
+| 效率模式阶梯提速 | `0.10 → 0.20 → 0.35 → 0.50 → 0.70 rad/s` 长距离转运全部通过 `real_strict` 限位/无翻腕/零碰撞复筛，2.03 s 完成跨桌转运；16 组真机实拍工件位姿（`−34.1°..+33.5°`）批量回放 **16/16 全通过**（零保护座碰撞、倾角 0.00°）；装入+对称 −10° 斜拔取出完整双循环 94.39 s | 实机在 16.259 kg 满载下的惯性启停抑振与关节力矩峰值，必须按档位逐级放开 |
+| 双相机闭环 NBV 与真机局部 Fisher 模式 | 48×36 角向 Z-buffer 自遮挡/环境遮挡预测 + 物理尺度归一化 D+E 最优 Fisher（直击最弱特征向量 `v_min` + Top-2 局部连续精调）+ 平移优先腕部保护代价（`w=[1,1,1,3,5,6]`）：2 视角 4.3–5.6 s 收敛（0.54–0.75 mm，`real_strict` 100% 通过）；真机 `run_task.py / run_pick_and_place.py / nbv_from_reference.py` 已接入 `--nbv-mode {station,fisher_local}`（默认 `station`，`fisher_local` 0.32 s 在站位 ±180 mm / 腕部 ≤30° 内寻优，实拍 `eff2_coarse.json` 获 `Δlogdet=+0.736`、`λ_min ×1.19`，规划失败自动回退已验证站位） | 顶置 2.8 mm 110° 无畸变 USB 相机吊装与双相机共拍标定板（`scripts/calibrate_overhead_usb.py`）；真机先用 `--nbv-mode fisher_local --plan-only` 对比站位与优化视角后再上臂 |
+| C++17 实时节点 | 导纳步长 `p50 = 0.118 µs, p99 = 0.126 µs`（1:1 同步 6-DOF 滚轮轴水平对称柔顺、防早转正互锁 `depth<432 mm -> tilt≤-6.5°`、精确 `R_tcp_slot` 旋转映射与入口倒角柔顺权重，Release 断言全通，FK 对齐 0.00875 mm）、KWR75 10 万帧 1.54 ms、真实 k-NN PCA 法向 CAD-ICP 4.32 ms | 接通真机串口 `/dev/ttyUSB0`、`/compute_ik`、`/check_state_validity` 与 `/scaled_joint_trajectory_controller` 联调 |
 | 空载柔顺拖拽 | MuJoCo 零漂移（0.0 mm）、随动 118.5 mm、硬限速 ≤0.08 m/s、虚拟墙限幅、带件拒动 | 官方 `freedrive_controller` 与 KWR75 实时导纳拖拽空载手感验收 |
 
 ---
@@ -181,8 +181,10 @@ python3 scripts/ft_contact_test.py --profile identify
 source scripts/source_dev_env.sh --full
 python3 scripts/run_task.py --scope load --mode efficient --world real --dry-run
 python3 scripts/run_task.py --scope load --mode efficient --world real --plan-only
+# 可选：离线/纯规划对比局部 Fisher NBV 与已验证站位（含自动回退站位，不动臂）
+python3 scripts/run_task.py --scope load --mode efficient --world real --nbv-mode fisher_local --plan-only
 ```
-- **验收**：确认粗观测仅拍一次（已删除重复 `measure:workpiece_coarse`，节省 30–46 s）；核对 `pre_insert / insert / straighten` 均由实时 `slot_origin` 推导且 3 次规划落点重复性 `< 1 mm`、六轴无翻腕且全在安全限位内。
+- **验收**：确认粗观测仅拍一次（已删除重复 `measure:workpiece_coarse`，节省 30–46 s）；核对 `pre_insert / insert / straighten` 均由实时 `slot_origin` 推导且 3 次规划落点重复性 `< 1 mm`、六轴无翻腕且全在安全限位内；开启 `--nbv-mode fisher_local` 时核对输出 `ΔTCP ≤ 180 mm`、`ΔJ5/6 ≤ 30°` 与 `λ_min` 提升，若 MoveIt 规划未过会自动回退已验证站位。
 
 ### 第 4 步：空载柔顺拖拽验收（强制空载 `6.409 kg`、夹爪 `≤ 245 mm`）
 ```bash

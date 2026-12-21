@@ -278,13 +278,21 @@ struct PivotAdmittanceConfig {
   Vec3 M_xyz{8.0, 8.0, 10.0};
   Vec3 B_xyz{450.0, 380.0, 500.0};
   Vec3 K_xyz{0.0, 0.0, 0.0};         // K_z = 0 strictly; K_lat = 0 optimal from MuJoCo N=30 ablation!
+  double M_rx = 3.0;
+  double B_rx = 160.0;
+  double K_rx = 35.0;
+  double max_corr_rx_deg = 1.2;
   double M_ry = 0.45;
   double B_ry = 18.0;
   double K_ry = 12.0;
+  double M_rz = 2.0;
+  double B_rz = 90.0;
+  double K_rz = 25.0;
+  double max_corr_rz_deg = 1.5;
   double desired_fz_n = 6.0;
   double deadband_f_n = 1.8;
   double deadband_m_nm = 0.25;
-  double max_corr_x_m = 0.005;       // +5 mm max +X into back datum (prevents runaway slide!)
+  double max_corr_x_m = 0.0035;      // +3.5 mm max +X into back datum (prevents overshoot into vertical back wall!)
   double max_corr_x_neg_m = 0.011;   // -11 mm max -X away from vertical back wall
   double max_corr_y_m = 0.008;
   double max_corr_ry_deg = 5.0;
@@ -372,7 +380,8 @@ class PivotAdmittanceCore {
     PivotAdmittanceOutput out;
     if (overforce_count_ >= cfg_.abort_hold_steps) {
       state_ = ContactState::JAM_ABORT;
-      compose_tcp(depth_m_, tilt_deg_, e_xyz_, out.target_tcp_pos, out.target_tcp_rot);
+      compose_tcp(depth_m_, tilt_deg_, e_xyz_, e_rz_ / RealSafetyLimits::kDegToRad, e_rx_ / RealSafetyLimits::kDegToRad,
+                out.target_tcp_pos, out.target_tcp_rot);
       out.state = state_;
       out.contact_class = "JAM_ABORT";
       out.depth_m = depth_m_;
@@ -388,8 +397,10 @@ class PivotAdmittanceCore {
     const double alpha_b = std::clamp(damping_scale, 0.35, 3.00);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
     const double fy = deadband(f_slot.y(), cfg_.deadband_f_n);
+    const double mx = deadband(m_slot.x(), cfg_.deadband_m_nm);
     const double my = deadband(m_slot.y(), cfg_.deadband_m_nm);
-    const double blend = std::clamp(depth_m_ / std::max(cfg_.vision_blend_end_m, 1e-4), 0.35, 1.0);
+    const double mz = deadband(m_slot.z(), cfg_.deadband_m_nm);
+    const double blend = std::clamp(depth_m_ / std::max(cfg_.vision_blend_end_m, 1e-4), 0.75, 1.0);
 
     // During STRAIGHTEN/SEATED, lock lateral X/Y 100% (ZERO horizontal translation inside slot!)
     // so the workpiece executes a PURE +10.0 deg rotation strictly around the locked bottom pivot!
@@ -409,11 +420,29 @@ class PivotAdmittanceCore {
       e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
     }
 
+    const bool in_str = (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED);
+    const double mn_rx = blend * mx - cfg_.K_rx * e_rx_;
+    const double brx_e = cfg_.B_rx * alpha_b * (in_str ? 1.6 : 1.0);
+    const double rx_v_cap = in_str ? 0.05 : 0.12;
+    v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -rx_v_cap, rx_v_cap);
+    const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
+    e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
+
     const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
     const double bry_e = cfg_.B_ry * alpha_b;
     v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
     const double max_ry_rad = std::min(cfg_.max_corr_ry_deg, max_rotational_play_deg(depth_m_)) * RealSafetyLimits::kDegToRad;
     e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
+
+    if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+      v_rz_ = 0.0;
+    } else {
+      const double mn_rz = blend * mz - cfg_.K_rz * e_rz_;
+      const double brz_e = cfg_.B_rz * alpha_b;
+      v_rz_ = std::clamp((v_rz_ + (mn_rz / cfg_.M_rz) * dt) / (1.0 + (brz_e / cfg_.M_rz) * dt), -0.25, 0.25);
+      const double max_rz_rad = cfg_.max_corr_rz_deg * RealSafetyLimits::kDegToRad;
+      e_rz_ = std::clamp(e_rz_ + v_rz_ * dt, -max_rz_rad, max_rz_rad);
+    }
 
     // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
     auto step_axial_relief = [&]() {
@@ -434,7 +463,9 @@ class PivotAdmittanceCore {
         state_ = ContactState::WEDGE_SLIDE;
       }
 
-      const bool tactile_hit = (depth_m_ >= cfg_.bottom_depth_min_m && fz_up >= cfg_.bottom_fz_trigger_n);
+      const bool tactile_floor_hit = (depth_m_ >= cfg_.bottom_depth_min_m && fz_up >= cfg_.bottom_fz_trigger_n);
+      const bool tactile_pocket_hit = (depth_m_ >= (cfg_.bottom_depth_min_m + 0.004) && fz_up >= 10.5 && std::abs(f_slot.x()) >= 5.0);
+      const bool tactile_hit = tactile_floor_hit || tactile_pocket_hit;
       if (tactile_hit || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
         if (fz_up > cfg_.fz_seat_target_n + 4.0) step_axial_relief();
         if (++bottom_hold_ >= 3 || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
@@ -454,9 +485,11 @@ class PivotAdmittanceCore {
         if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
         depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
       }
+      // Anti-early-straighten interlock: keep tilt <= -6.5 deg until depth >= 432 mm so middle lugs clear upper rollers!
+      const double max_allowed_tilt = (depth_m_ < cfg_.bottom_depth_min_m) ? -6.5 : 1.5;
       tilt_deg_ = std::clamp(
           nominal_tilt_deg(depth_m_) + e_ry_ / RealSafetyLimits::kDegToRad,
-          cfg_.entry_tilt_deg - 2.0, 1.5);
+          cfg_.entry_tilt_deg - 2.0, max_allowed_tilt);
     } else if (state_ == ContactState::STRAIGHTEN) {
       step_axial_relief();
       if (straighten_progress_ < 1.0) {
@@ -483,7 +516,8 @@ class PivotAdmittanceCore {
       out.done = true;
     }
 
-    compose_tcp(depth_m_, tilt_deg_, e_xyz_, out.target_tcp_pos, out.target_tcp_rot);
+    compose_tcp(depth_m_, tilt_deg_, e_xyz_, e_rz_ / RealSafetyLimits::kDegToRad, e_rx_ / RealSafetyLimits::kDegToRad,
+                out.target_tcp_pos, out.target_tcp_rot);
     out.state = state_;
     const double f_lat = std::hypot(f_slot.x(), f_slot.y());
     if (state_ == ContactState::BOTTOM_CONTACT || state_ == ContactState::Y_RELIEF ||
@@ -509,7 +543,7 @@ class PivotAdmittanceCore {
   }
 
   void compose_tcp(double depth_m, double tilt_deg, const Vec3& corr_slot,
-                   Vec3& pos_out, Mat3& rot_out) const {
+                   double yaw_deg, double roll_deg, Vec3& pos_out, Mat3& rot_out) const {
     Mat4 T_base = Mat4::Identity();
     T_base.block<3, 3>(0, 0) = str_tcp_rot_;
     const double rem_z = cfg_.stroke_m - depth_m;
@@ -518,11 +552,23 @@ class PivotAdmittanceCore {
     T_base.block<3, 1>(0, 3) = str_tcp_pos_ + slot_rot_ * shift;
 
     Mat4 R_tilt = Mat4::Identity();
-    const double rad = tilt_deg * RealSafetyLimits::kDegToRad;
-    R_tilt.block<3, 3>(0, 0) = Eigen::AngleAxisd(rad, Vec3::UnitY()).toRotationMatrix();
+    const double rad_x = roll_deg * RealSafetyLimits::kDegToRad;
+    const double rad_y = tilt_deg * RealSafetyLimits::kDegToRad;
+    const double rad_z = yaw_deg * RealSafetyLimits::kDegToRad;
+    const Mat3 R_slot_rot =
+        Eigen::AngleAxisd(rad_z, Vec3::UnitZ()).toRotationMatrix() *
+        Eigen::AngleAxisd(rad_x, Vec3::UnitX()).toRotationMatrix() *
+        Eigen::AngleAxisd(rad_y, Vec3::UnitY()).toRotationMatrix();
+    const Mat3 R_tcp_slot = str_tcp_rot_.transpose() * slot_rot_;
+    R_tilt.block<3, 3>(0, 0) = R_tcp_slot * R_slot_rot * R_tcp_slot.transpose();
     const Mat4 T_cmd = T_base * T_tcp_piv_ * R_tilt * T_piv_tcp_;
     pos_out = T_cmd.block<3, 1>(0, 3);
     rot_out = T_cmd.block<3, 3>(0, 0);
+  }
+
+  void compose_tcp(double depth_m, double tilt_deg, const Vec3& corr_slot,
+                   Vec3& pos_out, Mat3& rot_out) const {
+    compose_tcp(depth_m, tilt_deg, corr_slot, 0.0, 0.0, pos_out, rot_out);
   }
 
   PivotAdmittanceConfig cfg_;
@@ -538,8 +584,12 @@ class PivotAdmittanceCore {
   double tilt_deg_ = -10.0;
   Vec3 e_xyz_ = Vec3::Zero();
   Vec3 v_xyz_ = Vec3::Zero();
+  double e_rx_ = 0.0;
+  double v_rx_ = 0.0;
   double e_ry_ = 0.0;
   double v_ry_ = 0.0;
+  double e_rz_ = 0.0;
+  double v_rz_ = 0.0;
   int overforce_count_ = 0;
   int bottom_hold_ = 0;
   int flat_settle_steps_ = 0;

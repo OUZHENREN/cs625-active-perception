@@ -319,6 +319,9 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
         command += ["--start-joints", start_joints]
     if getattr(args, "allow_release", False):
         command.append("--allow-release")
+    nbv_mode = getattr(args, "nbv_mode", "station")
+    if nbv_mode and nbv_mode != "station":
+        command += ["--nbv-mode", nbv_mode]
     return command
 
 
@@ -360,6 +363,10 @@ def main() -> int:
                              "real run (--confirm) is recorded: 20 Hz timeseries, phase "
                              "markers, camera frames, then trimmed and archived to "
                              "~/cs625_experiment_archive with an index line.")
+    parser.add_argument("--nbv-mode", default="station",
+                        choices=("station", "fisher_local"),
+                        help="NBV 选位模式：station = 已验证预教站位（默认）；"
+                             "fisher_local = 站位邻域 Z-buffer D+E Fisher 局部最优（含自动回退站位）")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -373,12 +380,13 @@ def main() -> int:
         merged.update(yaml.safe_load(overlay_path.read_text(encoding="utf-8")))
     merged = merge_configs(merged, mode_cfg)
     merged["world"] = args.world
+    merged["nbv_mode"] = args.nbv_mode
     effective = write_effective(args.scope, args.mode, merged)
 
     model_path = pathlib.Path(args.model) if args.model else latest_model_path()
     ok, reasons, model = check_environment(merged, model_path)
 
-    print(f"scope={args.scope} mode={args.mode} world={args.world} "
+    print(f"scope={args.scope} mode={args.mode} world={args.world} nbv_mode={args.nbv_mode} "
           f"flow(s)={scope_steps(args.scope)}")
     print(f"effective config : {effective}")
     print(f"control action   : {merged.get('action', '/arm_controller/follow_joint_trajectory')}")

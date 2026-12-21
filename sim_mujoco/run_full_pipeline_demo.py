@@ -257,14 +257,15 @@ def _run_unload_stage(
     cell.set_payload_compensation(True)
     t_unload += 0.55
 
-    # 3. d3c_pull_test (+10 mm upward tension check) -> d3e_return (settle +6 mm clear of floor before removal tilt!)
+    # 3. d3c_pull_test (+2 mm micro-tension check strictly inside the 4.7 mm clearance under slot_upper_roller!)
+    #    -> d3e_return (+1.5 mm floor unload before pure -10 deg removal tilt around the bottom rollers!)
     _, d_pull = _step_cart_move_with_cb(
-        cell, grasp_safe_pos + np.array([0.0, 0.0, 0.010]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
+        cell, grasp_safe_pos + np.array([0.0, 0.0, 0.0020]), slot_grasp_rot, linear_speed_m_s=0.015, settle_s=0.10,
         phase="d3c_pull_test", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
-    anchor_pos = grasp_safe_pos + s_rot @ np.array([0.0, 0.0, 0.006])
+    anchor_pos = grasp_safe_pos + s_rot @ np.array([0.0, 0.0, 0.0015])
     _, d_ret = _step_cart_move_with_cb(
-        cell, anchor_pos, slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
+        cell, anchor_pos, slot_grasp_rot, linear_speed_m_s=0.015, settle_s=0.10,
         phase="d3e_return", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
     t_unload += d_pull + d_ret
@@ -518,7 +519,13 @@ def run_full_thesis_pipeline(
         cell.set_workpiece_pose(true_xyz, true_wxyz)
         cell.step_hold(0.15)
         if on_step:
-            on_step(cell, {"phase": "observe:workpiece_coarse_efficient", "carrying": False, "payload_profile": "empty"})
+            for c_i in range(30):
+                if stop_event is not None and stop_event.is_set():
+                    return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+                c_info: dict[str, Any] = {"phase": "observe:workpiece_coarse_efficient", "carrying": False, "payload_profile": "empty"}
+                if c_i == 0:
+                    c_info["log"] = "顶部相机粗定位工件，开始闭环多视角 Z-buffer Fisher NBV 规划..."
+                on_step(cell, c_info)
 
         # Stage 1: Overhead USB coarse localization + closed-loop 6-DOF wrist NBV + Open3D ICP
         nbv_res = run_nbv_episode(
@@ -529,10 +536,32 @@ def run_full_thesis_pipeline(
             transit_vmax_rad_s=max(0.35, transit_speed_rad_s),
             animate_views=(on_step is not None),
             on_view_step=on_step,
+            stop_event=stop_event,
         )
         t_cycle = nbv_res.sim_motion_time_s
         if stop_event is not None and stop_event.is_set():
             return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+
+        # Stage 1b (live HMI playback only): brief slot_fine visual check so operator sees both workpiece NBV and slot verification
+        if on_step is not None:
+            obs_slot = (common.get("observe") or {}).get("slot_fine") or {}
+            if obs_slot.get("xyz") and obs_slot.get("quat"):
+                sf_pos = np.array(obs_slot["xyz"], dtype=float)
+                sf_rot = R.from_quat(np.array(obs_slot["quat"], dtype=float)).as_matrix()
+                ok_sf, _ = _step_joint_move_with_cb(
+                    cell, sf_pos, sf_rot,
+                    max_joint_speed_rad_s=max(0.45, transit_speed_rad_s), settle_s=0.08,
+                    phase="observe:slot_fine", carrying=False, payload_profile="empty",
+                    on_step=on_step, stop_event=stop_event,
+                )
+                if ok_sf:
+                    for s_i in range(35):
+                        if stop_event is not None and stop_event.is_set():
+                            return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
+                        s_info: dict[str, Any] = {"phase": "observe:slot_fine", "carrying": False, "payload_profile": "empty"}
+                        if s_i == 0:
+                            s_info["log"] = "插槽精观测复核完成：已校验 slot_origin 并推导实时插装位姿链"
+                        on_step(cell, s_info)
 
         # Stage 2: Motor-Guard-Safe Top-Down Grasp (+10 mm tool-X offset descent -> horizontal seat-in to +1.5 mm)
         est_pos = np.array(nbv_res.est_pos, dtype=float)

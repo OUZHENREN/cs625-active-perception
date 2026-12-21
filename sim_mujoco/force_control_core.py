@@ -156,14 +156,22 @@ class PivotAdmittanceParams:
     B_xyz: tuple[float, float, float] = (450.0, 380.0, 500.0)
     K_xyz: tuple[float, float, float] = (120.0, 100.0, 0.0)   # K_z = 0!
     k_lat_zero: bool = False              # Ablation switch: set K_x = K_y = 0
+    M_rx: float = 3.0
+    B_rx: float = 160.0
+    K_rx: float = 35.0
+    max_corr_rx_deg: float = 1.2          # +-1.2 deg critically-damped roll leveling (Nyquist-safe under 40-60 ms delay!)
     M_ry: float = 0.45
     B_ry: float = 18.0
     K_ry: float = 12.0
+    M_rz: float = 2.0
+    B_rz: float = 90.0
+    K_rz: float = 25.0
+    max_corr_rz_deg: float = 1.5          # +-1.5 deg critically-damped yaw alignment so dual rollers stay symmetric!
     # Safety & compliance bounds
     desired_fz_n: float = 6.0             # gentle downward seating contact bias (N)
     deadband_f_n: float = 1.8
     deadband_m_nm: float = 0.25
-    max_corr_x_m: float = 0.0050          # +5.0 mm max +X into back datum (prevents runaway slide!)
+    max_corr_x_m: float = 0.0035          # +3.5 mm max +X into back datum (prevents overshoot into vertical back wall!)
     max_corr_x_neg_m: float = 0.0110      # -11.0 mm max -X away from vertical back wall during tilted descent
     max_corr_y_m: float = 0.0080          # +-8.0 mm lateral Y compliance clamp
     max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
@@ -238,6 +246,8 @@ class PivotAdmittanceController:
         self.T_straighten[:3, :3] = self.str_tcp_rot
         self.T_straighten[:3, 3] = self.str_tcp_pos
         self.piv_bottom_world = (self.T_straighten @ self.T_tcp_piv)[:3, 3]
+        # Exact frame map R_tcp_slot = str_tcp_rot^T @ slot_rot so slot-frame (rx, ry, rz) never flip sign!
+        self.R_tcp_slot = self.str_tcp_rot.T @ self.slot_rot
 
         # Insertion axis is world -Z (slot channel vertical axis); compute nominal vertical depth
         self.z_start_piv = float(self.piv_bottom_world[2] + self.p.stroke_m)
@@ -249,8 +259,12 @@ class PivotAdmittanceController:
         self.discovered_bottom_depth_m = 0.0
         self.e_xyz = np.zeros(3, dtype=float)   # compliance offset in slot frame (m)
         self.v_xyz = np.zeros(3, dtype=float)
+        self.e_rx = 0.0                         # roll leveling compliance around slot X (rad, keeps roller axle horizontal!)
+        self.v_rx = 0.0
         self.e_ry = 0.0                         # angular compliance around pivot Y (rad)
         self.v_ry = 0.0
+        self.e_rz = 0.0                         # yaw compliance around vertical slot Z (rad, dual-roller alignment!)
+        self.v_rz = 0.0
         self.tilt_deg = self.p.entry_tilt_deg
         self.last_damping_scale = 1.0
         self.last_alpha_vec = np.ones(3, dtype=float)   # (alpha_xy, alpha_z, alpha_ry)
@@ -276,7 +290,14 @@ class PivotAdmittanceController:
         u = float(np.clip(depth_m / max(self.p.stroke_m, 1e-4), 0.0, 1.0))
         return float(3.5 - 2.0 * u)
 
-    def _compose_tcp_from_pivot(self, depth_m: float, tilt_deg: float, corr_slot_xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _compose_tcp_from_pivot(
+        self,
+        depth_m: float,
+        tilt_deg: float,
+        corr_slot_xyz: np.ndarray,
+        yaw_deg: float = 0.0,
+        roll_deg: float = 0.0,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Compute TCP pose along the TRUE -10 deg inclined baseline axis + pure rotation about workpiece pivot.
 
         At depth_m = 0 -> pivot sits at (-stroke*tan(10°), 0, +stroke) above straighten pivot (pre_insert).
@@ -291,9 +312,16 @@ class PivotAdmittanceController:
         slot_shift = np.array([rem_x + corr_slot_xyz[0], corr_slot_xyz[1], rem_z + corr_slot_xyz[2]])
         T_base[:3, 3] = self.str_tcp_pos + self.slot_rot @ slot_shift
 
-        # Conjugate pure rotation around workpiece rotation pivot (-46, 0, 375.5) mm -> pivot stays 100% stationary!
+        # Conjugate rotation around workpiece bottom-roller pivot (-46, 0, 375.5) mm -> roller axle stays stationary!
+        # Map slot-frame (rx, ry, rz) into TCP frame via R_tcp_slot so all 3 rotational compliance axes have exact
+        # negative-feedback passivity (avoids TCP diag(-1,+1,-1) sign inversion on X and Z!).
+        R_slot_rot = (
+            R.from_euler("z", yaw_deg, degrees=True).as_matrix()
+            @ R.from_euler("x", roll_deg, degrees=True).as_matrix()
+            @ R.from_euler("y", tilt_deg, degrees=True).as_matrix()
+        )
         R_tilt = np.eye(4)
-        R_tilt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
+        R_tilt[:3, :3] = self.R_tcp_slot @ R_slot_rot @ self.R_tcp_slot.T
         T_cmd = T_base @ self.T_tcp_piv @ R_tilt @ self.T_piv_tcp
         return T_cmd[:3, 3].copy(), T_cmd[:3, :3].copy()
 
@@ -329,7 +357,11 @@ class PivotAdmittanceController:
 
         if self._overforce_count >= self.p.abort_hold_steps:
             self.state = ContactState.JAM_ABORT
-            pos, rot = self._compose_tcp_from_pivot(self.depth_m, self.tilt_deg, self.e_xyz)
+            pos, rot = self._compose_tcp_from_pivot(
+            self.depth_m, self.tilt_deg, self.e_xyz,
+            yaw_deg=math.degrees(self.e_rz),
+            roll_deg=math.degrees(self.e_rx),
+        )
             return AdmittanceStepOutput(
                 target_tcp_pos=pos,
                 target_tcp_rot=rot,
@@ -395,10 +427,12 @@ class PivotAdmittanceController:
         fx = self._deadband(float(f_slot[0]), self.p.deadband_f_n)
         fy = self._deadband(float(f_slot[1]), self.p.deadband_f_n)
         fz = self._deadband(float(f_slot[2]), self.p.deadband_f_n)
+        mx = self._deadband(float(m_slot[0]), self.p.deadband_m_nm)
         my = self._deadband(float(m_slot[1]), self.p.deadband_m_nm)
+        mz = self._deadband(float(m_slot[2]), self.p.deadband_m_nm)
 
-        # 4. Vision -> force compliance blending in top 0-80 mm
-        blend = float(np.clip(self.depth_m / max(self.p.vision_blend_end_m, 1e-4), 0.35, 1.0))
+        # 4. Vision -> force compliance blending in top 0-80 mm (0.75 floor keeps entry chamfer centering responsive!)
+        blend = float(np.clip(self.depth_m / max(self.p.vision_blend_end_m, 1e-4), 0.75, 1.0))
 
         # 5. Lateral (X, Y) and rotational (Ry around pivot) admittance integration (multi-axis damping!)
         M_x, M_y, M_z = self.p.M_xyz
@@ -424,13 +458,32 @@ class PivotAdmittanceController:
             self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
             self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, -self.p.max_corr_y_m, self.p.max_corr_y_m))
 
-        # Pivot rotational admittance (M_ry ddot_e + B_ry dot_e + K_ry e = m_pivot_y, semi-implicit damping!)
-        # Allowable play narrows smoothly with depth down to +-1.5 deg at bottom (Manual §23 ②).
+        # Full 3-axis rotational admittance around bottom dual-roller axle:
+        #   - Rx (roll around slot X): critically-damped leveling keeping dual-roller axle horizontal (extra damped in STRAIGHTEN!).
+        #   - Ry (pitch around roller axle): aligns workpiece tilt smoothly with side wedge groove slope!
+        #   - Rz (yaw around vertical axis): keeps left/right rollers symmetric fore/aft (locked during STRAIGHTEN!).
+        rx_damp_mult = 1.6 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 1.0
+        rx_v_cap = 0.05 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 0.12
+        B_rx = self.p.B_rx * a_ry * rx_damp_mult
+        m_net_rx = blend * mx - self.p.K_rx * self.e_rx
+        self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -rx_v_cap, rx_v_cap))
+        max_rx_rad = math.radians(self.p.max_corr_rx_deg)
+        self.e_rx = float(np.clip(self.e_rx + self.v_rx * dt, -max_rx_rad, max_rx_rad))
+
         B_ry = self.p.B_ry * a_ry
         m_net_ry = blend * my - self.p.K_ry * self.e_ry
         self.v_ry = float(np.clip((self.v_ry + (m_net_ry / self.p.M_ry) * dt) / (1.0 + (B_ry / self.p.M_ry) * dt), -0.35, 0.35))
         max_ry_rad = math.radians(min(self.p.max_corr_ry_deg, self.max_rotational_play_deg(self.depth_m)))
         self.e_ry = float(np.clip(self.e_ry + self.v_ry * dt, -max_ry_rad, max_ry_rad))
+
+        if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
+            self.v_rz = 0.0
+        else:
+            B_rz = self.p.B_rz * a_ry
+            m_net_rz = blend * mz - self.p.K_rz * self.e_rz
+            self.v_rz = float(np.clip((self.v_rz + (m_net_rz / self.p.M_rz) * dt) / (1.0 + (B_rz / self.p.M_rz) * dt), -0.25, 0.25))
+            max_rz_rad = math.radians(self.p.max_corr_rz_deg)
+            self.e_rz = float(np.clip(self.e_rz + self.v_rz * dt, -max_rz_rad, max_rz_rad))
 
         # Helper: K_z = 0 axial force-regulated Z relief on rigid aluminum floor during BOTTOM_CONTACT/Y_RELIEF/STRAIGHTEN!
         # Regulates upward floor reaction f_slot[2] smoothly around fz_seat_target_n (~8 N), so rotating -1.5 -> 0 deg
@@ -455,10 +508,12 @@ class PivotAdmittanceController:
                 self.state = ContactState.WEDGE_SLIDE
 
             # Autonomous tactile bottom discovery (NO hardcoded nominal floor depth!):
-            # Trigger ONLY when near bottom zone (>= 432 mm, excluding mid-channel wall friction at ~407 mm)
-            # AND positive upward floor reaction f_slot[2] >= bottom_fz_trigger_n is sustained,
-            # OR safety search limit max_search_depth_m is reached.
-            tactile_hit = self.depth_m >= self.p.bottom_depth_min_m and fz_up_signed >= self.p.bottom_fz_trigger_n
+            # Recognizes BOTH direct aluminum floor reaction (+Fz >= bottom_fz_trigger_n) AND simultaneous
+            # dual-roller pocket + lower-ramp arrival (+Fz >= 10.5 N & |Fx| >= 5.0 N in bottom zone >= 436 mm),
+            # while strictly blocking STRAIGHTEN while depth < 432 mm so middle lugs clear slot upper rollers!
+            tactile_floor_hit = self.depth_m >= self.p.bottom_depth_min_m and fz_up_signed >= self.p.bottom_fz_trigger_n
+            tactile_pocket_hit = self.depth_m >= (self.p.bottom_depth_min_m + 0.004) and fz_up_signed >= 10.5 and abs(float(f_slot[0])) >= 5.0
+            tactile_hit = tactile_floor_hit or tactile_pocket_hit
             if tactile_hit or self.depth_m >= self.p.max_search_depth_m - 0.0005:
                 self._bottom_hold_steps += 1
                 # Immediately stop pushing deeper & relieve excess contact pressure while confirming floor!
@@ -487,11 +542,14 @@ class PivotAdmittanceController:
                     feed = -0.006
                 self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.max_search_depth_m))
 
+            # Anti-early-straighten interlock: keep tilt <= -6.5 deg until depth >= bottom_depth_min_m (432 mm)
+            # so mod_mid_lug clears slot_upper_roller before any straightening rotation begins!
+            max_allowed_tilt = -6.5 if self.depth_m < self.p.bottom_depth_min_m else +1.5
             self.tilt_deg = float(
                 np.clip(
                     self.nominal_tilt_deg(self.depth_m) + math.degrees(self.e_ry),
                     self.p.entry_tilt_deg - 2.0,
-                    +1.5,
+                    max_allowed_tilt,
                 )
             )
 
@@ -559,7 +617,11 @@ class PivotAdmittanceController:
         elif self.state == ContactState.SEATED:
             done = True
 
-        pos, rot = self._compose_tcp_from_pivot(self.depth_m, self.tilt_deg, self.e_xyz)
+        pos, rot = self._compose_tcp_from_pivot(
+            self.depth_m, self.tilt_deg, self.e_xyz,
+            yaw_deg=math.degrees(self.e_rz),
+            roll_deg=math.degrees(self.e_rx),
+        )
 
         # Decoupled real-time physical contact classifier (based on measured contact wrench, NOT depth alone!)
         f_lat = math.hypot(float(f_slot[0]), float(f_slot[1]))

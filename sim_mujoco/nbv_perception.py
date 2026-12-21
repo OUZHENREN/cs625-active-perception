@@ -749,6 +749,7 @@ def run_nbv_episode(
     animate_views: bool = False,
     on_view_step=None,
     occluder_pts_world: np.ndarray | None = None,
+    stop_event=None,
 ) -> NBVEpisodeResult:
     """Execute one complete online closed-loop occlusion-aware D+E Fisher NBV episode in MuJoCo 4.1."""
     rng = np.random.default_rng(rng_seed + trial_id * 37)
@@ -887,10 +888,22 @@ def run_nbv_episode(
         if not scr.passed or not best_cand.in_real_limits:
             all_real_strict = False
         if animate_views and on_view_step is not None:
-            stride = max(1, len(traj) // 24)
+            stride = max(1, len(traj) // 45)
+            log_move = (
+                f"NBV 规划视角 {view_i + 1}/{max_views} ({best_cand.label})："
+                f"az={best_cand.azimuth_deg:.0f}° el={best_cand.elevation_deg:.0f}° r={best_cand.radius_m:.2f}m"
+                f" | Δ腕={w56_deg:.1f}°"
+            )
+            first_frame = True
             for k in range(0, len(traj), stride):
+                if stop_event is not None and stop_event.is_set():
+                    break
                 cell.set_arm_joints_immediate(traj[k], finger_q_m=0.0)
-                on_view_step(cell, {"phase": "nbv:workpiece", "view_idx": view_i + 1, "label": best_cand.label})
+                payload_info: dict[str, Any] = {"phase": "nbv:workpiece", "view_idx": view_i + 1, "label": best_cand.label}
+                if first_frame:
+                    payload_info["log"] = log_move
+                    first_frame = False
+                on_view_step(cell, payload_info)
             cell.set_arm_joints_immediate(best_cand.q_ik, finger_q_m=0.0)
             on_view_step(cell, {"phase": "measure:workpiece_fine", "view_idx": view_i + 1, "label": best_cand.label})
         else:
@@ -915,6 +928,21 @@ def run_nbv_episode(
         est_pos, est_rot, pos_sig_mm, yaw_sig_deg, lmin, H_cur = run_open3d_cad_icp(
             fused_pts, fused_nrms, est_pos, est_rot, tpl_pts, tpl_nrms
         )
+
+        # Live HMI playback dwell (~0.80 s) so operator can clearly inspect each NBV view, wrist camera feed, & ICP gain!
+        if animate_views and on_view_step is not None:
+            pos_err_cur = float(np.linalg.norm(est_pos - true_pos) * 1000.0)
+            log_cap = (
+                f"NBV 视角 {view_i + 1}/{max_views} 拍摄+ICP 完成：融合 {len(fused_pts)} 点 | "
+                f"λ_min={lmin:.0f} | σ_yaw={yaw_sig_deg:.3f}° | 定位误差 {pos_err_cur:.2f} mm"
+            )
+            for d_i in range(50):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                dwell_info: dict[str, Any] = {"phase": "measure:workpiece_fine", "view_idx": view_i + 1, "label": best_cand.label}
+                if d_i == 0:
+                    dwell_info["log"] = log_cap
+                on_view_step(cell, dwell_info)
 
         # Online convergence stopping criterion: require >=2 orthogonal views AND tight 6-DOF Fisher conditioning!
         if (

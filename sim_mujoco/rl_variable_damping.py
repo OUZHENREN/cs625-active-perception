@@ -191,34 +191,47 @@ def load_trained_rl_policy(path: pathlib.Path = DEFAULT_POLICY_PATH) -> PassiveM
 # ---------------------------------------------------------------------------
 
 _WORKER_CELL: CS625MuJoCoCell | None = None
-_WORKER_SLOT_GIDS: list[int] = []
-_WORKER_FLOOR_GID: int = -1
-_WORKER_FLOOR_BASE_Z: float = -0.45964 - 0.010  # box center Z for 20 mm thick floor slab
+_WORKER_SLOT_WALL_GIDS: list[int] = []
+_WORKER_SLOT_ROLLER_GIDS: list[int] = []
+_WORKER_FLOOR_Z_GIDS: list[tuple[int, float]] = []
 
 
 def _get_worker_cell() -> CS625MuJoCoCell:
-    global _WORKER_CELL, _WORKER_SLOT_GIDS, _WORKER_FLOOR_GID, _WORKER_FLOOR_BASE_Z
+    global _WORKER_CELL, _WORKER_SLOT_WALL_GIDS, _WORKER_SLOT_ROLLER_GIDS, _WORKER_FLOOR_Z_GIDS
     if _WORKER_CELL is None:
         cell = CS625MuJoCoCell(slot_friction_mu=0.12, slot_solref=(0.0012, 1.0), floor_dz_mm=0.0)
-        _WORKER_SLOT_GIDS = [
-            gid
-            for gid in range(cell.model.ngeom)
-            if (mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_GEOM, gid) or "").startswith("slot_")
-        ]
-        _WORKER_FLOOR_GID = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "slot_floor_bottom")
-        _WORKER_FLOOR_BASE_Z = float(cell.model.geom_pos[_WORKER_FLOOR_GID, 2])
+        _WORKER_SLOT_WALL_GIDS = []
+        _WORKER_SLOT_ROLLER_GIDS = []
+        _WORKER_FLOOR_Z_GIDS = []
+        for gid in range(cell.model.ngeom):
+            gname = mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
+            if not gname.startswith("slot_"):
+                continue
+            if "groove" in gname or "upper_roller" in gname:
+                _WORKER_SLOT_ROLLER_GIDS.append(gid)
+            else:
+                _WORKER_SLOT_WALL_GIDS.append(gid)
+            if gname in ("slot_floor_bottom", "slot_groove_left_seat", "slot_groove_right_seat"):
+                _WORKER_FLOOR_Z_GIDS.append((gid, float(cell.model.geom_pos[gid, 2])))
         _WORKER_CELL = cell
     return _WORKER_CELL
 
 
 def _apply_dr_in_place(cell: CS625MuJoCoCell, *, floor_dz_mm: float, slot_mu: float, solref_timeconst: float) -> None:
-    """Mutate slot floor height, friction, and aluminum contact stiffness in-place (zero recompilation)."""
+    """Mutate slot floor/roller-pocket height, wall friction, and aluminum stiffness in-place (zero recompilation)."""
+    dz_m = float(floor_dz_mm) / 1000.0
     cell.floor_dz_mm = float(floor_dz_mm)
-    cell.slot_floor_z_m = -0.45964 + float(floor_dz_mm) / 1000.0
-    if _WORKER_FLOOR_GID >= 0:
-        cell.model.geom_pos[_WORKER_FLOOR_GID, 2] = _WORKER_FLOOR_BASE_Z + float(floor_dz_mm) / 1000.0
-    for gid in _WORKER_SLOT_GIDS:
+    cell.slot_floor_z_m = -0.45964 + dz_m
+    for gid, base_z in _WORKER_FLOOR_Z_GIDS:
+        cell.model.geom_pos[gid, 2] = base_z + dz_m
+    for gid in _WORKER_SLOT_WALL_GIDS:
         cell.model.geom_friction[gid, 0] = float(slot_mu)
+        cell.model.geom_solref[gid, 0] = float(solref_timeconst)
+        cell.model.geom_solref[gid, 1] = 1.0
+    # Rolling bearings & groove pockets scale mildly (0.03-0.08) while preserving aluminum rigidity
+    roller_mu = float(np.clip(0.25 * slot_mu, 0.03, 0.09))
+    for gid in _WORKER_SLOT_ROLLER_GIDS:
+        cell.model.geom_friction[gid, 0] = roller_mu
         cell.model.geom_solref[gid, 0] = float(solref_timeconst)
         cell.model.geom_solref[gid, 1] = 1.0
 
@@ -571,6 +584,7 @@ def _train_single_seed(
     pop_size: int,
     train_batch: int,
     val_scenarios: list[dict[str, Any]],
+    init_weights: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Train one independent seed via antithetic mirrored NES + Adam momentum + parallel validation elitism."""
     t_s0 = time.perf_counter()
@@ -580,26 +594,37 @@ def _train_single_seed(
     n_hid_w = proto.HIDDEN_DIM * proto.IN_DIM
     n_hid_end = n_hid_w + proto.HIDDEN_DIM
 
-    # Identity-centered Xavier initialization:
-    # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
-    # while output layer W2 = 0, b2 = 0 so initial policy output is EXACTLY [1, 1, 1, 1] (= analytical B)!
-    mu = np.zeros(dim, dtype=float)
-    mu[:n_hid_w] = rng.normal(0.0, 1.0 / math.sqrt(proto.IN_DIM), size=n_hid_w)
-    mu[n_hid_w:n_hid_end] = rng.normal(0.0, 0.10, size=proto.HIDDEN_DIM)
-    # Give output layer (W2, b2) stronger initial exploration than hidden layer W1
-    sigma_base = np.full(dim, 0.12, dtype=float)
-    sigma_base[n_hid_end:] = 0.22
+    # Fixed validation anchor score of baseline B (parallel across 24 workers!)
+    base_val_r, base_val_succ, base_val_fz = _eval_val_parallel(pool, None, val_scenarios, False)
+
+    if init_weights is not None:
+        mu = np.asarray(init_weights, dtype=float).copy()
+        sigma_base = np.full(dim, 0.06, dtype=float)
+        sigma_base[n_hid_end:] = 0.12
+        lr = 0.030
+        init_r, init_succ, init_fz = _eval_val_parallel(pool, mu, val_scenarios, True)
+        if init_r >= base_val_r:
+            best_w = mu.copy()
+            best_val_r, best_val_succ, best_val_fz = init_r, init_succ, init_fz
+        else:
+            best_w = np.zeros(dim, dtype=float)
+            best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
+    else:
+        # Identity-centered Xavier initialization:
+        # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
+        # while output layer W2 = 0, b2 = 0 so initial policy output is EXACTLY [1, 1, 1, 1] (= analytical B)!
+        mu = np.zeros(dim, dtype=float)
+        mu[:n_hid_w] = rng.normal(0.0, 1.0 / math.sqrt(proto.IN_DIM), size=n_hid_w)
+        mu[n_hid_w:n_hid_end] = rng.normal(0.0, 0.10, size=proto.HIDDEN_DIM)
+        sigma_base = np.full(dim, 0.12, dtype=float)
+        sigma_base[n_hid_end:] = 0.22
+        lr = 0.055
+        best_w = mu.copy()
+        best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
+
     sigma = sigma_base.copy()
     m_adam = np.zeros(dim, dtype=float)
     v_adam = np.zeros(dim, dtype=float)
-    lr = 0.055
-
-    # Fixed validation anchor score of baseline B (parallel across 24 workers!)
-    base_val_r, base_val_succ, base_val_fz = _eval_val_parallel(pool, None, val_scenarios, False)
-    best_w = mu.copy()
-    best_val_r = base_val_r
-    best_val_succ = base_val_succ
-    best_val_fz = base_val_fz
 
     half_pop = max(4, pop_size // 2)
     actual_pop = half_pop * 2
@@ -705,8 +730,13 @@ def train_and_evaluate(
     train_batch: int = 5,
     eval_trials: int = 30,
     workers: int = 24,
+    init_policy_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
+    init_weights = None
+    if init_policy_path is not None and init_policy_path.exists():
+        init_weights = PassiveMLPAdmittancePolicy.load(init_policy_path).weights.copy()
+        print(f"Warm-starting 3-seed RL fine-tuning from {init_policy_path}", flush=True)
     # Internal validation anchor (16 stratified scenarios: 6 standard + 10 harsh unknown-floor OOD, strictly disjoint from held-out eval!)
     val_rng = np.random.default_rng(999999)
     val_scenarios = _sample_curriculum_batch(val_rng, 16, generations - 1, generations, 99)
@@ -723,6 +753,7 @@ def train_and_evaluate(
                 pop_size=pop_size,
                 train_batch=train_batch,
                 val_scenarios=val_scenarios,
+                init_weights=init_weights,
             )
             seed_runs.append(s_out)
             # Save best-so-far checkpoint after each completed seed for crash resilience
@@ -851,6 +882,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--eval-trials", type=int, default=30)
     ap.add_argument("--workers", type=int, default=min(24, os.cpu_count() or 8))
     ap.add_argument("--seeds", type=int, nargs="+", default=[20261221, 20261222, 20261223])
+    ap.add_argument("--init-policy", type=str, default="", help="Optional .npz policy for warm-start fine-tuning")
     args = ap.parse_args(argv)
     train_and_evaluate(
         seeds=tuple(args.seeds),
@@ -859,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
         train_batch=args.train_batch,
         eval_trials=args.eval_trials,
         workers=args.workers,
+        init_policy_path=pathlib.Path(args.init_policy) if args.init_policy else None,
     )
     return 0
 

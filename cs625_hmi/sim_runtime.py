@@ -486,6 +486,8 @@ class MuJoCoSimRuntime:
             self._emit("INFO", f"开始 MuJoCo {scope_zh} 仿真演示（{ctrl_zh} · {pose_label}，转运 {speed_rad_s:.2f} rad/s）")
 
             def _on_step(c: CS625MuJoCoCell, info: dict[str, Any]) -> None:
+                if info and info.get("log"):
+                    self._emit("INFO", str(info["log"]))
                 with self._lock:
                     self._sync_telemetry_locked(c, info)
                 time.sleep(0.016)  # ~60 steps/s -> live 60 FPS Studio + ~18 fps HD web stream

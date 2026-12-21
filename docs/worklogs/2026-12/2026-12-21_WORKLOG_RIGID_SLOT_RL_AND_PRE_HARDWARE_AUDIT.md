@@ -57,3 +57,21 @@
   - 新增 `48×36` 角向 Z-buffer 自遮挡与环境/障碍遮挡预测、物理尺度归一化 D+E 最优 Fisher 增益（直击最弱特征向量 `v_min` + Top-2 局部连续精调 + 实时重定心与 `≥28 cm / ≥22°` 水平视差约束）、平移优先腕部保护代价（`w=[1,1,1,3,5,6]`，优先 `real_strict` 选池）与 PS800-E1 工作距离权重 / 轻度离群过滤；
   - 实测：标准扰动双相机误差由 `1.35 mm` 降至 **`0.75 mm`**（`4.7 s`，单腕部 `station_local_nbv` 降至 `0.78 mm / 4.3 s`）；大范围自由摆放（`200 mm / ±45°`）误差降至 **`0.70 mm`**（超越固定表 `0.78 mm`），耗时由 `9.66 s` 压至 **`4.49 s`**，`real_strict` 通过率由 `50%` 升至 **`100%`**；新增前向遮挡压测集双相机达 **`0.54 mm`**（全场最优，腕部转角 `31.1°` 远低于纯可见面积法的 `64.1°`）。
 - **C++17 重编验证**：重编 `cs625_motion_adapter` 并新增 `-10°` 倾角基线与深度收窄余量断言，三项 C++17 单测全通（`test_admittance_cpp p50=0.08 µs / p99=0.106 µs`、`test_kwr75_protocol_cpp 1.62 ms`、`test_fast_cad_icp_cpp 4.48 ms`）。
+
+## 18:10 阶段 7：四项真实滚轮/凸耳/楔形槽机械配合、6-DOF 滚轮轴柔顺、真机局部 Fisher NBV 与 HMI 回放升级
+
+- **CAD 实测四项真实机械配合（`sim_mujoco/geometry_extract.py`）**：
+  - 逐面射线复核 `shielding_module.stl` 与 `slot_fixture_collision.stl`，拆解并补全真实四重机械约束：（1）工件底部双侧外凸 `Ø26.2 mm × 6.0 mm` 低摩擦滚轮（`mod_roller_{left,right}`, `μ=0.04`）匹配插槽左右真实 `12.62°` 前壁 / `5.004°` 后壁收敛楔形导槽（`slot_groove_{left,right}_{front,back}`，上口 `88 mm` 喇叭延伸区）及底部对称水平滚轮枢轴窝（`slot_groove_{left,right}_seat`）；（2）保留工件 `Y_mod∈[40, 96] mm` 侧向通槽，建立中部限位凸耳（`mod_mid_lug_{left,right}`）与插槽上滚轮（`slot_upper_roller_{left,right}`）互锁——就位 `0°` 时竖直上拔被上滚轮物理锁死（实测仅抬升 `5.89 mm`、反力 `694.3 N`，1:1 复现真机手册 #72），斜倾 `−10°` 时顺利避让；（3）建立下侧挡板（`mod_lower_side_{left,right}`）与外侧斜坡限位（`slot_outer_ramp_{left,right}`）同步到底止停；（4）补齐左右 Y 导壁 `27 mm` 槽口引导倒角（`slot_wall_y_{neg,pos}_chamfer`）与左右导槽对称间隙（`3.8 mm` 肋板余量）。
+  - 同步将 `run_full_pipeline_demo.py` 取出段 `d3c_pull_test` 改为 `+2.0 mm` 微张紧预检，避免触碰上滚轮，先纯绕底滚轮轴后倾 `−10°` 再沿楔形槽斜拔。
+- **6-DOF 滚轮轴水平对称柔顺与 Nyquist 阻尼校核（Python + C++17 1:1 同步）**：
+  - 在 `sim_mujoco/force_control_core.py` 与 `src/cs625_motion_adapter/include/cs625_motion_adapter/admittance_math.hpp` 升级完整 6-DOF 绕底部双滚轮轴柔顺（`X/Y/Z(K_z=0)/Rx(滚轮轴水平调平)/Ry(贴合侧槽斜率)/Rz(前后对称偏航，转正段锁定)`），并通过精确 `R_tcp_slot @ R_slot_rot @ R_tcp_slot.T` 消除 TCP 坐标系符号翻转，加入防早转正互锁（`depth < 432 mm` 时限制 `tilt ≤ -6.5°`）；
+  - 通过 24 核失败案例接触对追踪，按 `450 mm` 刚性铝板在 `40–60 ms` 延迟下的 Nyquist 稳定条件把滚转/偏航阻尼整定为临界阻尼（`M_rx=3.0, B_rx=160, K_rx=35`；`M_rz=2.0, B_rz=90, K_rz=25`；`max_corr_x=+3.5 mm`），并将入口倒角段侧向柔顺下限 `blend` 由 `0.35` 提至 `0.75`。
+- **24 核全套力控基准与 3-seed RL 热启动微调**：
+  - 24 核 3 种子 × 25 代热启动微调（`--init-policy`）完成；在四机制新插槽上：
+    - 标准刚性铝槽 `N=30`：`A1` 0/30、`A2` 26/30、`B/B_klat0` **30/30（100.0%，`Fz=22.4 N, Fy=2.9 N, t=18.5 s`）**、**`C_RL` 30/30（100.0%，`Fz=22.7 N, Fy=3.0 N, t=14.5 s`，提速 21.6%）**；
+    - 未知槽底 `±4 mm + μ=0.26 + 60 ms` 恶劣 OOD `N=30`：`B` **30/30（100.0%，0 中止，`botErr=0.238 mm, Fz=26.37 N (max 40.5 N), t=19.08 s`）**、**`C_RL` 30/30（100.0%，0 中止，`botErr=0.308 mm, max Fz=39.9 N, t=15.28 s`，提速 19.9%，无源性 `True`）**；
+    - 16 组真机实拍工件位姿 **`16/16` 全通过**（`mean_tilt=0.00°`，零保护座碰撞），完整装取往返 **`94.39 s`** 通过。
+- **真机安全接入局部 Fisher NBV（`--nbv-mode fisher_local`）与 Web HMI `:7800` 回放升级**：
+  - 在 `scripts/nbv_from_reference.py`、`scripts/run_pick_and_place.py` 与 `scripts/run_task.py` 新增 `--nbv-mode {station,fisher_local}`（默认保持 `station` 兼容）；`fisher_local` 在已验证站位邻域（`ΔTCP ≤ 180 mm`、`r ∈ [0.58, 0.78] m`、`z ≥ 0.45 m`、`real_strict` IK 与 `|ΔJ5/J6| ≤ 30°`）执行 Z-buffer D+E Fisher 寻优，MoveIt 规划不通过或增益 `< 2%` 自动回退已验证站位；实拍 `eff2_coarse.json` 离线 `0.32 s` 求解得 `Δlogdet=+0.736`、`λ_min ×1.19`、`ΔJ5/6=27.2°`。
+  - 升级 `sim_mujoco/nbv_perception.py`、`run_full_pipeline_demo.py` 与 `cs625_hmi/sim_runtime.py` 实时回放：粗观测驻留 `0.5 s`，各 NBV 视角平滑摆位 + `0.8 s` 拍摄/ICP 驻留并实时打印 `λ_min/σ_yaw/Δ腕/定位误差`，新增 `observe:slot_fine` 插槽复核动画（无头基准保持全速）。
+- **C++17 重编与全仓验收**：重编 `cs625_motion_adapter` 并将 `test_admittance_cpp` 改为 Release 生效断言（含防早转正与 `Rx/Rz` 符号验证），三项 C++17 测试全通（`p50=0.118 µs, p99=0.126 µs`、`1.54 ms`、`4.32 ms`）；新增四机制/手册 #72 互锁单测与 `fisher_local` 单测，`pytest test/ -q` **594 passed**、`check_docs.py`、`contract_checks.py`、`run_task.py`（sim 与 real `fisher_local` dry-run）及 `colcon list == 12` 全部通过。

@@ -154,3 +154,66 @@ def test_nbv_zbuffer_occlusion_and_anisotropic_wrist_cost():
     q_base = np.array([0.3, 0.0, 0.0, 0.0, 0.0, 0.0])
     q_wrist = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.3])
     assert anisotropic_joint_cost(q0, q_wrist) > 5.0 * anisotropic_joint_cost(q0, q_base)
+
+
+def test_real_local_fisher_nbv_optimization_and_fallback():
+    """Verify --nbv-mode fisher_local enforces real_strict IK, <=180mm shift, <=30 deg wrist delta, and clean station fallback."""
+    import json
+    if str(REPO_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import nbv_from_reference as nfr
+
+    common = yaml.safe_load((REPO_ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
+    handeye = json.loads((REPO_ROOT / "config" / "handeye" / "tcp_to_camera.json").read_text(encoding="utf-8"))
+    T_tcp_cam = np.array(handeye["T_tcp_cam"], dtype=float)
+    st = common["workpiece_views"]["+13@20261120"]
+    coarse = common["observe"]["workpiece_coarse_efficient"]
+
+    meas_path = REPO_ROOT / "runtime" / "measurements" / "eff2_coarse.json"
+    if meas_path.exists():
+        cur_pose = nfr.pose_from_measurement(meas_path)
+    else:
+        from scipy.spatial.transform import Rotation as R
+        cell_tmp = CS625MuJoCoCell()
+        try:
+            wp_p, wp_r = cell_tmp.get_workpiece_pose()
+            cur_pose = np.eye(4); cur_pose[:3, :3] = wp_r; cur_pose[:3, 3] = wp_p
+        finally:
+            cell_tmp.close()
+
+    cell = CS625MuJoCoCell(add_dynamic_obstacle=False)
+    try:
+        res = nfr.optimize_local_fisher_view(
+            cur_pose,
+            np.array(st["tcp"], dtype=float),
+            np.array(st["quat"], dtype=float),
+            T_tcp_cam,
+            coarse_tcp=np.array(coarse["xyz"], dtype=float),
+            coarse_quat=np.array(coarse["quat"], dtype=float),
+            max_shift_mm=180.0,
+            max_wrist_deg=30.0,
+            min_gain_frac=0.02,
+            cell=cell,
+        )
+        assert res["candidates_ik_valid"] > 0
+        assert res["shift_mm"] <= 180.0 + 1e-3
+        assert res["wrist_delta_deg"] <= 30.0 + 1e-3
+        assert res["lmin_ratio"] >= 1.0 - 1e-6
+        assert res["delta_logdet"] >= -1e-6
+
+        # High gain threshold MUST cleanly fall back to exact stored verified station pose
+        fb = nfr.optimize_local_fisher_view(
+            cur_pose,
+            np.array(st["tcp"], dtype=float),
+            np.array(st["quat"], dtype=float),
+            T_tcp_cam,
+            max_shift_mm=180.0,
+            max_wrist_deg=30.0,
+            min_gain_frac=100.0,
+            cell=cell,
+        )
+        assert fb["used_fisher"] is False
+        assert np.allclose(fb["tcp"], st["tcp"], atol=1e-4)
+        assert np.allclose(fb["quat"], st["quat"], atol=1e-4)
+    finally:
+        cell.close()

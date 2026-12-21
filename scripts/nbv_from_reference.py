@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 import numpy as np
@@ -208,6 +210,257 @@ def compute_translated_tcp(
     return np.asarray(camera_pos, dtype=float) + np.asarray(current_camera_R, dtype=float) @ t_cam_tcp
 
 
+def optimize_local_fisher_view(
+    cur_obj_pose: np.ndarray,
+    stored_tcp: np.ndarray,
+    stored_quat: np.ndarray,
+    T_tcp_cam: np.ndarray,
+    *,
+    coarse_tcp: np.ndarray | None = None,
+    coarse_quat: np.ndarray | None = None,
+    max_shift_mm: float = 180.0,
+    max_wrist_deg: float = 30.0,
+    min_gain_frac: float = 0.02,
+    cell=None,
+) -> dict:
+    """在已验证站位邻域内执行 Z-buffer 遮挡感知 D+E 最优 6-DOF Fisher 局部视角优化。
+
+    所有候选均经 MuJoCo real_strict IK 与腕部转角约束（|ΔJ5/J6| <= max_wrist_deg）复核；
+    若增益不足或无安全解，自动回退已验证站位（used_fisher=False）。
+    """
+    t0 = time.perf_counter()
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from sim_mujoco.cell_env import CS625MuJoCoCell
+    from sim_mujoco.ik_trajectory import solve_site_ik
+    from sim_mujoco.nbv_perception import (
+        _scale_fisher_6x6,
+        _score_fisher_de_candidate,
+        load_workpiece_cad_template,
+        look_at_optical_rot,
+        predict_view_visibility_and_fisher,
+        sample_cell_occluder_points,
+        wrist_delta_deg,
+    )
+
+    stored_tcp = np.asarray(stored_tcp, dtype=float).reshape(3)
+    stored_quat = np.asarray(stored_quat, dtype=float).reshape(4)
+    T_tcp_cam = np.asarray(T_tcp_cam, dtype=float).reshape(4, 4)
+    T_cam_tcp = np.linalg.inv(T_tcp_cam)
+    est_pos = np.asarray(cur_obj_pose[:3, 3], dtype=float).reshape(3)
+    est_rot = np.asarray(cur_obj_pose[:3, :3], dtype=float).reshape(3, 3)
+    target_center = (est_rot @ np.array([-0.2085, 0.0634, -0.0184])) + est_pos
+
+    tpl_pts, tpl_nrms = load_workpiece_cad_template(12000)
+
+    owns_cell = cell is None
+    if owns_cell:
+        cell = CS625MuJoCoCell(add_dynamic_obstacle=False)
+    try:
+        occ_pts = sample_cell_occluder_points(cell)
+        q_nom = cell.get_arm_joints()
+
+        # 1. Build H_prior from coarse observation pose (if available)
+        H_prior = np.diag([1e2, 1e2, 1e2, 1e1, 1e1, 1e1]).astype(float)
+        covered_tpl = np.zeros(len(tpl_pts), dtype=bool)
+        q_coarse = None
+        if coarse_tcp is not None and coarse_quat is not None:
+            T_c_tcp = np.eye(4)
+            T_c_tcp[:3, :3] = R.from_quat(np.asarray(coarse_quat, dtype=float)).as_matrix()
+            T_c_tcp[:3, 3] = np.asarray(coarse_tcp, dtype=float)
+            T_c_cam = T_c_tcp @ T_tcp_cam
+            vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                T_c_cam[:3, 3], T_c_cam[:3, :3], est_pos, est_rot, tpl_pts, tpl_nrms,
+                occluder_pts_world=occ_pts,
+            )
+            if len(vis_c) >= 20:
+                H_prior = H_prior + dH_c
+                covered_tpl[vis_c] = True
+            ik_c = solve_site_ik(cell.model, T_c_tcp[:3, 3], T_c_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=30)
+            if ik_c.success and not ik_c.wrist_flipped:
+                q_coarse = ik_c.q.copy()
+
+        # 2. Evaluate verified station baseline
+        T_st_tcp = np.eye(4)
+        T_st_tcp[:3, :3] = R.from_quat(stored_quat).as_matrix()
+        T_st_tcp[:3, 3] = stored_tcp
+        T_st_cam = T_st_tcp @ T_tcp_cam
+        cam_st_pos = T_st_cam[:3, 3]
+        cam_st_rot = T_st_cam[:3, :3]
+
+        q_seed = q_coarse if q_coarse is not None else q_nom
+        ik_st = solve_site_ik(cell.model, stored_tcp, T_st_tcp[:3, :3], q_init=q_seed, mode="real_strict", max_iter=40)
+        if not ik_st.success:
+            ik_st = solve_site_ik(cell.model, stored_tcp, T_st_tcp[:3, :3], q_init=q_nom, mode="sim_relaxed", max_iter=40)
+        q_st = ik_st.q.copy() if ik_st.success else q_seed.copy()
+        q_ref = q_st
+
+        H_prior_s = _scale_fisher_6x6(H_prior)
+        logdet_prior = float(np.linalg.slogdet(H_prior_s)[1])
+        eigvals_p, eigvecs_p = np.linalg.eigh(H_prior_s)
+        lmin_prior = max(float(eigvals_p[0]), 1.0)
+        v_min_prior = eigvecs_p[:, 0]
+
+        vis_st, _, dH_st = predict_view_visibility_and_fisher(
+            cam_st_pos, cam_st_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
+            occluder_pts_world=occ_pts, covered_mask=covered_tpl,
+        )
+        H_st = H_prior + dH_st
+        H_st_s = _scale_fisher_6x6(H_st)
+        logdet_st = float(np.linalg.slogdet(H_st_s)[1])
+        lmin_st = max(float(np.linalg.eigvalsh(H_st_s)[0]), 1.0)
+        cov_st = np.linalg.inv(H_st)
+        yaw_sig_st = float(math.degrees(math.sqrt(max(0.0, float(cov_st[5, 5])))))
+        score_st = _score_fisher_de_candidate(
+            H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_st, q_ref, q_st, strict_wrist_guard=True
+        )
+
+        # Spherical coordinates of verified station camera relative to target_center
+        rel0 = cam_st_pos - target_center
+        r0 = float(np.linalg.norm(rel0))
+        if r0 < 0.20:
+            return {
+                "tcp": stored_tcp.tolist(),
+                "quat": stored_quat.tolist(),
+                "used_fisher": False,
+                "reason": "invalid_station_range",
+                "shift_mm": 0.0,
+                "wrist_delta_deg": 0.0,
+                "station_logdet": round(logdet_st, 3),
+                "fisher_logdet": round(logdet_st, 3),
+                "delta_logdet": 0.0,
+                "station_lmin": round(lmin_st, 1),
+                "fisher_lmin": round(lmin_st, 1),
+                "lmin_ratio": 1.0,
+                "station_yaw_sigma_deg": round(yaw_sig_st, 4),
+                "fisher_yaw_sigma_deg": round(yaw_sig_st, 4),
+                "candidates_tested": 0,
+                "candidates_ik_valid": 0,
+                "elapsed_s": round(time.perf_counter() - t0, 3),
+            }
+        el0 = math.degrees(math.asin(float(np.clip(rel0[2] / r0, -0.99, 0.99))))
+        az0 = math.degrees(math.atan2(rel0[1], rel0[0]))
+
+        # 3. Search local spherical neighborhood around verified station (real_strict + <=max_wrist_deg + <=max_shift_mm)
+        best_score = score_st
+        best_tcp = stored_tcp.copy()
+        best_quat = stored_quat.copy()
+        best_logdet = logdet_st
+        best_lmin = lmin_st
+        best_yaw_sig = yaw_sig_st
+        best_shift_mm = 0.0
+        best_w56 = 0.0
+        tested = 0
+        ik_valid = 0
+
+        max_shift_m = float(max_shift_mm) / 1000.0
+        for daz in (-15.0, -10.0, -5.0, 0.0, 5.0, 10.0, 15.0):
+            for delv in (-8.0, -4.0, 0.0, 4.0, 8.0):
+                for dr in (-0.06, 0.0, 0.06):
+                    if daz == 0.0 and delv == 0.0 and dr == 0.0:
+                        continue
+                    az = az0 + daz
+                    el = el0 + delv
+                    rad = r0 + dr
+                    if rad < 0.58 or rad > 0.78 or el < 26.0 or el > 64.0:
+                        continue
+                    az_r, el_r = math.radians(az), math.radians(el)
+                    cam_pos = target_center + np.array([
+                        rad * math.cos(el_r) * math.cos(az_r),
+                        rad * math.cos(el_r) * math.sin(az_r),
+                        rad * math.sin(el_r),
+                    ])
+                    if cam_pos[2] < 0.45 or cam_pos[2] > 1.25:
+                        continue
+                    cam_rot = look_at_optical_rot(cam_pos, target_center)
+                    T_w_cam = np.eye(4)
+                    T_w_cam[:3, :3] = cam_rot
+                    T_w_cam[:3, 3] = cam_pos
+                    T_w_tcp = T_w_cam @ T_cam_tcp
+                    tcp_c = T_w_tcp[:3, 3]
+                    if tcp_c[2] < 0.45:
+                        continue
+                    shift_m = float(np.linalg.norm(tcp_c - stored_tcp))
+                    if shift_m > max_shift_m:
+                        continue
+                    tested += 1
+                    ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_st, mode="real_strict", max_iter=20)
+                    if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
+                        continue
+                    w56_st, _ = wrist_delta_deg(q_st, ik.q)
+                    if w56_st > max_wrist_deg:
+                        continue
+                    ik_valid += 1
+                    vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                        cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
+                        occluder_pts_world=occ_pts, covered_mask=covered_tpl,
+                    )
+                    if len(vis_c) < max(40, int(0.65 * len(vis_st))):
+                        continue
+                    sc = _score_fisher_de_candidate(
+                        H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q, strict_wrist_guard=True
+                    )
+                    if sc > best_score:
+                        H_c = H_prior + dH_c
+                        H_c_s = _scale_fisher_6x6(H_c)
+                        ld_c = float(np.linalg.slogdet(H_c_s)[1])
+                        lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
+                        # Require non-degrading E-optimality (do not trade away weakest axis!)
+                        if lm_c < 0.98 * lmin_st:
+                            continue
+                        cov_c = np.linalg.inv(H_c)
+                        ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
+                        best_score = sc
+                        best_tcp = tcp_c.copy()
+                        best_quat = R.from_matrix(T_w_tcp[:3, :3]).as_quat()
+                        best_logdet = ld_c
+                        best_lmin = lm_c
+                        best_yaw_sig = ys_c
+                        best_shift_mm = shift_m * 1000.0
+                        best_w56 = w56_st
+
+        delta_logdet = best_logdet - logdet_st
+        lmin_ratio = best_lmin / max(lmin_st, 1e-6)
+        gain_ok = (best_score - score_st) >= float(min_gain_frac) and (delta_logdet > 0.02 or lmin_ratio >= 1.02)
+        used_fisher = bool(gain_ok and best_shift_mm >= 3.0)
+        if not used_fisher:
+            best_tcp = stored_tcp.copy()
+            best_quat = stored_quat.copy()
+            best_logdet = logdet_st
+            best_lmin = lmin_st
+            best_yaw_sig = yaw_sig_st
+            best_shift_mm = 0.0
+            best_w56 = 0.0
+            delta_logdet = 0.0
+            lmin_ratio = 1.0
+            reason = "station_already_optimal" if ik_valid > 0 else "no_safe_local_ik"
+        else:
+            reason = "fisher_local_improved"
+
+        return {
+            "tcp": [round(float(v), 5) for v in best_tcp],
+            "quat": [round(float(v), 6) for v in best_quat],
+            "used_fisher": used_fisher,
+            "reason": reason,
+            "shift_mm": round(float(best_shift_mm), 1),
+            "wrist_delta_deg": round(float(best_w56), 2),
+            "station_logdet": round(float(logdet_st), 3),
+            "fisher_logdet": round(float(best_logdet), 3),
+            "delta_logdet": round(float(delta_logdet), 3),
+            "station_lmin": round(float(lmin_st), 1),
+            "fisher_lmin": round(float(best_lmin), 1),
+            "lmin_ratio": round(float(lmin_ratio), 3),
+            "station_yaw_sigma_deg": round(float(yaw_sig_st), 4),
+            "fisher_yaw_sigma_deg": round(float(best_yaw_sig), 4),
+            "candidates_tested": int(tested),
+            "candidates_ik_valid": int(ik_valid),
+            "elapsed_s": round(time.perf_counter() - t0, 3),
+        }
+    finally:
+        if owns_cell:
+            cell.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference-measurement", default=str(
@@ -227,6 +480,15 @@ def main() -> int:
                              "2026-11-14 所有者从 40 放宽到 200：相机绕工件转 12-15° "
                              "本身就有 90-120 mm 几何位移，40 mm 会误判；"
                              "工件真被搬走 200 mm 以上仍会被拦住")
+    parser.add_argument("--nbv-mode", choices=("station", "fisher_local"), default="station",
+                        help="station = 已验证预教站位（默认）；"
+                             "fisher_local = 站位邻域 Z-buffer D+E Fisher 局部最优视角（含自动回退站位）")
+    parser.add_argument("--max-local-shift-mm", type=float, default=180.0,
+                        help="fisher_local 相对已验证站位的最大 TCP 偏移上限（mm）")
+    parser.add_argument("--max-wrist-twist-deg", type=float, default=30.0,
+                        help="fisher_local 相对已验证站位的腕部 J5/J6 最大转角上限（deg）")
+    parser.add_argument("--min-fisher-gain", type=float, default=0.02,
+                        help="fisher_local 启用所需最小 D+E Fisher 综合增益")
     args = parser.parse_args()
 
     if args.auto_station:
@@ -297,6 +559,37 @@ def main() -> int:
                       "精观测会只看到 2 个面")
                 return 7
             print("→ 摆放位置在容差内")
+
+        if args.nbv_mode == "fisher_local":
+            obs_coarse = (config.get("observe") or {}).get("workpiece_coarse_efficient") or {}
+            c_tcp = obs_coarse.get("xyz")
+            c_quat = obs_coarse.get("quat")
+            fopt = optimize_local_fisher_view(
+                cur_pose,
+                plan["stored_tcp"],
+                plan["stored_quat"],
+                T_tcp_cam,
+                coarse_tcp=c_tcp,
+                coarse_quat=c_quat,
+                max_shift_mm=args.max_local_shift_mm,
+                max_wrist_deg=args.max_wrist_twist_deg,
+                min_gain_frac=args.min_fisher_gain,
+            )
+            print(
+                f"Fisher 局部 NBV（tested={fopt['candidates_tested']}, ik_ok={fopt['candidates_ik_valid']}, "
+                f"{fopt['elapsed_s']:.2f}s）：Δlogdet={fopt['delta_logdet']:+.3f}，"
+                f"λ_min {fopt['station_lmin']:.0f}→{fopt['fisher_lmin']:.0f} (×{fopt['lmin_ratio']:.2f})，"
+                f"yaw_σ {fopt['station_yaw_sigma_deg']:.3f}°→{fopt['fisher_yaw_sigma_deg']:.3f}°，"
+                f"ΔTCP={fopt['shift_mm']:.1f} mm，ΔJ5/6={fopt['wrist_delta_deg']:.1f}° ({fopt['reason']})"
+            )
+            if fopt["used_fisher"]:
+                print(f"→ 使用 Fisher 局部优化视角：TCP {np.round(fopt['tcp'], 4)}")
+                rc = auto_station({"tcp": fopt["tcp"], "quat": fopt["quat"]}, args.execute)
+                if rc == 6 and args.execute:
+                    print("→ Fisher 视角 MoveIt 规划未通过，自动回退已验证站位执行")
+                    return auto_station({"tcp": plan["stored_tcp"], "quat": plan["stored_quat"]}, True)
+                return rc
+            print("→ 已验证站位接近局部最优，沿用站位位姿")
 
         print("→ 使用该已验证站位（不搜索）")
         return auto_station({"tcp": plan["stored_tcp"], "quat": plan["stored_quat"]},

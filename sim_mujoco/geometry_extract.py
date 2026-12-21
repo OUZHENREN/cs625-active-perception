@@ -330,20 +330,75 @@ def add_workpiece_body(
     vg.conaffinity = 0
     vg.material = "workpiece_mat"
 
-    # Exact collision primitives (group 3, contype=2, conaffinity=7: collides with env(1), fingers(4), slot(1))
-    # Main shielding plate body: X [-0.429, +0.012], Y [0.033, 0.109], Z [-0.240, +0.225]
-    # Plus slight bottom lip at Z [0.160, 0.225]: X [-0.4358, +0.0188]
+    # Exact CAD-verified collision decomposition (group 3, contype=2, conaffinity=7: env(1), fingers(4), slot(1)):
+    # Raycast of shielding_module.stl reveals the true side architecture enabling the 4 mechanical interlocks:
+    #   1) Inner optical core: X [-0.406, -0.011], Y [0.033, 0.109], Z [-0.240, +0.225] (clears slot upper rollers!)
+    #   2) Full-width back side rails (Y [0.096, 0.109]) & front side ribs (Y [0.033, 0.048]) leave the exact
+    #      Y [0.048, 0.096] open side channel that passes slot_upper_roller during -10 deg descent!
+    #   3) Middle locking lugs (Z [-0.059, -0.025], Y [0.012, 0.033]) tuck directly UNDERNEATH slot_upper_roller at 0 deg
+    #      (physically locking out vertical 0-deg extraction -> reproduces Real-Machine Manual #72!).
+    #   4) Lower side stop plates (Z [+0.089, +0.1795], Y [-0.005, 0.033]) mate slot_outer_ramp simultaneously with
+    #      the two bottom Ø26.2 mm cylindrical rollers (Y=29.0, Z=177.1 mm) seating in the left/right wedge pockets!
     fric = (float(friction_mu), 0.003, 0.0005)
+    roller_fric = (0.04, 0.002, 0.0005)  # rolling bearing contact on Ø26.2 mm bottom rollers
+
+    # (1) Inner optical core + bottom base strip
     _add_box_geom(
         body, "mod_body_main",
-        (-0.4290, 0.0330, -0.2400), (0.0120, 0.1090, 0.1600),
+        (-0.4060, 0.0330, -0.2400), (-0.0110, 0.1090, 0.2250),
         contype=2, conaffinity=7, friction=fric,
     )
-    _add_box_geom(
-        body, "mod_body_lower_lip",
-        (-0.4358, 0.0330, 0.1600), (0.0188, 0.1090, 0.2250),
-        contype=2, conaffinity=7, friction=fric,
-    )
+    # (2) Left & right full-width back datum rails & front guide ribs (preserving open Y [48, 96] mm side channel!)
+    for side, x0, x1 in (("left", -0.4290, -0.4060), ("right", -0.0110, 0.0120)):
+        _add_box_geom(
+            body, f"mod_side_back_rib_{side}",
+            (x0, 0.0960, -0.2400), (x1, 0.1090, 0.2250),
+            contype=2, conaffinity=7, friction=fric,
+        )
+        _add_box_geom(
+            body, f"mod_side_front_rib_{side}_upper",
+            (x0, 0.0330, -0.2400), (x1, 0.0400, -0.1050),
+            contype=2, conaffinity=7, friction=fric,
+        )
+        _add_box_geom(
+            body, f"mod_side_front_rib_{side}_lower",
+            (x0, 0.0330, -0.0590), (x1, 0.0400, 0.2250),
+            contype=2, conaffinity=7, friction=fric,
+        )
+
+    # (3) Middle side locking lugs (protrude +21 mm forward to Y=12 mm; lock underneath slot_upper_roller at 0 deg!)
+    for side, x0, x1 in (("left", -0.4290, -0.4200), ("right", 0.0030, 0.0120)):
+        _add_box_geom(
+            body, f"mod_mid_lug_{side}",
+            (x0, 0.0120, -0.0590), (x1, 0.0330, -0.0250),
+            contype=2, conaffinity=7, friction=fric,
+        )
+
+    # (4) Lower side stop plates (protrude +38 mm forward to Y=-5 mm; mate slot_outer_ramp at bottoming!)
+    for side, x0, x1 in (("left", -0.4220, -0.3940), ("right", -0.0230, 0.0050)):
+        _add_box_geom(
+            body, f"mod_lower_side_{side}",
+            (x0, -0.0050, 0.0890), (x1, 0.0330, 0.1795),
+            contype=2, conaffinity=7, friction=fric,
+        )
+
+    # (5) Bottom dual Ø26.2 mm x 6.0 mm cylindrical rollers (exact axle = workpiece_pivot for pure +10 deg straighten!)
+    for side, cx in (("left", -0.4324), ("right", 0.0154)):
+        rg = body.add_geom()
+        rg.name = f"mod_roller_{side}"
+        rg.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+        rg.pos = [cx, 0.0290, 0.1771]
+        rg.quat = rpy_to_wxyz([0.0, math.pi / 2.0, 0.0])  # cylinder axis along workpiece X (slot Y)!
+        rg.size = [0.0131, 0.0030, 0.0]                   # radius 13.1 mm (Ø26.2 mm), half-width 3.0 mm (6.0 mm)
+        rg.group = 3
+        rg.mass = 0.0
+        rg.contype = 2
+        rg.conaffinity = 7
+        rg.condim = 3
+        rg.friction = list(roller_fric)
+        rg.solref = [0.003, 1.0]
+        rg.solimp = [0.95, 0.995, 0.001, 0.5, 2.0]
+        rg.material = "collision_debug_mat"
 
     # Open D-handles (exact STL cavity: Y eye [-0.005, +0.033], Z eye [-0.1528, -0.0448])
     # Left handle:  X [-0.3565, -0.3305], Right handle: X [-0.0865, -0.0605] -> inner span = 244.0 mm
@@ -877,8 +932,9 @@ def add_cell_environment(
     solref = (float(slot_solref[0]), float(slot_solref[1]))
     solimp = (0.97, 0.998, 0.0005, 0.5, 2.0)
 
-    y_lo = -0.4200 - cy
-    y_hi = +0.0346 + cy
+    # Outer Y side walls clear the protruding Ø26.2 mm bottom rollers (Y_left=-420.1, Y_right=+34.7 mm) by +-2.8 mm!
+    y_lo = -0.4208 - cy  # -422.8 mm (2.7 mm outside left roller -420.1 mm!)
+    y_hi = +0.0354 + cy  # +37.4 mm (2.7 mm outside right roller +34.7 mm!)
     x_back = +0.0013 + cx
     x_front_bot = -0.0762 - cx
     z_floor = -0.45964 + float(floor_dz_mm) / 1000.0
@@ -942,26 +998,157 @@ def add_cell_environment(
         contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
     )
 
-    # Left (-Y) and Right (+Y) precision guide walls (+-2 mm clearance!)
+    # Left (-Y) and Right (+Y) precision guide walls (+-2.7 mm tight clearance over 428 mm channel)
+    # PLUS realistic 27 mm top mouth lead-in chamfers (flaring +-10 mm from Z=-32 mm to Z=-5 mm, matching
+    # slot_wall_back_chamfer so misaligned bottom rollers at entry generate clean lateral Fy instead of sitting
+    # dead-flat on an unphysical 90-deg horizontal top shelf!).
+    z_y_ch_split = -0.032
     _add_box_geom(
         slot_body, "slot_wall_y_neg",
-        (x_front_bot - 0.120, y_lo - 0.020, z_floor), (x_back_top + 0.025, y_lo, -0.005),
+        (x_front_bot - 0.120, y_lo - 0.020, z_floor), (x_back_top + 0.025, y_lo, z_y_ch_split),
         contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
     )
     _add_box_geom(
         slot_body, "slot_wall_y_pos",
-        (x_front_bot - 0.120, y_hi, z_floor), (x_back_top + 0.025, y_hi + 0.020, -0.005),
+        (x_front_bot - 0.120, y_hi, z_floor), (x_back_top + 0.025, y_hi + 0.020, z_y_ch_split),
         contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
     )
+    x_ych_c = 0.5 * ((x_front_bot - 0.120) + (x_back_top + 0.025))
+    x_ych_h = 0.5 * ((x_back_top + 0.025) - (x_front_bot - 0.120))
+    dy_ch = 0.010
+    dz_ych = (-0.005) - z_y_ch_split
+    len_ych = math.hypot(dy_ch, dz_ych)
+    ych_thick = 0.016
+    for y_lbl, y_inner, y_sign in (("neg", y_lo, -1.0), ("pos", y_hi, +1.0)):
+        # Outward-flaring bevel: at z_y_ch_split inner edge is y_inner; at Z=-5 mm inner edge is y_inner + y_sign*dy_ch.
+        # Rotation around X: +rx tilts +Z toward -Y -> for neg wall (y_sign=-1, flares to -Y at top) rx = +atan2(dy_ch, dz_ych)!
+        rx_ch = -y_sign * math.atan2(dy_ch, dz_ych)
+        y_face_mid = y_inner + 0.5 * y_sign * dy_ch
+        z_face_mid = 0.5 * (z_y_ch_split + (-0.005))
+        # Shift box center outward along outward normal of the bevel (y_sign*cos, -sin)
+        ang_mag = math.atan2(dy_ch, dz_ych)
+        cy_pos = y_face_mid + y_sign * 0.5 * ych_thick * math.cos(ang_mag)
+        cz_pos = z_face_mid - 0.5 * ych_thick * math.sin(ang_mag)
+        ych = slot_body.add_geom()
+        ych.name = f"slot_wall_y_{y_lbl}_chamfer"
+        ych.type = mujoco.mjtGeom.mjGEOM_BOX
+        ych.pos = [x_ych_c, cy_pos, cz_pos]
+        ych.quat = rpy_to_wxyz([rx_ch, 0.0, 0.0])
+        ych.size = [x_ych_h, 0.5 * ych_thick, 0.5 * len_ych]
+        ych.group = 3
+        ych.mass = 0.0
+        ych.contype = 1
+        ych.conaffinity = 6
+        ych.condim = 3
+        ych.friction = list(fric)
+        ych.solref = list(solref)
+        ych.solimp = list(solimp)
+        ych.material = "collision_debug_mat"
 
-    # Front (-X) angled -10.0 deg guide rails (left & right wings around central gripper/handle cutout!):
-    # Parallel to the true -10.0 deg tilted insertion baseline (at -10 deg bottom, workpiece front face spans
-    # X=-77.0 mm at Z=-460 to X=-156.3 mm at Z=-10; giving ~3 mm clearance -> X=-82.0 mm bot to -161.3 mm top).
-    # Central cutout Y in [-0.388, -0.017] matches real slot_fixture_collision.stl (open front between Y=-390 and Y=-20 mm),
-    # letting both protruding D-handles (Y=-341..-325 & -65..-45 mm), tool0, and motor guard descend freely
-    # while the outer guide wings (Y<=-388 & Y>=-17 mm) constrain the outer edges of the optical plate!
-    x_inner_bot = x_front_bot - 0.0045  # -82.5 mm at Z=-460 (clears -10 deg front face -77.0 mm + 5.5 mm)
-    x_inner_top = x_inner_bot - dz_w * math.tan(math.radians(10.0))  # -161.8 mm at Z=-10 (exact -10.0 deg!)
+    # -------------------------------------------------------------------------
+    # Four CAD-verified mechanical interlock structures inside slot_fixture:
+    #   (A) Left & Right Recessed -10.0 deg Wedge Guide Grooves + Bottom Roller V-Pockets:
+    #       Captures the two Ø26.2 mm bottom rollers (Y_left=-416.6, Y_right=+31.2 mm) along the -10 deg descent
+    #       and seats them cleanly into the bottom pockets (X=-80 mm, Z=-410 mm = exact workpiece_pivot hinge!).
+    #   (B) Left & Right Slot Upper Rollers (Ø25 mm cylinders at X=-95.5, Z=-160.5 mm, Y=[-418,-409.5]/[+22.5,+31]):
+    #       Pass through the workpiece open Y_mod [48, 96] mm side channel during -10 deg descent, then sit directly
+    #       ABOVE mod_mid_lug at 0 deg (physically jamming straight-up 0 deg pull-out -> Real-Machine Manual #72!).
+    #   (C) Left & Right Outer Angled Ramp Stops (Y=[-416,-386] & [-19,+28], Z=[-415,-120]):
+    #       Mates mod_lower_side simultaneously as the bottom rollers seat in the wedge groove pockets!
+    #   (D) Rigid vertical back datum + bottom pivot relief + rigid aluminum bottom floor + +-2 mm Y guide walls.
+    # -------------------------------------------------------------------------
+    roller_fric = (0.04, 0.002, 0.0005)
+    dz_floor_shift = float(floor_dz_mm) / 1000.0
+    tan10 = math.tan(math.radians(10.0))
+    cos10 = math.cos(math.radians(10.0))
+    sin10 = math.sin(math.radians(10.0))
+    ry_m10 = -math.radians(10.0)
+
+    # (A) Left & right TRUE CONVERGING WEDGE GUIDE GROOVES (real CAD angles: front 12.62 deg, back 5.004 deg!)
+    #     + bottom roller V-pockets (strictly in roller protrusion Y planes: Y_left[-425,-417.2], Y_right[+29.8,+37.5]).
+    #     Roller centers at bottom (-10 deg): L=(-78.9, -416.6, -411.3), R=(-81.2, +31.2, -408.5), radius=13.1 mm.
+    #     At bottom Z=-410 mm: groove narrows to X_front=-98.0 mm, X_back=-62.0 mm (36 mm pocket around Ø26.2 mm roller -> +-4.9 mm).
+    #     Extending upward to Z=-30 mm (dz=380 mm):
+    #       - Front wall slopes outward at -12.62 deg -> X_front_top = -98.0 - 380*tan(12.62°) = -183.1 mm
+    #       - Back  wall slopes outward at  -5.004 deg -> X_back_top  = -62.0 - 380*tan(5.004°) =  -95.3 mm
+    #     -> Wide 88 mm funnel mouth in the straight extension space of the groove (easy roller capture!) converging
+    #        smoothly along the ~-9..-10 deg centerline into the tight bottom roller pivot pocket!
+    groove_z_top = -0.0300
+    groove_z_bot = -0.4150
+    groove_dz = groove_z_top - groove_z_bot
+    groove_thick = 0.012
+    x_gf_bot = -0.0990
+    x_gb_bot = -0.0600
+    ang_front = math.radians(12.62)
+    ang_back = math.radians(5.004)
+
+    for side, gy0, gy1, z_seat_nom in (
+        ("left", y_lo - 0.006, -0.4172, -0.4258),
+        ("right", 0.0314, y_hi + 0.006, -0.4258),
+    ):
+        gy_c = 0.5 * (gy0 + gy1)
+        gy_h = 0.5 * (gy1 - gy0)
+        for face_lbl, x_bot, ang_rad, f_sign in (
+            ("front", x_gf_bot, ang_front, -1.0),
+            ("back", x_gb_bot, ang_back, +1.0),
+        ):
+            x_top = x_bot - groove_dz * math.tan(ang_rad)
+            dx_g = x_top - x_bot
+            glen = math.hypot(dx_g, groove_dz)
+            ry_g = math.atan2(dx_g, groove_dz)  # negative (-12.62 deg or -5.004 deg)
+            # Outward normal of box thickness away from groove interior
+            gx = 0.5 * (x_top + x_bot) + f_sign * 0.5 * groove_thick * math.cos(ry_g)
+            gz = 0.5 * (groove_z_top + groove_z_bot) - f_sign * 0.5 * groove_thick * math.sin(ry_g)
+            wg = slot_body.add_geom()
+            wg.name = f"slot_groove_{side}_{face_lbl}"
+            wg.type = mujoco.mjtGeom.mjGEOM_BOX
+            wg.pos = [gx, gy_c, gz]
+            wg.quat = rpy_to_wxyz([0.0, ry_g, 0.0])
+            wg.size = [0.5 * groove_thick, gy_h, 0.5 * glen]
+            wg.group = 3
+            wg.mass = 0.0
+            wg.contype = 1
+            wg.conaffinity = 6
+            wg.condim = 3
+            wg.friction = list(roller_fric)
+            wg.solref = list(solref)
+            wg.solimp = list(solimp)
+            wg.material = "collision_debug_mat"
+
+        # Bottom roller seat pocket (exact CAD left/right heights: -425.8 / -422.6 + floor_dz, synchronized with floor!)
+        z_seat_top = z_seat_nom + dz_floor_shift
+        _add_box_geom(
+            slot_body, f"slot_groove_{side}_seat",
+            (-0.104, gy0, z_seat_top - 0.014), (-0.056, gy1, z_seat_top),
+            contype=1, conaffinity=6, friction=roller_fric, solref=solref, solimp=solimp,
+        )
+
+    # (B) Left & Right Slot Upper Rollers (exact CAD cylinder: X=-93.0, Z=-159.5, R=10.5 mm -> X[-103.5,-82.5], Z_bot=-170.0 mm!)
+    # At 0 deg seated: mod_mid_lug sits at Z=[-210, -175.7], X=[-96.9, -75.7] -> 14.4 mm horizontal overlap directly underneath!
+    # Vertical 0 deg extraction immediately hits slot_upper_roller (reproduces Real-Machine Manual #72!),
+    # while -10 deg descent/extraction passes cleanly with >=5 mm clearance through the workpiece open Y_mod [40, 96] mm side channel!
+    for side, uy0, uy1 in (("left", -0.4180, -0.4095), ("right", 0.0225, 0.0310)):
+        ur = slot_body.add_geom()
+        ur.name = f"slot_upper_roller_{side}"
+        ur.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+        ur.pos = [-0.0930, 0.5 * (uy0 + uy1), -0.1595]
+        ur.quat = rpy_to_wxyz([math.pi / 2.0, 0.0, 0.0])  # cylinder axis along slot Y!
+        ur.size = [0.0105, 0.5 * (uy1 - uy0), 0.0]        # radius 10.5 mm (Ø21 mm), width 8.5 mm
+        ur.group = 3
+        ur.mass = 0.0
+        ur.contype = 1
+        ur.conaffinity = 6
+        ur.condim = 3
+        ur.friction = list(roller_fric)
+        ur.solref = list(solref)
+        ur.solimp = list(solimp)
+        ur.material = "collision_debug_mat"
+
+    # (C) Left & Right Outer Angled Ramp Stops (mates mod_lower_side front face X=-128.3 at Z=-415..-324 mm!)
+    # Clears mod_lower_side (-128.3 mm) by ~4.5 mm nominally along -10 deg descent and provides synchronized
+    # front-lower stop simultaneously with bottom roller pocket seating!
+    x_inner_bot = -0.1255  # -125.5 mm at Z=-460 -> -133.4 mm at Z=-415 (clears mod_lower_side -128.3 mm by +5.1 mm!)
+    x_inner_top = x_inner_bot - dz_w * tan10
     dx_f = x_inner_top - x_inner_bot
     wall_len = math.hypot(dx_f, dz_w)
     ry_front = math.atan2(dx_f, dz_w)   # -10.00 deg!
@@ -969,8 +1156,8 @@ def add_cell_environment(
     mid_z = 0.5 * (z_top_w + (-0.460)) + 0.5 * wall_thick * math.sin(ry_front)
 
     for wname, wy0, wy1 in (
-        ("slot_wall_front_wedge_neg_y", y_lo - 0.020, -0.388),
-        ("slot_wall_front_wedge_pos_y", -0.017, y_hi + 0.020),
+        ("slot_outer_ramp_left", y_lo - 0.020, -0.388),
+        ("slot_outer_ramp_right", -0.017, y_hi + 0.020),
     ):
         wf = slot_body.add_geom()
         wf.name = wname
