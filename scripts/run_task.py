@@ -536,13 +536,14 @@ def main() -> int:
                                      "seconds": round(elapsed, 1)})
             _write_summary(summary, args.summary)
             if completed.returncode != 0:
-                failed_phase, failed_index, phases_total = failed_phase_from_log(
-                    RUNTIME / f"phase_log_{step}.json")
-                write_resume_state(args.scope, args.mode, args.world, step,
-                                   failed_phase, failed_index, phases_total)
+                if not getattr(args, "plan_only", False) and not getattr(args, "dry_run", False):
+                    failed_phase, failed_index, phases_total = failed_phase_from_log(
+                        RUNTIME / f"phase_log_{step}.json")
+                    write_resume_state(args.scope, args.mode, args.world, step,
+                                       failed_phase, failed_index, phases_total)
+                    print(f"[resume] 已记录续跑点：阶段 {failed_index + 1}/{phases_total}"
+                          f"（{failed_phase}）。修复后运行：bash scripts/resume_task.sh")
                 print(f"[{step}] failed with code {completed.returncode}")
-                print(f"[resume] 已记录续跑点：阶段 {failed_index + 1}/{phases_total}"
-                      f"（{failed_phase}）。修复后运行：bash scripts/resume_task.sh")
                 return completed.returncode
 
         elapsed = sum(item.get("seconds", 0) for item in summary["steps"])

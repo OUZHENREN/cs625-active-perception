@@ -587,10 +587,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
                              f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
-    parser.add_argument("--single-segment-within-safe", action="store_true",
+    parser.add_argument("--single-segment-within-safe", action="store_true", default=True,
                         help="终点全程落在绝对安全关节区间内且碰撞校验通过时，不自动分段"
-                             "直接一次性执行（所有者 2026-11-26 批准）。区间外的目标仍然"
-                             "自动分段；在线看门狗、逐点区间检查、到位复核全部保留。")
+                             "直接一次性执行（2026-12-21 所有者定案默认启用：有 MoveIt plan 即可，"
+                             "永久去除 25° 分段；在线看门狗、速度治理、力矩/六维力卫士、逐点区间检查"
+                             "与到位复核全部保留）。")
+    parser.add_argument("--force-auto-split", dest="single_segment_within_safe", action="store_false",
+                        help="恢复历史 25° 自动分段执行（覆盖默认单段模式）")
     parser.add_argument("--no-auto-split", action="store_true",
                         help="超过 25° 行程时拒绝而不是自动分段（默认分段，见 split_plan）")
     parser.add_argument("--action", default=DEFAULT_ACTION,

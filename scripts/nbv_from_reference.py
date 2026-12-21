@@ -177,7 +177,8 @@ def auto_station(target_pose: dict, execute: bool, max_joint_speed: float = 0.0)
 
     exec_cmd = [sys.executable, str(CHUNK_EXECUTOR), str(STATION_PLAN),
                 "--time-scale", "1.0", "--goal-tolerance", "0.001",
-                "--verify-final", "0.004", "--fault-poll", "0.1"]
+                "--verify-final", "0.004", "--fault-poll", "0.1",
+                "--single-segment-within-safe"]
     if max_joint_speed > 0.0:
         exec_cmd += ["--max-joint-speed", f"{min(float(max_joint_speed), 0.10):.4f}"]
     run = subprocess.run(exec_cmd, capture_output=True, text=True, timeout=600)

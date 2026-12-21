@@ -353,7 +353,7 @@
       state.world = b.dataset.world;
       const sel = $("#speedTierSel");
       if (state.world === "real" && sel && parseFloat(sel.value) > 0.20) {
-        sel.value = "0.08";
+        sel.value = "0.05";
       }
     });
   });

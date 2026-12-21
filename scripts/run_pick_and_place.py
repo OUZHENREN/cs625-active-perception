@@ -187,13 +187,19 @@ def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
     为什么单独一步：力控/位置控制都按"当前姿态"沿工具轴下压，姿态差 1.6° 会在
     220 mm 行程上放大成 ~6 mm 横向偏差，正好是槽口单边间隙量级。
     """
+    if getattr(node, "plan_only", False):
+        raise RuntimeError("SAFETY_BLOCK: apply_tilt_correction called in --plan-only mode")
+
     def current_quat():
         got = {}
-        node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
-                                 lambda m: got.__setitem__("m", m), 10)
+        sub = node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
+                                       lambda m: got.__setitem__("m", m), 10)
         deadline = time.time() + 5.0
-        while "m" not in got and time.time() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.1)
+        try:
+            while "m" not in got and time.time() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.1)
+        finally:
+            node.destroy_subscription(sub)
         p = got["m"].pose if "m" in got else None
         return [p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w] if p else None
 
@@ -208,7 +214,7 @@ def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
         if log:
             log.warn("[tilt] 姿态纠正规划失败（保持原姿态，不继续下压）")
         return False, before, before
-    if not node.run_chunks(points, 2, 2.0, 0.0):
+    if not node.run_chunks(points, 1, 2.0, 0.0, phase="insert"):
         return False, before, before
     time.sleep(0.4)
     after_q = current_quat() or fix
@@ -781,6 +787,7 @@ class Runner(Node):
         # previous phase WOULD have ended.
         self.action_name: str = "/arm_controller/follow_joint_trajectory"
         self.world: str = "real"
+        self.plan_only: bool = True
         self.max_joint_speed_cap: float = 0.0
         # 仿真验收用的状态：工件模型名（由配置下发）、最近一次测量失败的原因、
         # 抓取基线（A）。真机路径不读这三个字段。
@@ -964,6 +971,10 @@ class Runner(Node):
         bridge is a Windows PowerShell script, so a sim run would quietly actuate
         the physical gripper while the arm moved in Gazebo.
         """
+        if getattr(self, "plan_only", False) and command != "status":
+            raise RuntimeError(
+                f"SAFETY_BLOCK: gripper({command!r}) called in --plan-only/unconfirmed mode"
+            )
         if self.world == "sim":
             return self._sim_gripper(command, value)
         args = [PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -1509,6 +1520,10 @@ class Runner(Node):
     # ------------------------------------------------------------ execution
     def run_chunks(self, points: list[dict], chunks: int, time_scale: float,
                    dwell: float, phase: str = "", max_joint_speed: float = 0.0) -> bool:
+        if getattr(self, "plan_only", False):
+            raise RuntimeError(
+                "SAFETY_BLOCK: run_chunks called in --plan-only/unconfirmed mode"
+            )
         total = len(points)
         chunks = chunk_count(total, chunks)
         if chunks == 0:
@@ -1564,9 +1579,14 @@ class Runner(Node):
 
     def _exec_chunk(self, path: Path, time_scale: float, dwell: float,
                     phase: str = "", max_joint_speed: float = 0.0) -> bool:
+        if getattr(self, "plan_only", False):
+            raise RuntimeError(
+                "SAFETY_BLOCK: _exec_chunk called in --plan-only/unconfirmed mode"
+            )
         command = ["python3", "-u", "scripts/execute_assembly_chunks.py", str(path),
                    "--time-scale", str(time_scale), "--dwell", str(dwell),
-                   "--goal-tolerance", str(self.goal_tolerance)]
+                   "--goal-tolerance", str(self.goal_tolerance),
+                   "--single-segment-within-safe"]
         if phase:
             command += ["--phase", phase]
         eff_speed = float(max_joint_speed or 0.0)
@@ -2138,7 +2158,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         done += piece
         target = cfg.insert_tcp - cfg.axis * done
         if not cart(f"d5_extract_{index}", target, cfg.entrance_q,
-                    cfg.assembly_velocity_scale, chunks=2):
+                    cfg.assembly_velocity_scale, chunks=1):
             return record
     # D6 lift and transit while holding the workpiece
     lift = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
@@ -2199,11 +2219,9 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
 ALLOW_UNEVEN_CLEARANCE = False
 
 
-# Pushing phases: the tool is in contact with the part/fixture, so a blocked
-# trajectory must be detected early.  They are executed as several short chunks
-# and every chunk end is measured against the plan (see run_chunks).
+# 2026-12-21 所有者定案：永久去除分段（有 MoveIt 规划 + 在线力矩/六维力/关节区间看门狗即单段连续执行）。
 CONTACT_PHASES = {"grasp", "insert", "straighten", "d5_extract"}
-MIN_CONTACT_CHUNKS = 4
+MIN_CONTACT_CHUNKS = 1
 
 
 def profile_for(speeds: dict, name: str, fallback_velocity: float,
@@ -2335,6 +2353,11 @@ def run_cartesian_profile(node, name: str, xyz, quat, profile: SpeedProfile,
     """
     import numpy as _np
 
+    if getattr(node, "plan_only", False):
+        raise RuntimeError(
+            "SAFETY_BLOCK: run_cartesian_profile called in --plan-only/unconfirmed mode"
+        )
+
     plan_elapsed = 0.0
     exec_elapsed = 0.0
     exec_notified = False
@@ -2362,7 +2385,9 @@ def run_cartesian_profile(node, name: str, xyz, quat, profile: SpeedProfile,
                     exec_notified = True
                     on_exec_start()
                 te = time.time()
-                ran = node.run_chunks(points, chunks, time_scale, dwell)
+                ran = node.run_chunks(points, chunks, time_scale, dwell,
+                                      phase=name,
+                                      max_joint_speed=profile.joint_speed_rad_s)
                 exec_elapsed += time.time() - te
                 if not ran:
                     ok = False
@@ -2882,12 +2907,17 @@ def approach_staging_point(pre_xyz, radius_m: float) -> np.ndarray:
 
 def cartesian_move(xyz, velocity: float, time_scale: float,
                    action_name: str = "", goal_tolerance: float | None = None,
-                   sim_flags: str = "") -> bool:
+                   sim_flags: str = "", plan_only: bool = False,
+                   max_joint_speed: float = 0.0) -> bool:
     """用 move_tcp_linear.py 走一段笛卡尔直线（保持当前工具姿态）。
 
     选它而不是 node.plan_cartesian，是因为只有它带**工件点云间隙闸**
     （规划场景里没有工件/桌子，MoveIt 的 avoid_collisions 只覆盖自碰撞——手册第 45 条）。
     """
+    if plan_only:
+        raise RuntimeError(
+            "SAFETY_BLOCK: cartesian_move called in --plan-only/unconfirmed mode"
+        )
     try:
         import yaml as _yaml
         _am = (_yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text())
@@ -2913,6 +2943,8 @@ def cartesian_move(xyz, velocity: float, time_scale: float,
         _env["CS625_SIM_EXEC_FLAGS"] = sim_flags
         # 仿真墙钟慢，执行器等待预算放大（与 _exec_chunk 的 --wait-scale 一致）
         _env["CS625_WAIT_SCALE"] = "3.0"
+    elif max_joint_speed and float(max_joint_speed) > 0.0:
+        _env["CS625_MAX_JOINT_SPEED"] = f"{float(max_joint_speed):.4f}"
     completed = subprocess.run(command, capture_output=True, text=True, timeout=900.0, env=_env)
     code, text = completed.returncode, (completed.stdout or "") + (completed.stderr or "")
     for line in (text or "").strip().splitlines()[-8:]:
@@ -3035,6 +3067,7 @@ def main() -> int:
     ALLOW_UNEVEN_CLEARANCE = bool(getattr(args, "allow_uneven_insert", False))
     rclpy.init()
     node = Runner()
+    node.plan_only = bool(args.plan_only or not args.confirm)
 
     if args.flow == "unload":
         ucfg = load_unload_config(args.config)
@@ -3481,7 +3514,9 @@ def main() -> int:
                 if ok and not plan_only:
                     ok = cartesian_move(pre, velocity, max(2.0, cfg.time_scale),
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
-                                        sim_flags=cfg.sim_exec_flags)
+                                        sim_flags=cfg.sim_exec_flags,
+                                        plan_only=plan_only,
+                                        max_joint_speed=(node.max_joint_speed_cap if cfg.world == "real" else 0.0))
                 step(name, ok, f"v={velocity:.3f} ts={profile.time_scale}"
                                f" 关节到上方{radius*1000:.0f}mm + 笛卡尔{radius*1000:.0f}mm"
                                f" {detail(goal, points)}")
@@ -3510,7 +3545,9 @@ def main() -> int:
                     mark_exec(name)
                     ok = cartesian_move(grasp_xyz, velocity, max(2.0, cfg.time_scale),
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
-                                        sim_flags=cfg.sim_exec_flags)
+                                        sim_flags=cfg.sim_exec_flags,
+                                        plan_only=plan_only,
+                                        max_joint_speed=(node.max_joint_speed_cap if cfg.world == "real" else 0.0))
                 step(name, ok, f"v={velocity:.3f} 笛卡尔下降 "
                                f"{distance*1000:.0f}mm (半速, 间隙闸在线)"
                                + ("" if not plan_only else " [plan-only 未执行]"))
@@ -3759,22 +3796,26 @@ def main() -> int:
                     # 2026-12-18：插入段改为力控（导纳），成功后不再做位置走位。
                     # 2026-12-18（所有者）：insert 以 −10° 为准；实测只到 8.4°
                     # （1.6° 伺服下垂）。下压前先在当前高度把姿态纠到 −10° 并复核。
-                    tilt_ok, tb, ta = apply_tilt_correction(node, np.asarray(xyz, float),
-                                                            quat, log=node.get_logger())
-                    if not tilt_ok:
-                        step(name, False,
-                             f"tilt correction failed: {tb:.2f}° → {ta:.2f}°（目标 {tilt_deg(quat):.2f}°）")
-                        continue
-                    adm = _admittance_cfg()
-                    if adm.get("enabled") and not plan_only:
-                        pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
-                        depth_mm = float(np.linalg.norm(np.asarray(xyz, float) - pre)) * 1000.0
-                        node.get_logger().info(
-                            f"[insert] 力控模式：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
-                            f"最大下压 {min(depth_mm, float(adm.get('max_depth_mm', 30.0))):.1f} mm")
-                        ok_adm, summary = _run_admittance_insert(depth_mm)
-                        step(name, ok_adm, f"admittance {summary}")
-                        continue
+                    # 2026-12-21 安全修复：
+                    #   1) 必须受 not plan_only 保护（此前漏保护导致 --plan-only 触发真机运动）；
+                    #   2) 纠姿位置必须是当前高度 current_tcp()（此前误传 slot 底部 xyz）。
+                    if not plan_only:
+                        tilt_ok, tb, ta = apply_tilt_correction(node, current_tcp(),
+                                                                quat, log=node.get_logger())
+                        if not tilt_ok:
+                            step(name, False,
+                                 f"tilt correction failed: {tb:.2f}° → {ta:.2f}°（目标 {tilt_deg(quat):.2f}°）")
+                            continue
+                        adm = _admittance_cfg()
+                        if adm.get("enabled"):
+                            pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
+                            depth_mm = float(np.linalg.norm(np.asarray(xyz, float) - pre)) * 1000.0
+                            node.get_logger().info(
+                                f"[insert] 力控模式：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
+                                f"最大下压 {min(depth_mm, float(adm.get('max_depth_mm', 30.0))):.1f} mm")
+                            ok_adm, summary = _run_admittance_insert(depth_mm)
+                            step(name, ok_adm, f"admittance {summary}")
+                            continue
                 elif name == "straighten":
                     if "straighten" in chain:
                         xyz, quat = chain["straighten"]

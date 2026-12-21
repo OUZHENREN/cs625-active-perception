@@ -114,3 +114,47 @@ def test_dry_run_reports_the_gate_difference():
     """``--dry-run`` must not return 0 when the gate rejects (runbook step 3)."""
     source = (SCRIPTS / "run_task.py").read_text(encoding="utf-8")
     assert "return 0 if ok else 2" in source
+
+
+# ------------------------------------------------ plan-only fail-closed guards
+def test_plan_only_blocks_all_hardware_primitives(runner, tmp_path):
+    """Regression (2026-12-21): --plan-only must NEVER invoke physical motion or gripper."""
+    fake = object.__new__(runner.Runner)
+    fake.plan_only = True
+    fake.world = "real"
+    fake.max_joint_speed_cap = 0.05
+
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        fake.run_chunks([{"q": [0.0] * 6, "t": 0.0}, {"q": [0.1] * 6, "t": 1.0}], 1, 2.0, 0.0)
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        fake._exec_chunk(tmp_path / "dummy.json", 2.0, 0.0)
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        fake.gripper("grip", 50.0, 0.1)
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        fake.gripper("init")
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        runner.apply_tilt_correction(fake, [1.0, 0.0, 0.4], [0.0, 0.0, 0.0, 1.0])
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        runner.run_cartesian_profile(
+            fake, "insert", [1.0, 0.0, 0.3], [0.0, 0.0, 0.0, 1.0],
+            runner.SpeedProfile(0.01, 2.0, 1), 0.0,
+        )
+    with pytest.raises(RuntimeError, match="SAFETY_BLOCK"):
+        runner.cartesian_move([1.0, 0.0, 0.3], 0.01, 2.0, plan_only=True)
+
+
+def test_insert_phase_guards_tilt_correction_and_uses_current_tcp():
+    """Regression (2026-12-21): apply_tilt_correction must stay under `not plan_only` and current_tcp()."""
+    source = (SCRIPTS / "run_pick_and_place.py").read_text(encoding="utf-8")
+    assert "apply_tilt_correction(node, current_tcp()," in source
+    assert "apply_tilt_correction(node, np.asarray(xyz, float)" not in source
+    assert "MIN_CONTACT_CHUNKS = 1" in source
+
+
+def test_single_segment_default_and_force_split_flag():
+    """Chunking is permanently disabled by default; --force-auto-split re-enables legacy splitting."""
+    mod = load_module("eac_safety_check", SCRIPTS / "execute_assembly_chunks.py")
+    default_args = mod.build_parser().parse_args(["traj.json"])
+    assert default_args.single_segment_within_safe is True
+    split_args = mod.build_parser().parse_args(["traj.json", "--force-auto-split"])
+    assert split_args.single_segment_within_safe is False

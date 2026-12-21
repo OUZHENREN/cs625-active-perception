@@ -79,7 +79,7 @@ class HMIController:
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.08
+        self.speed_tier_rad_s: float = 0.05
 
         # Gripper & hand-guiding safety flags
         self.carrying_workpiece: bool = False

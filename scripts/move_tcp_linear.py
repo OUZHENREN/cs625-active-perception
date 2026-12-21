@@ -255,11 +255,13 @@ def main() -> int:
                               for pt in points]}
         with open("/tmp/mtl.json", "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
-        run = subprocess.run(
-            [sys.executable, "-u", executor_script, "/tmp/mtl.json",
-             "--time-scale", str(time_scale), "--dwell", str(dwell),
-             "--goal-tolerance", "0.002"],
-            capture_output=True)
+        _rot_cmd = [sys.executable, "-u", executor_script, "/tmp/mtl.json",
+                    "--time-scale", str(time_scale), "--dwell", str(dwell),
+                    "--goal-tolerance", "0.002"]
+        _max_spd = os.environ.get("CS625_MAX_JOINT_SPEED", "").strip()
+        if _max_spd:
+            _rot_cmd += ["--max-joint-speed", _max_spd]
+        run = subprocess.run(_rot_cmd, capture_output=True)
         if run.returncode != 0 or b"ALL_ASSEMBLY_CHUNKS_OK" not in (run.stdout or b""):
             message = (run.stdout or b"").decode("utf-8", "replace").strip().splitlines()
             print(f"ROTATE_FAILED rc={run.returncode}",
@@ -360,6 +362,9 @@ def main() -> int:
         _wait = os.environ.get("CS625_WAIT_SCALE", "").strip()
         if _wait:
             _cmd += ["--wait-scale", _wait]
+        _max_spd = os.environ.get("CS625_MAX_JOINT_SPEED", "").strip()
+        if _max_spd and not os.environ.get("CS625_SIM_EXEC_FLAGS", "").strip():
+            _cmd += ["--max-joint-speed", _max_spd]
         run = subprocess.run(_cmd, capture_output=True)
         if run.returncode != 0 or b"ALL_ASSEMBLY_CHUNKS_OK" not in (run.stdout or b""):
             message = (run.stdout or b"").decode("utf-8", "replace").strip().splitlines()
