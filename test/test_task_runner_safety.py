@@ -189,6 +189,10 @@ def test_hmi_plan_replay_smoke(tmp_path):
              "duration_s": 1.0, "points": [{"t": 0.0, "q": q0}, {"t": 1.0, "q": q1}]},
             {"phase": "grip", "carrying": False, "carrying_after": True, "gripper_span_mm": 292.0,
              "duration_s": 0.5, "points": [{"t": 0.0, "q": q1, "span_mm": 240.0}, {"t": 0.5, "q": q1, "span_mm": 292.0}]},
+            {"phase": "lift", "carrying": True, "gripper_span_mm": 292.0,
+             "duration_s": 0.8, "points": [{"t": 0.0, "q": q1}, {"t": 0.8, "q": q0}]},
+            {"phase": "release", "carrying": True, "carrying_after": False, "gripper_span_mm": 240.0,
+             "duration_s": 0.4, "points": [{"t": 0.0, "q": q0, "span_mm": 292.0}, {"t": 0.4, "q": q0, "span_mm": 240.0}]},
         ],
     }), encoding="utf-8")
     rt = MuJoCoSimRuntime()

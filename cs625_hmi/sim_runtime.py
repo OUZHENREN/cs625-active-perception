@@ -617,14 +617,14 @@ class MuJoCoSimRuntime:
 
             def _set_workpiece_freejoint(pos_w: np.ndarray, rot_w: np.ndarray) -> None:
                 q_xyzw = R.from_matrix(rot_w).as_quat()
-                cell.data.qpos[cell.mod_qpos_adr : cell.mod_qpos_adr + 3] = pos_w
-                cell.data.qpos[cell.mod_qpos_adr + 3 : cell.mod_qpos_adr + 7] = [
+                cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = pos_w
+                cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = [
                     q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]
                 ]
 
             def _get_workpiece_T() -> np.ndarray:
-                pos_w = cell.data.qpos[cell.mod_qpos_adr : cell.mod_qpos_adr + 3].copy()
-                qwxyz = cell.data.qpos[cell.mod_qpos_adr + 3 : cell.mod_qpos_adr + 7]
+                pos_w = cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3].copy()
+                qwxyz = cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7]
                 rot_w = R.from_quat([qwxyz[1], qwxyz[2], qwxyz[3], qwxyz[0]]).as_matrix()
                 T = np.eye(4, dtype=float)
                 T[:3, :3] = rot_w
@@ -642,6 +642,20 @@ class MuJoCoSimRuntime:
                 # Reset scene cleanly to initial table workpiece & real starting joint pose
                 with self._lock:
                     mujoco.mj_resetData(cell.model, cell.data)
+                    wp_meta = plan.get("workpiece_pose_world")
+                    if (
+                        isinstance(wp_meta, dict)
+                        and isinstance(wp_meta.get("translation"), list)
+                        and isinstance(wp_meta.get("quaternion"), list)
+                        and len(wp_meta["translation"]) == 3
+                        and len(wp_meta["quaternion"]) == 4
+                    ):
+                        qx, qy, qz, qw = [float(v) for v in wp_meta["quaternion"]]
+                        cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = wp_meta["translation"]
+                        cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = [qw, qx, qy, qz]
+                    else:
+                        cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = cell.workpiece_init_xyz
+                        cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = cell.workpiece_init_wxyz
                     if cell.model.nmocap > 0:
                         mid = cell.model.body("dynamic_obstacle").mocapid[0]
                         cell.data.mocap_pos[mid] = np.array([0.95, 0.28, -5.0])
