@@ -289,7 +289,7 @@ def evaluate_insertion_episode(
     q_cur = cell.get_arm_joints()
     steps = 0
     action_hist = []
-    max_steps = int(round((28.0 if fast_train_mode else 34.0) / ctrl_dt))
+    max_steps = int(round((30.0 if fast_train_mode else 36.0) / ctrl_dt))
 
     for step_i in range(max_steps):
         steps = step_i + 1

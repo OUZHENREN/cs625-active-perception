@@ -342,10 +342,15 @@ class PivotAdmittanceCore {
     str_tcp_rot_ = str_tcp_rot;
   }
 
-  double nominal_tilt_deg(double depth_m) const {
+  double nominal_tilt_deg(double /*depth_m*/) const {
+    // True -10.0 deg inclined baseline insertion (matches common.yaml pre_insert -> insert & Manual §23 ⑤)
+    return cfg_.entry_tilt_deg;
+  }
+
+  double max_rotational_play_deg(double depth_m) const {
+    // Compliant angular play narrows smoothly with depth down to +-1.5 deg at bottom (Manual §23 ②)
     const double u = std::clamp(depth_m / std::max(cfg_.stroke_m, 1e-4), 0.0, 1.0);
-    const double s = u * u * (3.0 - 2.0 * u);
-    return cfg_.entry_tilt_deg + s * (cfg_.bottom_play_tilt_deg - cfg_.entry_tilt_deg);
+    return 3.5 - 2.0 * u;
   }
 
   PivotAdmittanceOutput step(const Vec6& ext_wrench_sensor,
@@ -386,15 +391,11 @@ class PivotAdmittanceCore {
     const double my = deadband(m_slot.y(), cfg_.deadband_m_nm);
     const double blend = std::clamp(depth_m_ / std::max(cfg_.vision_blend_end_m, 1e-4), 0.35, 1.0);
 
-    // Pure pivot rotation during STRAIGHTEN (ZERO forced fx_bias lateral slide!)
-    // Unconditionally stable semi-implicit Euler on damping for all passive scales alpha in [0.35, 3.00]
-    if (state_ == ContactState::STRAIGHTEN) {
-      const double fx_s = deadband(f_slot.x(), 3.5);
-      const double fy_s = deadband(f_slot.y(), 3.5);
-      const double bx_e = cfg_.B_xyz.x() * alpha_b * 1.4;
-      const double by_e = cfg_.B_xyz.y() * alpha_b * 1.4;
-      v_xyz_.x() = (v_xyz_.x() + (fx_s / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
-      v_xyz_.y() = (v_xyz_.y() + (fy_s / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
+    // During STRAIGHTEN/SEATED, lock lateral X/Y 100% (ZERO horizontal translation inside slot!)
+    // so the workpiece executes a PURE +10.0 deg rotation strictly around the locked bottom pivot!
+    if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+      v_xyz_.x() = 0.0;
+      v_xyz_.y() = 0.0;
     } else {
       const double fn_x = blend * fx - cfg_.K_xyz.x() * e_xyz_.x();
       const double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
@@ -402,16 +403,16 @@ class PivotAdmittanceCore {
       const double by_e = cfg_.B_xyz.y() * alpha_b;
       v_xyz_.x() = (v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
       v_xyz_.y() = (v_xyz_.y() + (fn_y / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
+      v_xyz_.x() = std::clamp(v_xyz_.x(), -0.05, 0.05);
+      v_xyz_.y() = std::clamp(v_xyz_.y(), -0.05, 0.05);
+      e_xyz_.x() = std::clamp(e_xyz_.x() + v_xyz_.x() * dt, -cfg_.max_corr_x_neg_m, cfg_.max_corr_x_m);
+      e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
     }
-    v_xyz_.x() = std::clamp(v_xyz_.x(), -0.05, 0.05);
-    v_xyz_.y() = std::clamp(v_xyz_.y(), -0.05, 0.05);
-    e_xyz_.x() = std::clamp(e_xyz_.x() + v_xyz_.x() * dt, -cfg_.max_corr_x_neg_m, cfg_.max_corr_x_m);
-    e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
 
     const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
     const double bry_e = cfg_.B_ry * alpha_b;
     v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
-    const double max_ry_rad = cfg_.max_corr_ry_deg * RealSafetyLimits::kDegToRad;
+    const double max_ry_rad = std::min(cfg_.max_corr_ry_deg, max_rotational_play_deg(depth_m_)) * RealSafetyLimits::kDegToRad;
     e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
 
     // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
@@ -459,8 +460,8 @@ class PivotAdmittanceCore {
     } else if (state_ == ContactState::STRAIGHTEN) {
       step_axial_relief();
       if (straighten_progress_ < 1.0) {
-        double rate = 1.0 / 1.15;
-        if (std::abs(my) > 6.0 || fz_up > 22.0) rate *= 0.40;
+        double rate = 1.0 / 2.20;
+        if (std::abs(my) > 6.0 || fz_up > 22.0) rate *= 0.45;
         straighten_progress_ = std::min(1.0, straighten_progress_ + rate * dt);
         const double s = straighten_progress_;
         const double eased = s * s * (3.0 - 2.0 * s);
@@ -511,7 +512,9 @@ class PivotAdmittanceCore {
                    Vec3& pos_out, Mat3& rot_out) const {
     Mat4 T_base = Mat4::Identity();
     T_base.block<3, 3>(0, 0) = str_tcp_rot_;
-    Vec3 shift(corr_slot.x(), corr_slot.y(), (cfg_.stroke_m - depth_m) + corr_slot.z());
+    const double rem_z = cfg_.stroke_m - depth_m;
+    const double rem_x = -std::max(0.0, rem_z) * std::tan(std::abs(cfg_.entry_tilt_deg) * RealSafetyLimits::kDegToRad);
+    Vec3 shift(rem_x + corr_slot.x(), corr_slot.y(), rem_z + corr_slot.z());
     T_base.block<3, 1>(0, 3) = str_tcp_pos_ + slot_rot_ * shift;
 
     Mat4 R_tilt = Mat4::Identity();
@@ -541,7 +544,7 @@ class PivotAdmittanceCore {
   int bottom_hold_ = 0;
   int flat_settle_steps_ = 0;
   double straighten_progress_ = 0.0;
-  double tilt_at_straighten_start_ = -1.5;
+  double tilt_at_straighten_start_ = -10.0;
 };
 
 // Unloaded KWR75 hand-guiding core (hard <=0.08 m/s cap, virtual walls, >1 Hz dead-man)

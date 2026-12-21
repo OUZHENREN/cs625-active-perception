@@ -23,8 +23,10 @@ for pkg in ("cs625_view_evaluation", "cs625_motion_adapter", "cs625_sensor_adapt
 from cs625_view_evaluation import nbv_algorithm as nbv
 from sim_mujoco.cell_env import CS625MuJoCoCell
 from sim_mujoco.nbv_perception import (
+    anisotropic_joint_cost,
     compute_point_to_plane_fisher_6x6,
     load_workpiece_cad_template,
+    predict_view_visibility_and_fisher,
     run_nbv_episode,
 )
 from sim_mujoco.overhead_vision import OverheadMuJoCoObserver
@@ -114,5 +116,41 @@ def test_mujoco_dual_cam_closed_loop_nbv_converges():
         assert res.yaw_err_deg < 1.0
         assert res.final_yaw_sigma_deg > 0.0
         assert res.fused_points > 100
+        assert res.real_strict_all_views is True
     finally:
         cell.close()
+
+
+def test_nbv_zbuffer_occlusion_and_anisotropic_wrist_cost():
+    pts, nrms = load_workpiece_cad_template(4000)
+    mod_pos = np.array([0.80, 0.60, 0.15])
+    mod_rot = np.eye(3)
+    cam_pos = np.array([0.60, -0.10, 0.45])
+    # Look toward workpiece center
+    center = mod_pos + pts.mean(axis=0)
+    fwd = (center - cam_pos) / np.linalg.norm(center - cam_pos)
+    right = np.cross(fwd, np.array([0.0, 0.0, 1.0]))
+    right /= np.linalg.norm(right)
+    down = np.cross(fwd, right)
+    cam_rot = np.column_stack([right, down, fwd])
+
+    vis_clear, area_clear, dH_clear = predict_view_visibility_and_fisher(
+        cam_pos, cam_rot, mod_pos, mod_rot, pts, nrms, occluder_pts_world=None
+    )
+    # Place a dense blocking baffle directly halfway between camera and workpiece
+    mid = 0.5 * (cam_pos + center)
+    gx, gy = np.meshgrid(np.linspace(-0.22, 0.22, 16), np.linspace(-0.22, 0.22, 16))
+    baffle = mid[None, :] + gx.ravel()[:, None] * right[None, :] + gy.ravel()[:, None] * down[None, :]
+    vis_occ, area_occ, dH_occ = predict_view_visibility_and_fisher(
+        cam_pos, cam_rot, mod_pos, mod_rot, pts, nrms, occluder_pts_world=baffle
+    )
+    assert len(vis_clear) > 200
+    assert len(vis_occ) < 0.25 * len(vis_clear)
+    assert area_occ < 0.25 * area_clear
+    assert float(np.trace(dH_occ)) < 0.25 * float(np.trace(dH_clear))
+
+    # Wrist J5/J6 twist must cost strictly more than base/shoulder translation of equal radian magnitude
+    q0 = np.zeros(6)
+    q_base = np.array([0.3, 0.0, 0.0, 0.0, 0.0, 0.0])
+    q_wrist = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.3])
+    assert anisotropic_joint_cost(q0, q_wrist) > 5.0 * anisotropic_joint_cost(q0, q_base)

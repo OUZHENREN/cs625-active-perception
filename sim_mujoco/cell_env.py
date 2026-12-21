@@ -353,7 +353,10 @@ class CS625MuJoCoCell:
         s_xyzw = self.slot_origin_xyzw if slot_rot_est is None else R.from_matrix(slot_rot_est).as_quat()
         chain = derive_live_insertion_chain(s_pos, s_xyzw, entry_tilt_deg=entry_tilt_deg, extra_height_m=extra_height_m)
 
-        # Compute exact start TCP pose at depth = 0 (pivot elevated by stroke_m = 444.6 mm above straighten!)
+        # Compute exact start TCP pose at depth = 0 ALONG the true -10 deg inclined baseline axis!
+        # At bottom (depth = 444.6 mm), pivot sits at piv_bottom tilted -10 deg;
+        # backing up along the -10 deg axis shifts slot_X by -444.6*tan(10 deg) = -78.4 mm and slot_Z by +444.6 mm,
+        # matching common.yaml pre_insert -> insert -> straighten 1:1!
         str_pos, str_rot = chain["straighten"]
         T_str = np.eye(4)
         T_str[:3, :3] = str_rot
@@ -365,8 +368,9 @@ class CS625MuJoCoCell:
         T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
 
+        dx_inclined = -0.4446 * math.tan(math.radians(abs(entry_tilt_deg)))
         T_start_base = T_str.copy()
-        T_start_base[:3, 3] = str_pos + s_R @ np.array([0.0, 0.0, 0.4446])
+        T_start_base[:3, 3] = str_pos + s_R @ np.array([dx_inclined, 0.0, 0.4446])
         R_tilt = np.eye(4)
         R_tilt[:3, :3] = R.from_euler("y", entry_tilt_deg, degrees=True).as_matrix()
         T_w_tcp = T_start_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
@@ -379,8 +383,8 @@ class CS625MuJoCoCell:
         giw = self.cfgs["common"]["grasp_in_workpiece_frame"]
         T_mod_tcp = pose_to_mat(giw["translation"], giw["quaternion"])
         T_w_mod = T_w_tcp @ np.linalg.inv(T_mod_tcp)
-        # Shift workpiece down ~4 mm along tool +Z so top arch rests snugly on expanded finger tongues before taring
-        T_w_mod[:3, 3] = T_w_mod[:3, 3] + T_w_tcp[:3, :3] @ np.array([0.0, 0.0, 0.0040])
+        # Shift workpiece down ~2.4 mm along tool +Z matching finger tongue take-up before taring
+        T_w_mod[:3, 3] = T_w_mod[:3, 3] + T_w_tcp[:3, :3] @ np.array([0.0, 0.0, 0.0024])
         self.set_workpiece_pose(T_w_mod[:3, 3], mat_to_wxyz(T_w_mod[:3, :3]))
         self.set_payload_compensation(True)
         self.step_hold(0.40)

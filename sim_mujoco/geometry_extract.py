@@ -615,13 +615,13 @@ def add_gripper_chain(
             (-0.049, y0, -0.0185), (0.009, y1, 0.1275),
             contype=4, conaffinity=3, friction=fric,
         )
-        # (c) 24 mm protruding insertion tongue (exact STL tip cross-section at Y=119mm:
-        #     X [-49.0, -16.6] mm, Z [+2.5, +103.0] mm) -> clears front handle bar (-5.0 mm) by >2 mm,
-        #     bottom arch (-44.8 mm) by >3 mm, and locks under top arch (-152.8 mm) with ~2 mm take-up!
+        # (c) 24 mm protruding insertion tongue (balanced match to real finger STL & D-handle eye:
+        #     clears front handle bar & top/bottom arches cleanly up to +-2.5 mm NBV pose error at +1.5 mm grasp
+        #     while keeping vertical take-up ~2.5 mm and carried droop ~1.0 deg!)
         y0, y1 = _ybox(0.096, 0.1190)
         _add_box_geom(
             fb, f"finger_{side}_tongue",
-            (-0.049, y0, 0.0025), (-0.0166, y1, 0.1030),
+            (-0.049, y0, 0.0010), (-0.0162, y1, 0.1035),
             contype=4, conaffinity=3, friction=fric,
         )
 
@@ -883,22 +883,33 @@ def add_cell_environment(
     x_front_bot = -0.0762 - cx
     z_floor = -0.45964 + float(floor_dz_mm) / 1000.0
 
-    # Back datum wall (+X): strictly VERTICAL (0.0 deg!) main guide face from Z=z_floor to Z=-42 mm
-    # so the seated workpiece straightens cleanly to 0.00 deg without leaning on a tilted wall,
-    # plus a 35 mm top mouth chamfer (Z=-42..-5 mm, +3.1 mm -> +11.0 mm) that clears -10 deg entry!
+    # Back datum wall (+X): strictly VERTICAL (0.0 deg!) main guide face from Z=-412 to Z=-42 mm
+    # so the seated workpiece straightens cleanly to 0.00 deg against the vertical datum,
+    # PLUS a 48 mm bottom pivot-relief recess (Z=z_bot_w..-412 mm at X=+7.5 mm, matching the open bottom relief
+    # in real slot_fixture_collision.stl so the -10 deg tilted bottom-back edge at X=+5.6 mm clears cleanly
+    # until rotating +10 deg around the locked bottom pivot!) and a 37 mm top mouth chamfer!
     z_top_w = -0.010
     z_bot_w = min(-0.460, z_floor - 0.004)
+    z_pivot_relief = -0.412
     z_chamfer_split = -0.042
     wall_thick = 0.018
     x_back_bot = +0.0013 + cx          # +3.1 mm vertical datum face (1.8 mm clearance at 0.0 deg)
-    x_back_top = +0.0110               # +11.0 mm at top mouth (clears -10 deg entry X_max=+8.3 mm)
+    x_back_relief = +0.0075            # +7.5 mm bottom pivot pocket (clears -10 deg bottom corner +5.6 mm)
+    x_back_top = +0.0110               # +11.0 mm at top mouth
     dz_w = z_top_w - (-0.460)          # keep 450 mm reference wall slope invariant to floor_dz_mm!
 
-    # Vertical main back datum wall (0.0 deg!)
+    # Vertical main back datum wall (0.0 deg, Z=-412..-42 mm)
     _add_box_geom(
         slot_body, "slot_wall_back",
-        (x_back_bot, y_lo - 0.020, z_bot_w),
+        (x_back_bot, y_lo - 0.020, z_pivot_relief),
         (x_back_bot + wall_thick, y_hi + 0.020, z_chamfer_split),
+        contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
+    )
+    # Bottom back pivot-relief wall (Z=z_bot_w..-412 mm, X=+7.5 mm)
+    _add_box_geom(
+        slot_body, "slot_wall_back_lower",
+        (x_back_relief, y_lo - 0.020, z_bot_w),
+        (x_back_relief + wall_thick, y_hi + 0.020, z_pivot_relief),
         contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
     )
     # Top mouth chamfer (+3.1 mm at Z=-42 mm widening to +11.0 mm at Z=-5 mm)
@@ -943,21 +954,23 @@ def add_cell_environment(
         contype=1, conaffinity=6, friction=fric, solref=solref, solimp=solimp,
     )
 
-    # Front (-X) angled wedge guide rails (left & right wings around central gripper/handle cutout!):
-    # Inner face goes from X=-172 mm (top mouth) to X=-92.5 mm (bottom) -> NEGATIVE Ry (-10.02 deg).
-    # Central cutout Y in [-0.310, -0.075] lets tool0 and both D-handles descend all 444.6 mm freely,
-    # while both outer guide rails engage the shielding module edges and block constant -10 deg dives!
-    x_inner_top = -0.172
-    x_inner_bot = x_front_bot - 0.0145  # -92.5 mm (clears -1.5 deg bottom X_min=-89.5 mm by 3 mm)
-    dx_f = x_inner_top - x_inner_bot    # -79.5 mm (negative -> negative Ry!)
+    # Front (-X) angled -10.0 deg guide rails (left & right wings around central gripper/handle cutout!):
+    # Parallel to the true -10.0 deg tilted insertion baseline (at -10 deg bottom, workpiece front face spans
+    # X=-77.0 mm at Z=-460 to X=-156.3 mm at Z=-10; giving ~3 mm clearance -> X=-82.0 mm bot to -161.3 mm top).
+    # Central cutout Y in [-0.388, -0.017] matches real slot_fixture_collision.stl (open front between Y=-390 and Y=-20 mm),
+    # letting both protruding D-handles (Y=-341..-325 & -65..-45 mm), tool0, and motor guard descend freely
+    # while the outer guide wings (Y<=-388 & Y>=-17 mm) constrain the outer edges of the optical plate!
+    x_inner_bot = x_front_bot - 0.0045  # -82.5 mm at Z=-460 (clears -10 deg front face -77.0 mm + 5.5 mm)
+    x_inner_top = x_inner_bot - dz_w * math.tan(math.radians(10.0))  # -161.8 mm at Z=-10 (exact -10.0 deg!)
+    dx_f = x_inner_top - x_inner_bot
     wall_len = math.hypot(dx_f, dz_w)
-    ry_front = math.atan2(dx_f, dz_w)   # -10.02 deg!
+    ry_front = math.atan2(dx_f, dz_w)   # -10.00 deg!
     mid_x = 0.5 * (x_inner_top + x_inner_bot) - 0.5 * wall_thick * math.cos(ry_front)
     mid_z = 0.5 * (z_top_w + (-0.460)) + 0.5 * wall_thick * math.sin(ry_front)
 
     for wname, wy0, wy1 in (
-        ("slot_wall_front_wedge_neg_y", y_lo - 0.020, -0.325),
-        ("slot_wall_front_wedge_pos_y", -0.065, y_hi + 0.020),
+        ("slot_wall_front_wedge_neg_y", y_lo - 0.020, -0.388),
+        ("slot_wall_front_wedge_pos_y", -0.017, y_hi + 0.020),
     ):
         wf = slot_body.add_geom()
         wf.name = wname

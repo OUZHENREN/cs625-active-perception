@@ -81,11 +81,16 @@ int main() {
   assert(p_out.y() > 0.25);
   assert(!hg.step(push, Mat3::Identity(), 5.0, 0.008, p_out, r_out, clamped));
 
-  // 6. Pivot admittance 10,000-step 1 kHz real-time latency benchmark
+  // 6. Pivot admittance: true -10 deg inclined baseline + locked-pivot pure +10 deg straighten + 1 kHz benchmark
   Mat3 str_rot;
   str_rot << -1, 0, 0, 0, 1, 0, 0, 0, -1;
   PivotAdmittanceCore ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
                            Vec3(1.159, -0.044, 0.310), str_rot);
+  assert(std::abs(ctrl.nominal_tilt_deg(0.0) - (-10.0)) < 1e-9);
+  assert(std::abs(ctrl.nominal_tilt_deg(0.4446) - (-10.0)) < 1e-9);
+  assert(ctrl.max_rotational_play_deg(0.0) > ctrl.max_rotational_play_deg(0.4446));
+  assert(std::abs(ctrl.max_rotational_play_deg(0.4446) - 1.5) < 1e-6);
+
   Vec6 ext; ext << 3.0, -2.5, 4.0, 0.1, 0.6, 0.0;
   std::vector<double> us;
   us.reserve(10000);

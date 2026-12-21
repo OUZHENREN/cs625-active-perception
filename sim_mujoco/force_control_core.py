@@ -264,21 +264,34 @@ class PivotAdmittanceController:
         self._bottom_settle_steps = 0
 
     def nominal_tilt_deg(self, depth_m: float) -> float:
-        """Owner craft rules #2 & #4: smoothly reduce tilt from -10 deg to -1.5 deg with depth."""
+        """True -10 deg inclined baseline insertion (matches common.yaml pre_insert -> insert & Manual §23 ⑤):
+
+        Workpiece descends along the -10.0 deg tilted baseline all the way to the bottom floor,
+        preserving a full +10.0 deg pure rotation around the locked bottom pivot during STRAIGHTEN!
+        """
+        return float(self.p.entry_tilt_deg)
+
+    def max_rotational_play_deg(self, depth_m: float) -> float:
+        """Owner craft rule #2 (Manual §23 ②): compliant angular play narrows with depth down to +-1.5 deg at bottom."""
         u = float(np.clip(depth_m / max(self.p.stroke_m, 1e-4), 0.0, 1.0))
-        # Smooth ease so top mouth stays close to -10 deg and narrows smoothly to -1.5 deg at bottom
-        s = u * u * (3.0 - 2.0 * u)
-        return self.p.entry_tilt_deg + s * (self.p.bottom_play_tilt_deg - self.p.entry_tilt_deg)
+        return float(3.5 - 2.0 * u)
 
     def _compose_tcp_from_pivot(self, depth_m: float, tilt_deg: float, corr_slot_xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Compute TCP pose from pivot depth, pivot tilt around tool/slot Y, and slot-frame compliance offset."""
-        # Start from straighten TCP pose (vertical, depth = stroke_m)
-        # Shift upward along slot +Z by (stroke_m - depth_m) + compliance offset in slot frame
+        """Compute TCP pose along the TRUE -10 deg inclined baseline axis + pure rotation about workpiece pivot.
+
+        At depth_m = 0 -> pivot sits at (-stroke*tan(10°), 0, +stroke) above straighten pivot (pre_insert).
+        At depth_m = stroke_m -> pivot sits AT straighten pivot (insert_tilted), ready for PURE +10 deg pivot rotation
+        with ZERO horizontal X/Y translation inside the tight slot!
+        """
+        rem_z = self.p.stroke_m - depth_m
+        # For depth > stroke_m (deeper unknown floor floor_dz < 0), continue straight down along slot -Z
+        # without pushing +X further into the back wall!
+        rem_x = -max(0.0, rem_z) * math.tan(math.radians(abs(self.p.entry_tilt_deg)))
         T_base = self.T_straighten.copy()
-        slot_shift = np.array([corr_slot_xyz[0], corr_slot_xyz[1], (self.p.stroke_m - depth_m) + corr_slot_xyz[2]])
+        slot_shift = np.array([rem_x + corr_slot_xyz[0], corr_slot_xyz[1], rem_z + corr_slot_xyz[2]])
         T_base[:3, 3] = self.str_tcp_pos + self.slot_rot @ slot_shift
 
-        # Conjugate rotation around workpiece rotation pivot by tilt_deg (keeps bottom pivot stationary!)
+        # Conjugate pure rotation around workpiece rotation pivot (-46, 0, 375.5) mm -> pivot stays 100% stationary!
         R_tilt = np.eye(4)
         R_tilt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
         T_cmd = T_base @ self.T_tcp_piv @ R_tilt @ self.T_piv_tcp
@@ -394,31 +407,29 @@ class PivotAdmittanceController:
         B_z = self.p.B_xyz[2] * a_z
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
-        # During STRAIGHTEN, keep the bottom pivot pinned (pure rotation around pivot, ZERO forced lateral slide!),
-        # only yielding gently if real lateral wall contact exceeds 3.5 N!
+        # During STRAIGHTEN, LOCK lateral X/Y translation 100% (ZERO sliding inside the tight slot!)
+        # so the workpiece executes a PURE +10 deg rotation strictly around the locked bottom pivot axis!
         # Unconditionally stable semi-implicit Euler on damping: v_next = (v + (F_net/M)*dt) / (1 + (B/M)*dt),
         # guaranteeing zero numerical blowup for ANY passive damping scale alpha in [0.35, 3.00]!
-        if self.state == ContactState.STRAIGHTEN:
-            fx_s = self._deadband(float(f_slot[0]), 3.5)
-            fy_s = self._deadband(float(f_slot[1]), 3.5)
-            bx_eff, by_eff = B_x * 1.4, B_y * 1.4
-            self.v_xyz[0] = (self.v_xyz[0] + (fx_s / M_x) * dt) / (1.0 + (bx_eff / M_x) * dt)
-            self.v_xyz[1] = (self.v_xyz[1] + (fy_s / M_y) * dt) / (1.0 + (by_eff / M_y) * dt)
+        if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
+            self.v_xyz[0] = 0.0
+            self.v_xyz[1] = 0.0
         else:
             f_net_x = blend * fx - K_x * self.e_xyz[0]
             f_net_y = blend * fy - K_y * self.e_xyz[1]
             self.v_xyz[0] = (self.v_xyz[0] + (f_net_x / M_x) * dt) / (1.0 + (B_x / M_x) * dt)
             self.v_xyz[1] = (self.v_xyz[1] + (f_net_y / M_y) * dt) / (1.0 + (B_y / M_y) * dt)
-        self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.05, 0.05))
-        self.v_xyz[1] = float(np.clip(self.v_xyz[1], -0.05, 0.05))
-        self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
-        self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, -self.p.max_corr_y_m, self.p.max_corr_y_m))
+            self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.05, 0.05))
+            self.v_xyz[1] = float(np.clip(self.v_xyz[1], -0.05, 0.05))
+            self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
+            self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, -self.p.max_corr_y_m, self.p.max_corr_y_m))
 
         # Pivot rotational admittance (M_ry ddot_e + B_ry dot_e + K_ry e = m_pivot_y, semi-implicit damping!)
+        # Allowable play narrows smoothly with depth down to +-1.5 deg at bottom (Manual §23 ②).
         B_ry = self.p.B_ry * a_ry
         m_net_ry = blend * my - self.p.K_ry * self.e_ry
         self.v_ry = float(np.clip((self.v_ry + (m_net_ry / self.p.M_ry) * dt) / (1.0 + (B_ry / self.p.M_ry) * dt), -0.35, 0.35))
-        max_ry_rad = math.radians(self.p.max_corr_ry_deg)
+        max_ry_rad = math.radians(min(self.p.max_corr_ry_deg, self.max_rotational_play_deg(self.depth_m)))
         self.e_ry = float(np.clip(self.e_ry + self.v_ry * dt, -max_ry_rad, max_ry_rad))
 
         # Helper: K_z = 0 axial force-regulated Z relief on rigid aluminum floor during BOTTOM_CONTACT/Y_RELIEF/STRAIGHTEN!
@@ -517,21 +528,21 @@ class PivotAdmittanceController:
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.STRAIGHTEN:
-            # Pure rotation around bottom workpiece pivot (-1.5 -> 0.00 deg) WITH continuous K_z=0 rigid-floor relief!
+            # PURE +10.0 deg rotation around locked bottom workpiece pivot (-10.0 -> 0.00 deg)!
+            # ZERO horizontal X/Y translation inside slot; only micro K_z=0 vertical relief handles the 2 mm bottom arc!
             _step_axial_floor_relief()
             if self._straighten_progress < 1.0:
-                rate = (1.0 / 1.10) * float(np.clip(beta_feed, 0.65, 1.25))
+                rate = (1.0 / 2.20) * float(np.clip(beta_feed, 0.65, 1.25))
                 if abs(my) > 6.0 or fz_up_signed > 22.0:
-                    rate *= 0.40
+                    rate *= 0.45
                 self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
                 s = self._straighten_progress
                 eased = s * s * (3.0 - 2.0 * s)
-                start_deg = getattr(self, "_tilt_at_straighten_start", self.p.bottom_play_tilt_deg)
+                start_deg = getattr(self, "_tilt_at_straighten_start", self.p.entry_tilt_deg)
                 self.tilt_deg = float((1.0 - eased) * start_deg)
                 self._flat_settle_steps = 0
             else:
                 # Flat-seat touchdown: after reaching exact 0.00 deg, gently settle flush onto the true aluminum floor
-                # (taking up any 1-2 mm upward Z-relief used during corner rotation) before releasing!
                 self.tilt_deg = 0.0
                 self._flat_settle_steps = getattr(self, "_flat_settle_steps", 0) + 1
                 if fz_up_signed < 5.0 and self._flat_settle_steps < 25:

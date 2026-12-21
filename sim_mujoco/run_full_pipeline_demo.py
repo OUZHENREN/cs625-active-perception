@@ -269,10 +269,13 @@ def _run_unload_stage(
     )
     t_unload += d_pull + d_ret
 
-    # Helper anchored directly to ACTUAL gripped upright pose (zero step jump at d4 start!)
+    # Helper anchored directly to ACTUAL gripped upright pose:
+    #   1) d4_tilt_for_removal: PURE -10.0 deg rotation about locked bottom pivot (lift_m = 0, ZERO X/Y slide!);
+    #   2) d5_extract: pull out ALONG the true -10.0 deg tilted baseline axis (dx = -lift_m * tan(10°), dz = +lift_m)!
     def _compose_extract_tcp(lift_m: float, tilt_deg: float, corr_xy_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         T_base = np.eye(4); T_base[:3, :3] = slot_grasp_rot
-        slot_shift = np.array([corr_xy_m[0], corr_xy_m[1], lift_m])
+        dx_incl = -max(0.0, lift_m) * math.tan(math.radians(10.0))
+        slot_shift = np.array([dx_incl + corr_xy_m[0], corr_xy_m[1], lift_m])
         T_base[:3, 3] = anchor_pos + s_rot @ slot_shift
         Rt = np.eye(4); Rt[:3, :3] = R.from_euler("y", tilt_deg, degrees=True).as_matrix()
         T_cmd = T_base @ T_tcp_piv @ Rt @ T_piv_tcp
@@ -288,19 +291,19 @@ def _run_unload_stage(
     v_xy = np.zeros(2, dtype=float)
     extract_peak_f = 0.0
 
-    # 4. d4_tilt_for_removal: DEDICATED pure pivot rotation (0.0° -> -1.5°) with 6 mm floor clearance BEFORE lifting!
-    n_tilt = int(round(0.90 / ctrl_dt))
+    # 4. d4_tilt_for_removal: PURE -10.0 deg pivot rotation (0.0° -> -10.0°) at bottom with ZERO lateral slide!
+    n_tilt = int(round(2.00 / ctrl_dt))
     for k in range(1, n_tilt + 1):
         if stop_event is not None and stop_event.is_set():
             return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
         u = k / n_tilt
         s = u * u * (3.0 - 2.0 * u)
-        tilt_deg = -1.5 * s
+        tilt_deg = -10.0 * s
         R_ft = cell.get_ft_site_rot()
         ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
         f_slot = s_rot.T @ (R_ft @ ext[:3])
         extract_peak_f = max(extract_peak_f, float(np.linalg.norm(f_slot[:2])))
-        t_pos, t_rot = _compose_extract_tcp(0.0, tilt_deg, corr_xy)
+        t_pos, t_rot = _compose_extract_tcp(0.0, tilt_deg, np.zeros(2))
         ik = solve_site_ik(cell.model, t_pos, t_rot, q_init=q_cur, mode="sim_relaxed", max_iter=25)
         if ik.success:
             for sub in range(substeps):
@@ -321,9 +324,9 @@ def _run_unload_stage(
                 "contact_class": "BOTTOM_CONTACT",
                 "ext_wrench": [round(float(v), 3) for v in ext],
             })
-    t_unload += 0.90
+    t_unload += 2.00
 
-    # 5. d5_extract: FORCE-COMPLIANT progressive pivot extraction (lift 0 -> 445 mm, tilt -1.5° -> -10.0°!)
+    # 5. d5_extract: FORCE-COMPLIANT extraction ALONG the -10.0 deg inclined baseline axis (lift 0 -> 445 mm, tilt = -10.0°!)
     n_ext = int(round(7.0 / ctrl_dt))
     for k in range(1, n_ext + 1):
         if stop_event is not None and stop_event.is_set():
@@ -332,7 +335,7 @@ def _run_unload_stage(
         s = u * u * (3.0 - 2.0 * u)
         lift_m = 0.445 * s
         depth_rem = max(0.0, 0.445 - lift_m)
-        tilt_deg = -1.5 + s * (-10.0 - (-1.5))
+        tilt_deg = -10.0
 
         R_ft = cell.get_ft_site_rot()
         ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
@@ -640,7 +643,9 @@ def run_full_thesis_pipeline(
         piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
-        T_base = np.eye(4); T_base[:3, :3] = str_rot; T_base[:3, 3] = str_pos + s_rot_est @ np.array([0.0, 0.0, 0.4446])
+        T_base = np.eye(4); T_base[:3, :3] = str_rot
+        dx_incl = -0.4446 * math.tan(math.radians(10.0))
+        T_base[:3, 3] = str_pos + s_rot_est @ np.array([dx_incl, 0.0, 0.4446])
         R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", -10.0, degrees=True).as_matrix()
         T_entry = T_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
 

@@ -157,7 +157,7 @@ def run_insertion_trial(
         abort_reason = ""
         fsm_counts: dict[str, int] = {}
         confusion: dict[str, int] = {}
-        max_steps = int(round(32.0 / ctrl_dt))  # 32 s sim cap
+        max_steps = int(round(36.0 / ctrl_dt))  # 36 s sim cap (covers -10 deg inclined descent + full +10 deg pivot straighten)
         q_cur = cell.get_arm_joints()
         overforce_open = 0
 
@@ -177,9 +177,9 @@ def run_insertion_trial(
 
             done_now = False
             if arm in ("A1", "A2"):
-                # Open-loop straight insertion:
-                #   A1 keeps constant -10 deg until bottom then tries +10 deg straighten (jams on narrowing wedge!)
-                #   A2 follows open-loop progressive schedule WITHOUT any force compliance
+                # Open-loop baselines WITHOUT force compliance:
+                #   A1: Open-loop vertical straight-down descent (no -10 deg inclined baseline, jams against slot wedge/back wall)
+                #   A2: Open-loop -10 deg inclined descent + open-loop +10 deg bottom pivot straighten (zero force feedback)
                 f_mag = float(np.linalg.norm(f_slot))
                 if f_mag > params.abort_force_n:
                     overforce_open += 1
@@ -192,13 +192,24 @@ def run_insertion_trial(
 
                 if ctrl.depth_m < params.stroke_m:
                     ctrl.depth_m = min(params.stroke_m, ctrl.depth_m + params.nominal_feed_m_s * ctrl_dt)
-                    ctrl.tilt_deg = params.entry_tilt_deg if arm == "A1" else ctrl.nominal_tilt_deg(ctrl.depth_m)
-                    t_pos, t_rot = ctrl._compose_tcp_from_pivot(ctrl.depth_m, ctrl.tilt_deg, np.zeros(3))
+                    ctrl.tilt_deg = params.entry_tilt_deg
+                    if arm == "A1":
+                        # Naive straight vertical descent from entry pose (ignores -10 deg inclined track)
+                        rem_z = params.stroke_m - ctrl.depth_m
+                        dx_entry = -params.stroke_m * math.tan(math.radians(abs(params.entry_tilt_deg)))
+                        t_pos, t_rot = ctrl._compose_tcp_from_pivot(
+                            ctrl.depth_m,
+                            ctrl.tilt_deg,
+                            np.array([dx_entry - (-max(0.0, rem_z) * math.tan(math.radians(abs(params.entry_tilt_deg)))), 0.0, 0.0]),
+                        )
+                    else:
+                        t_pos, t_rot = ctrl._compose_tcp_from_pivot(ctrl.depth_m, ctrl.tilt_deg, np.zeros(3))
                     state_label = ContactState.WEDGE_SLIDE
                 else:
-                    ctrl._straighten_progress = min(1.0, ctrl._straighten_progress + ctrl_dt / 1.2)
-                    start_t = params.entry_tilt_deg if arm == "A1" else params.bottom_play_tilt_deg
-                    ctrl.tilt_deg = (1.0 - ctrl._straighten_progress) * start_t
+                    ctrl._straighten_progress = min(1.0, ctrl._straighten_progress + ctrl_dt / 2.2)
+                    s = ctrl._straighten_progress
+                    eased = s * s * (3.0 - 2.0 * s)
+                    ctrl.tilt_deg = (1.0 - eased) * params.entry_tilt_deg
                     t_pos, t_rot = ctrl._compose_tcp_from_pivot(ctrl.depth_m, ctrl.tilt_deg, np.zeros(3))
                     state_label = ContactState.STRAIGHTEN if ctrl._straighten_progress < 1.0 else ContactState.SEATED
                     if ctrl._straighten_progress >= 1.0:
@@ -381,7 +392,8 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
-        T_base = np.eye(4); T_base[:3, :3] = str_rot; T_base[:3, 3] = str_pos + s_rot @ np.array([0.0, 0.0, 0.4446])
+        dx_incl = -0.4446 * math.tan(math.radians(10.0))
+        T_base = np.eye(4); T_base[:3, :3] = str_rot; T_base[:3, 3] = str_pos + s_rot @ np.array([dx_incl, 0.0, 0.4446])
         R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", -10.0, degrees=True).as_matrix()
         T_entry = T_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
 
@@ -409,7 +421,7 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         q_cur = cell.get_arm_joints()
         ins_steps = 0
         peak_fz = 0.0
-        for _ in range(int(round(30.0 / ctrl_dt))):
+        for _ in range(int(round(36.0 / ctrl_dt))):
             ins_steps += 1
             R_ft = cell.get_ft_site_rot()
             ext_w = ft_proc.process(cell.read_kwr75_raw(), R_ft)

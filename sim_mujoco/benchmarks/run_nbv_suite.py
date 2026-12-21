@@ -40,12 +40,14 @@ def run_nbv_benchmark(
     *,
     n_nominal: int = 6,
     n_free: int = 4,
+    n_occluded: int = 4,
     seed: int = 20261220,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     rng = np.random.default_rng(seed)
 
-    cell = CS625MuJoCoCell()
+    cell = CS625MuJoCoCell(add_dynamic_obstacle=True)
+    obs_mid = cell.model.body("dynamic_obstacle").mocapid[0]
     base_xyz = cell.workpiece_init_xyz.copy()
     base_rpy = np.array(cell.cfgs["real_cell"]["module"]["pose_world"][3:6], dtype=float)
 
@@ -58,15 +60,20 @@ def run_nbv_benchmark(
         (float(rng.uniform(-0.200, 0.012)), float(rng.uniform(-0.150, 0.120)), float(rng.uniform(-45.0, 45.0)))
         for _ in range(n_free)
     ]
+    occluded_perts = [
+        (float(rng.uniform(-0.025, 0.025)), float(rng.uniform(-0.025, 0.025)), float(rng.uniform(-12.0, 12.0)))
+        for _ in range(n_occluded)
+    ]
 
     all_results: list[NBVEpisodeResult] = []
     nominal_arms = ("fixed_station", "visible_area_nbv", "global_nbv_reachable", "station_local_nbv", "dual_cam_free_nbv")
 
-    print(f"=== [1/2] Nominal Perturbation NBV Suite (+-25mm, +-10deg, N={n_nominal}) ===")
+    print(f"=== [1/3] Nominal Perturbation NBV Suite (+-25mm, +-10deg, N={n_nominal}) ===")
     for arm in nominal_arms:
         sub = []
         for idx, (dx, dy, dyaw_deg) in enumerate(nominal_perts):
             cell.reset()
+            cell.data.mocap_pos[obs_mid] = np.array([0.80, 0.25, -5.0])
             p_xyz = base_xyz + np.array([dx, dy, 0.0])
             p_rpy = base_rpy + np.array([0.0, 0.0, math.radians(dyaw_deg)])
             cell.set_workpiece_pose(p_xyz, rpy_to_wxyz(p_rpy))
@@ -78,17 +85,19 @@ def run_nbv_benchmark(
             f"  [{arm:22s}] pos_err={np.mean([r.pos_err_mm for r in sub]):5.2f}mm "
             f"yaw_err={np.mean([r.yaw_err_deg for r in sub]):4.2f}deg "
             f"yaw_sig={np.mean([r.final_yaw_sigma_deg for r in sub]):5.3f}deg "
+            f"dW={np.mean([r.max_wrist_delta_deg for r in sub]):4.1f}deg "
             f"views={np.mean([r.views_taken for r in sub]):3.1f} "
             f"t={np.mean([r.sim_motion_time_s for r in sub]):4.1f}s "
             f"real_ok={sum(r.real_strict_all_views for r in sub)}/{len(sub)}"
         )
 
-    print(f"\n=== [2/2] Arbitrary Free-Placement Stress Suite (+-85mm, +-28deg, N={n_free}) ===")
+    print(f"\n=== [2/3] Arbitrary Free-Placement Stress Suite (up to 200mm, +-45deg, N={n_free}) ===")
     free_results: list[NBVEpisodeResult] = []
     for arm in ("fixed_station", "dual_cam_free_nbv"):
         sub = []
         for idx, (dx, dy, dyaw_deg) in enumerate(free_perts):
             cell.reset()
+            cell.data.mocap_pos[obs_mid] = np.array([0.80, 0.25, -5.0])
             p_xyz = base_xyz + np.array([dx, dy, 0.0])
             p_rpy = base_rpy + np.array([0.0, 0.0, math.radians(dyaw_deg)])
             cell.set_workpiece_pose(p_xyz, rpy_to_wxyz(p_rpy))
@@ -99,8 +108,36 @@ def run_nbv_benchmark(
         print(
             f"  [{arm:22s}] pos_err={np.mean([r.pos_err_mm for r in sub]):5.2f}mm "
             f"yaw_err={np.mean([r.yaw_err_deg for r in sub]):4.2f}deg "
+            f"dW={np.mean([r.max_wrist_delta_deg for r in sub]):4.1f}deg "
             f"views={np.mean([r.views_taken for r in sub]):3.1f} "
-            f"t={np.mean([r.sim_motion_time_s for r in sub]):4.1f}s"
+            f"t={np.mean([r.sim_motion_time_s for r in sub]):4.1f}s "
+            f"real_ok={sum(r.real_strict_all_views for r in sub)}/{len(sub)}"
+        )
+
+    print(f"\n=== [3/3] Occluded Workpiece Stress Suite (front-left baffle occluder, N={n_occluded}) ===")
+    occluded_results: list[NBVEpisodeResult] = []
+    occluded_arms = ("fixed_station", "visible_area_nbv", "station_local_nbv", "dual_cam_free_nbv")
+    for arm in occluded_arms:
+        sub = []
+        for idx, (dx, dy, dyaw_deg) in enumerate(occluded_perts):
+            cell.reset()
+            p_xyz = base_xyz + np.array([dx, dy, 0.0])
+            p_rpy = base_rpy + np.array([0.0, 0.0, math.radians(dyaw_deg)])
+            cell.set_workpiece_pose(p_xyz, rpy_to_wxyz(p_rpy))
+            # Place physical cylindrical occluder directly across the front-center line of sight of nominal stations!
+            wc = p_xyz + R.from_euler("xyz", p_rpy).as_matrix() @ np.array([-0.2085, 0.0634, -0.0184])
+            cell.data.mocap_pos[obs_mid] = np.array([wc[0] - 0.06, wc[1] - 0.30, wc[2] + 0.24])
+            cell.step_hold(0.10)
+            res = run_nbv_episode(cell, arm, 200 + idx, max_views=3, rng_seed=seed + 1999)
+            sub.append(res)
+            occluded_results.append(res)
+        print(
+            f"  [{arm:22s}] pos_err={np.mean([r.pos_err_mm for r in sub]):5.2f}mm "
+            f"yaw_err={np.mean([r.yaw_err_deg for r in sub]):4.2f}deg "
+            f"dW={np.mean([r.max_wrist_delta_deg for r in sub]):4.1f}deg "
+            f"views={np.mean([r.views_taken for r in sub]):3.1f} "
+            f"t={np.mean([r.sim_motion_time_s for r in sub]):4.1f}s "
+            f"real_ok={sum(r.real_strict_all_views for r in sub)}/{len(sub)}"
         )
 
     cell.close()
@@ -119,6 +156,7 @@ def run_nbv_benchmark(
                 "mean_pos_sigma_mm": round(float(np.mean([r.final_pos_sigma_mm for r in sub])), 3),
                 "mean_yaw_sigma_deg": round(float(np.mean([r.final_yaw_sigma_deg for r in sub])), 4),
                 "mean_lambda_min": round(float(np.mean([r.final_lambda_min for r in sub])), 1),
+                "mean_max_wrist_delta_deg": round(float(np.mean([r.max_wrist_delta_deg for r in sub])), 2),
                 "mean_views": round(float(np.mean([r.views_taken for r in sub])), 2),
                 "mean_time_s": round(float(np.mean([r.sim_motion_time_s for r in sub])), 2),
                 "real_strict_pass_rate": round(sum(r.real_strict_all_views for r in sub) / len(sub), 3),
@@ -129,8 +167,10 @@ def run_nbv_benchmark(
         "wall_time_s": round(time.perf_counter() - t0, 2),
         "nominal_summary": _agg(all_results, nominal_arms),
         "free_placement_summary": _agg(free_results, ("fixed_station", "dual_cam_free_nbv")),
+        "occluded_summary": _agg(occluded_results, occluded_arms),
         "nominal_trials": [asdict(r) for r in all_results],
         "free_trials": [asdict(r) for r in free_results],
+        "occluded_trials": [asdict(r) for r in occluded_results],
     }
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,9 +184,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="MuJoCo 4.1 5-arm occlusion-aware NBV benchmark")
     ap.add_argument("--nominal", type=int, default=6)
     ap.add_argument("--free", type=int, default=4)
+    ap.add_argument("--occluded", type=int, default=4)
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
-    run_nbv_benchmark(n_nominal=2 if args.smoke else args.nominal, n_free=2 if args.smoke else args.free)
+    run_nbv_benchmark(
+        n_nominal=2 if args.smoke else args.nominal,
+        n_free=2 if args.smoke else args.free,
+        n_occluded=2 if args.smoke else args.occluded,
+    )
     return 0
 
 
