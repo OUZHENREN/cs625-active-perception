@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import importlib.util
 import json
@@ -322,6 +323,11 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
     nbv_mode = getattr(args, "nbv_mode", "station")
     if nbv_mode and nbv_mode != "station":
         command += ["--nbv-mode", nbv_mode]
+    max_js = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
+    if max_js > 0.0:
+        if getattr(args, "world", "real") == "real":
+            max_js = min(max_js, 0.20)
+        command += ["--max-joint-speed", f"{max_js:.4f}"]
     return command
 
 
@@ -367,6 +373,9 @@ def main() -> int:
                         choices=("station", "fisher_local"),
                         help="NBV 选位模式：station = 已验证预教站位（默认）；"
                              "fisher_local = 站位邻域 Z-buffer D+E Fisher 局部最优（含自动回退站位）")
+    parser.add_argument("--max-joint-speed", type=float, default=0.0,
+                        help="用户自选单关节速度上限（rad/s，如 0.05/0.08/0.10/0.15/0.20）；"
+                             "真机仅允许向下限速，最高仍受执行器 0.10（接触/负载）与 0.20（空载白名单）硬上限约束")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -381,6 +390,12 @@ def main() -> int:
     merged = merge_configs(merged, mode_cfg)
     merged["world"] = args.world
     merged["nbv_mode"] = args.nbv_mode
+    user_speed_cap = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
+    if user_speed_cap > 0.0:
+        if args.world == "real" and user_speed_cap > 0.20:
+            print(f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 0.200 rad/s（非空载白名单段仍受 0.100 限制）")
+            user_speed_cap = 0.20
+        merged["max_joint_speed_cap"] = round(user_speed_cap, 4)
     effective = write_effective(args.scope, args.mode, merged)
 
     model_path = pathlib.Path(args.model) if args.model else latest_model_path()
@@ -388,6 +403,10 @@ def main() -> int:
 
     print(f"scope={args.scope} mode={args.mode} world={args.world} nbv_mode={args.nbv_mode} "
           f"flow(s)={scope_steps(args.scope)}")
+    if user_speed_cap > 0.0:
+        print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，用户自选上限；非白名单段 ≤ min({user_speed_cap:.2f}, 0.10))")
+    else:
+        print("max joint speed  : 默认（常规/负载段 ≤ 0.10 rad/s [5.7°/s]，空载白名单段 ≤ 0.20 rad/s [11.5°/s]；可用 --max-joint-speed 0.05..0.20 调慢）")
     print(f"effective config : {effective}")
     print(f"control action   : {merged.get('action', '/arm_controller/follow_joint_trajectory')}")
     print_model_summary(model, model_path)

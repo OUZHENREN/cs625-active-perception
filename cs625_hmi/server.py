@@ -79,7 +79,7 @@ class HMIController:
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.20
+        self.speed_tier_rad_s: float = 0.08
 
         # Gripper & hand-guiding safety flags
         self.carrying_workpiece: bool = False
@@ -539,7 +539,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         scope = str(body.get("scope", "load"))
         if scope not in ("load", "unload", "full"):
             scope = "load"
-        vmax = float(np.clip(float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s)), 0.10, 0.70))
+        vmax = float(np.clip(float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s)), 0.05, 0.70))
         ctrl.speed_tier_rad_s = vmax
         obs = bool(body.get("inject_obstacle", True))
         pose_id = body.get("pose_id")
@@ -601,13 +601,18 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             return JSONResponse({"ok": False, "error": "真机确认执行必须勾选并提交显式二次确认"}, status_code=400)
 
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
-        ctrl.speed_tier_rad_s = float(np.clip(speed_tier, 0.10, 0.70))
+        ctrl.speed_tier_rad_s = float(np.clip(speed_tier, 0.05, 0.70))
         phases = body.get("phases")
         action_flag = "--dry-run" if action == "dry-run" else f"--{action}"
         cmd = [
             sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
             "--scope", scope, "--mode", "efficient", "--world", world, action_flag,
         ]
+        if world == "real":
+            real_cap = float(np.clip(speed_tier, 0.05, 0.20))
+            if speed_tier > 0.20 + 1e-6:
+                ctrl.log_event("WARN", f"真机速度硬上限保护：所选 {speed_tier:.2f} rad/s 仅限仿真，已自动夹紧至 {real_cap:.2f} rad/s")
+            cmd += ["--max-joint-speed", f"{real_cap:.3f}"]
         if isinstance(phases, list) and phases:
             cmd += ["--phases", ",".join(str(p) for p in phases)]
 

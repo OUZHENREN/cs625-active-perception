@@ -139,7 +139,7 @@ STATION_PLAN = pathlib.Path("/tmp/ik_station_plan.json")
 CHUNK_EXECUTOR = REPO / "scripts" / "execute_assembly_chunks.py"
 
 
-def auto_station(target_pose: dict, execute: bool) -> int:
+def auto_station(target_pose: dict, execute: bool, max_joint_speed: float = 0.0) -> int:
     """方案 A：查表选中的站位（已验证绝对位姿）→ 规划 → 执行（带全套安全闸）。
 
     2026-11-13 所有者定调：预教站位 + 按偏转角自动选站，NBV 只做"选站"，
@@ -175,11 +175,12 @@ def auto_station(target_pose: dict, execute: bool) -> int:
         print("   → 无法安全换位，跳过换位，继续原地精测")
         return 6
 
-    run = subprocess.run(
-        [sys.executable, str(CHUNK_EXECUTOR), str(STATION_PLAN),
-         "--time-scale", "1.0", "--goal-tolerance", "0.001",
-         "--verify-final", "0.004", "--fault-poll", "0.1"],
-        capture_output=True, text=True, timeout=600)
+    exec_cmd = [sys.executable, str(CHUNK_EXECUTOR), str(STATION_PLAN),
+                "--time-scale", "1.0", "--goal-tolerance", "0.001",
+                "--verify-final", "0.004", "--fault-poll", "0.1"]
+    if max_joint_speed > 0.0:
+        exec_cmd += ["--max-joint-speed", f"{min(float(max_joint_speed), 0.10):.4f}"]
+    run = subprocess.run(exec_cmd, capture_output=True, text=True, timeout=600)
     run_tail = (run.stdout or "").strip().splitlines()
     # 执行器会打印"自动分 N 段""speed governor"等关键信息，必须转发到面板日志
     for line in run_tail:
@@ -489,6 +490,8 @@ def main() -> int:
                         help="fisher_local 相对已验证站位的腕部 J5/J6 最大转角上限（deg）")
     parser.add_argument("--min-fisher-gain", type=float, default=0.02,
                         help="fisher_local 启用所需最小 D+E Fisher 综合增益")
+    parser.add_argument("--max-joint-speed", type=float, default=0.0,
+                        help="真机换位速度上限（rad/s，0 = 使用执行器默认 0.10）")
     args = parser.parse_args()
 
     if args.auto_station:
@@ -584,16 +587,18 @@ def main() -> int:
             )
             if fopt["used_fisher"]:
                 print(f"→ 使用 Fisher 局部优化视角：TCP {np.round(fopt['tcp'], 4)}")
-                rc = auto_station({"tcp": fopt["tcp"], "quat": fopt["quat"]}, args.execute)
+                rc = auto_station({"tcp": fopt["tcp"], "quat": fopt["quat"]}, args.execute,
+                                  max_joint_speed=args.max_joint_speed)
                 if rc == 6 and args.execute:
                     print("→ Fisher 视角 MoveIt 规划未通过，自动回退已验证站位执行")
-                    return auto_station({"tcp": plan["stored_tcp"], "quat": plan["stored_quat"]}, True)
+                    return auto_station({"tcp": plan["stored_tcp"], "quat": plan["stored_quat"]}, True,
+                                        max_joint_speed=args.max_joint_speed)
                 return rc
             print("→ 已验证站位接近局部最优，沿用站位位姿")
 
         print("→ 使用该已验证站位（不搜索）")
         return auto_station({"tcp": plan["stored_tcp"], "quat": plan["stored_quat"]},
-                            args.execute)
+                            args.execute, max_joint_speed=args.max_joint_speed)
 
     bbox = cp.load_template_bbox(pathlib.Path.home()
                                  / "cs625_rvs_archive" / "models_20261023"

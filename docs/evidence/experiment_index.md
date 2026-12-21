@@ -58,3 +58,4 @@
 | 20261219_165203_sim_load_safe | 2026-12-19 | sim | load | safe | 25.97 | ok | /home/oy/cs625_experiment_archive/20261219_165203_sim_load_safe |
 | 20261219_170046_sim_load_safe | 2026-12-19 | sim | load | safe | 297.81 | ok | /home/oy/cs625_experiment_archive/20261219_170046_sim_load_safe |
 | 20261219_171352_sim_load_safe | 2026-12-19 | sim | load | safe | 379.74 | ok | /home/oy/cs625_experiment_archive/20261219_171352_sim_load_safe |
+| 2026-12-21_thesis_mujoco_rl_nbv_archive | 2026-12-21 | mujoco | thesis_rl_nbv_force | 4mech_3seed_rl | 836.00 | ok | ~/cs625_experiment_archive/2026-12-21_thesis_mujoco_rl_nbv_archive |

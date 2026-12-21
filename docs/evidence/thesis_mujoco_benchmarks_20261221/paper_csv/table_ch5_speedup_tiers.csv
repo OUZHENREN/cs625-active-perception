@@ -1,0 +1,6 @@
+﻿tier,max_joint_speed_rad_s,chunks,motion_time_s,total_transit_time_s,real_limits_ok,wrist_flip,collision_steps,screen_passed
+safe_chunked_0.10,0.1,4,13.86,17.86,True,False,0,True
+real_hard_0.20,0.2,1,6.93,7.03,True,False,0,True
+tier1_0.35_continuous,0.35,1,3.96,4.01,True,False,0,True
+tier2_0.50_continuous,0.5,1,2.77,2.82,True,False,0,True
+tier3_0.70_continuous,0.7,1,1.98,2.03,True,False,0,True

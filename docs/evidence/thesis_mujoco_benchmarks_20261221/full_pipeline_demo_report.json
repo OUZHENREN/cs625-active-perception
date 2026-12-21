@@ -1,0 +1,41 @@
+{
+  "scope": "load",
+  "perturbation": {
+    "dx_mm": 45.0,
+    "dy_mm": -35.0,
+    "dyaw_deg": 18.0
+  },
+  "slot_perturbation": {
+    "dx_mm": -1.5,
+    "dy_mm": 1.2,
+    "dyaw_deg": 0.4
+  },
+  "nbv": {
+    "views": 2,
+    "pos_err_mm": 0.762,
+    "yaw_err_deg": 0.02,
+    "yaw_sigma_deg": 0.0435,
+    "time_s": 7.72
+  },
+  "obstacle_detected": true,
+  "obstacle_avoided": true,
+  "obstacle_top_z_m": 0.43,
+  "reroute_via_z_m": 1.06,
+  "pick_lifted_mm": 162.05,
+  "arm_sag_lift_mm": 0.018,
+  "motor_guard_min_clearance_mm": 2.95,
+  "motor_guard_collided": false,
+  "gripper_span_open_mm": 291.0,
+  "controller_mode": "C_RL",
+  "floor_dz_mm": 0.0,
+  "insert_state": "SEATED",
+  "insert_depth_mm": 449.64,
+  "bottom_error_mm": 0.0,
+  "final_tilt_deg": 0.0,
+  "insert_peak_fz_n": 23.78,
+  "unload": null,
+  "total_sim_cycle_s": 76.1,
+  "under_120s_target": true,
+  "wall_time_s": 36.09,
+  "passed": true
+}

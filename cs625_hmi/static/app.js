@@ -351,6 +351,10 @@
       $$("#worldGroup .seg-btn").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.world = b.dataset.world;
+      const sel = $("#speedTierSel");
+      if (state.world === "real" && sel && parseFloat(sel.value) > 0.20) {
+        sel.value = "0.08";
+      }
     });
   });
   $$("#actionGroup .seg-btn").forEach((b) => {

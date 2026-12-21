@@ -1,0 +1,12 @@
+﻿suite,arm,n,mean_pos_err_mm,max_pos_err_mm,mean_yaw_err_deg,mean_pos_sigma_mm,mean_yaw_sigma_deg,mean_lambda_min,mean_max_wrist_delta_deg,mean_views,mean_time_s,real_strict_pass_rate
+standard_perturbation,fixed_station,6,0.582,0.631,0.007,0.347,0.0383,704057.7,45.31,3.0,7.97,1.0
+standard_perturbation,visible_area_nbv,6,0.709,0.782,0.028,0.349,0.0413,619627.0,61.53,2.0,5.73,1.0
+standard_perturbation,global_nbv_reachable,6,0.826,0.908,0.046,0.393,0.0411,509914.6,43.94,2.0,4.72,1.0
+standard_perturbation,station_local_nbv,6,0.775,0.857,0.034,0.398,0.0418,504788.4,38.49,2.0,4.29,1.0
+standard_perturbation,dual_cam_free_nbv,6,0.746,0.904,0.04,0.414,0.0416,480656.0,43.94,2.0,4.68,1.0
+free_200mm_45deg,fixed_station,4,0.777,1.093,0.012,0.323,0.0447,772842.3,45.31,3.0,7.97,1.0
+free_200mm_45deg,dual_cam_free_nbv,4,0.705,0.815,0.018,0.438,0.0444,520895.3,34.12,2.0,4.49,1.0
+forward_occluded,fixed_station,4,0.564,0.659,0.016,0.347,0.0395,705683.4,45.31,3.0,7.98,1.0
+forward_occluded,visible_area_nbv,4,0.675,0.806,0.022,0.338,0.0403,657375.5,64.07,2.0,5.89,1.0
+forward_occluded,station_local_nbv,4,0.834,0.868,0.023,0.458,0.044,466699.8,35.48,2.0,5.39,1.0
+forward_occluded,dual_cam_free_nbv,4,0.539,0.723,0.038,0.481,0.0485,407546.4,31.1,2.0,5.64,1.0

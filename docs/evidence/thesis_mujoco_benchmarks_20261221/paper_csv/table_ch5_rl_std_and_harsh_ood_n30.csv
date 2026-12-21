@@ -1,0 +1,5 @@
+﻿suite,controller,n,success,success_rate_pct,wilson_95_ci_lo,wilson_95_ci_hi,aborted_count,mean_depth_mm,mean_bottom_err_mm,mean_tilt_deg,mean_peak_fz_n,max_peak_fz_n,mean_peak_fy_n,mean_peak_my_nm,mean_time_s,alpha_min,alpha_max,max_alpha_rate_per_s,passivity_verified,mean_reward
+standard_rigid_al_n30,fixed_B,30,30,100.0,0.8865,1.0,0,449.64,0.0,0.001,22.45,32.2,3.0,3.191,18.54,1.0,1.0,0.0,True,62.891
+standard_rigid_al_n30,passive_mlp_C_RL,30,30,100.0,0.8865,1.0,0,449.64,0.0,0.0,22.74,30.1,3.0,3.407,14.54,0.731,2.648,4.0,True,69.132
+harsh_ood_unknown_floor_n30,fixed_B,30,30,100.0,0.8865,1.0,0,450.12,0.238,0.36,26.37,40.46,5.25,3.733,19.08,1.0,1.0,0.0,True,39.987
+harsh_ood_unknown_floor_n30,passive_mlp_C_RL,30,30,100.0,0.8865,1.0,0,450.05,0.308,0.465,28.08,39.88,5.52,4.086,15.28,0.73,2.699,4.0,True,40.088

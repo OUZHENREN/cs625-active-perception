@@ -781,6 +781,7 @@ class Runner(Node):
         # previous phase WOULD have ended.
         self.action_name: str = "/arm_controller/follow_joint_trajectory"
         self.world: str = "real"
+        self.max_joint_speed_cap: float = 0.0
         # 仿真验收用的状态：工件模型名（由配置下发）、最近一次测量失败的原因、
         # 抓取基线（A）。真机路径不读这三个字段。
         self.sim_model: str = SIM_WORKPIECE_MODEL
@@ -1568,8 +1569,12 @@ class Runner(Node):
                    "--goal-tolerance", str(self.goal_tolerance)]
         if phase:
             command += ["--phase", phase]
-        if max_joint_speed:
-            command += ["--max-joint-speed", str(float(max_joint_speed))]
+        eff_speed = float(max_joint_speed or 0.0)
+        if self.world == "real" and self.max_joint_speed_cap > 0.0:
+            base_req = eff_speed if eff_speed > 0.0 else 0.10
+            eff_speed = min(base_req, float(self.max_joint_speed_cap))
+        if eff_speed > 0.0:
+            command += ["--max-joint-speed", f"{eff_speed:.4f}"]
         if self.action_name:
             command += ["--action", self.action_name]
         command += ["--payload-profile", _PAYLOAD["profile"]]
@@ -3022,6 +3027,8 @@ def main() -> int:
                         help="required for any gripper release: owner must approve each time")
     parser.add_argument("--nbv-mode", choices=("", "station", "fisher_local"), default="",
                         help="NBV 选位模式：station（默认已验证站位）或 fisher_local（站位邻域 D+E Fisher 优化+自动回退）")
+    parser.add_argument("--max-joint-speed", type=float, default=0.0,
+                        help="真机全局关节速度上限（rad/s），只允许向下限速（如 0.05/0.08/0.10）")
     args = parser.parse_args()
 
     global ALLOW_UNEVEN_CLEARANCE
@@ -3037,6 +3044,13 @@ def main() -> int:
         # 之前漏了这两行：Runner 默认 world="real"，于是 --world sim 的 unload 会去
         # 调真机夹爪的 PowerShell 桥（真把夹爪撑开）、并等真机的 control_health。
         node.world = ucfg.world
+        node.max_joint_speed_cap = float(args.max_joint_speed or 0.0)
+        if node.max_joint_speed_cap <= 0.0:
+            try:
+                _raw_ucfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+                node.max_joint_speed_cap = float(_raw_ucfg.get("max_joint_speed_cap", 0.0) or 0.0)
+            except Exception:
+                node.max_joint_speed_cap = 0.0
         node.sim_model = getattr(ucfg, "sim_workpiece_model", SIM_WORKPIECE_MODEL)
         node.sim_gripper_stroke_m = getattr(ucfg, "sim_gripper_stroke_m", 0.0)
         node.gripper_geometry = {
@@ -3098,6 +3112,13 @@ def main() -> int:
     node.goal_joint_tolerance = cfg.goal_joint_tolerance
     node.action_name = cfg.action
     node.world = cfg.world
+    node.max_joint_speed_cap = float(args.max_joint_speed or 0.0)
+    if node.max_joint_speed_cap <= 0.0:
+        try:
+            _raw_cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+            node.max_joint_speed_cap = float(_raw_cfg.get("max_joint_speed_cap", 0.0) or 0.0)
+        except Exception:
+            node.max_joint_speed_cap = 0.0
     # 仿真验收要按名字读工件真值位姿；真机不用这个字段（判据仍是 verify_pose.py）。
     node.sim_model = cfg.sim_workpiece_model
     node.sim_gripper_stroke_m = cfg.sim_gripper_stroke_m
@@ -3592,6 +3613,8 @@ def main() -> int:
                                "--nbv-mode", nbv_mode,
                                "--reference-measurement", str(reference_measurement),
                                "--current-measurement", str(current_measurement)]
+                if node.world == "real" and node.max_joint_speed_cap > 0.0:
+                    station_cmd += ["--max-joint-speed", f"{node.max_joint_speed_cap:.4f}"]
                 if plan_only:
                     # 离线/plan-only：跑一遍纯数学选站（不执行），把决定打出来；
                     # 没有测量文件时如实跳过。
