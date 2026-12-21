@@ -412,7 +412,8 @@ class Config:
     observe_settle_sec: float = 10.0
     nbv_distance_m: float = 0.65
     nbv_elevation_deg: float = 25.0
-    camera_fast_during_assembly: bool = True
+    # 2026-12-21 已归档：装配段腕部相机不再切换 fast 档（慢且不稳定，改由顶置高帧率 USB 相机负责监测）
+    camera_fast_during_assembly: bool = False
     # 观测位检查命令的按模式覆盖：{waypoint: "shell 命令"}。
     # 位姿仍由 common.yaml 的 observe 提供，这里只换"用什么算子检查/测量"，
     # 这样效率模式可以换成本仓库的测量管线，而示教/安全模式继续用原检查。
@@ -481,7 +482,7 @@ def load_config(path: str) -> Config:
         observe_settle_sec=float(raw.get("observe_settle_sec", 10.0)),
         nbv_distance_m=float(raw.get("nbv_distance_m", 0.65)),
         nbv_elevation_deg=float(raw.get("nbv_elevation_deg", 25.0)),
-        camera_fast_during_assembly=bool(raw.get("camera_fast_during_assembly", True)),
+        camera_fast_during_assembly=False,
         observe_checks=dict(raw.get("observe_checks", {}) or {}),
         process_images=bool(raw.get("process_images", True)),
         verify=bool(verification.get("enabled", True)),
@@ -3698,10 +3699,7 @@ def main() -> int:
                 if ok:
                     ok = verify(name, pre, grasp_quat)
             elif name == "grasp":
-                # 装配段不用相机测量，但所有者要盯着看 → 切到 640×480 高帧率
-                if getattr(cfg, "camera_fast_during_assembly", True) and not plan_only:
-                    ok_fast = switch_camera_mode("fast")
-                    node.get_logger().info(f"[camera] 切到 fast 档 {'成功' if ok_fast else '失败'}")
+                # 2026-12-21 已归档：不再在抓取/装配段切换腕部相机至 fast 档（保持 modeling 稳定流，实时监测由顶置 USB 相机承担）
                 grasp_xyz, grasp_quat, _pre, _note = grip_targets()
                 profile = profile_for(cfg.speeds, name, cfg.assembly_velocity_scale,
                                       cfg.time_scale, 4)

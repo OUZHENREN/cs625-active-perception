@@ -149,6 +149,7 @@ def test_insert_phase_guards_tilt_correction_and_uses_current_tcp():
     assert "apply_tilt_correction(node, current_tcp()," in source
     assert "apply_tilt_correction(node, np.asarray(xyz, float)" not in source
     assert "MIN_CONTACT_CHUNKS = 1" in source
+    assert 'switch_camera_mode("fast")' not in source
 
 
 def test_single_segment_default_and_force_split_flag():
