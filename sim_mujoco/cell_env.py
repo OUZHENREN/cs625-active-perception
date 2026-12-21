@@ -57,6 +57,8 @@ class CS625MuJoCoCell:
         slot_origin_xyzw=None,
         friction_mu: float = 0.10,
         slot_friction_mu: float = 0.12,
+        slot_solref: tuple[float, float] = (0.0012, 1.0),
+        floor_dz_mm: float = 0.0,
         side_clearance_mm: float = 2.0,
         narrow_x_clearance_mm: float = 1.8,
         add_dynamic_obstacle: bool = False,
@@ -65,6 +67,10 @@ class CS625MuJoCoCell:
         self.cfgs = load_cell_configs()
         common = self.cfgs["common"]
         rc = self.cfgs["real_cell"]
+        self.floor_dz_mm = float(floor_dz_mm)
+        self.slot_floor_z_m = -0.45964 + self.floor_dz_mm / 1000.0
+        self.slot_friction_mu = float(slot_friction_mu)
+        self.slot_solref = (float(slot_solref[0]), float(slot_solref[1]))
 
         mp = rc["module"]["pose_world"]
         self.workpiece_init_xyz = (
@@ -97,6 +103,8 @@ class CS625MuJoCoCell:
             side_clearance_mm=side_clearance_mm,
             narrow_x_clearance_mm=narrow_x_clearance_mm,
             slot_friction_mu=slot_friction_mu,
+            slot_solref=self.slot_solref,
+            floor_dz_mm=self.floor_dz_mm,
             add_overhead_camera=True,
             add_dynamic_obstacle=add_dynamic_obstacle,
             cfgs=self.cfgs,
@@ -122,6 +130,7 @@ class CS625MuJoCoCell:
         self.j_fr = self.model.joint("gripper_right_finger_joint").qposadr[0]
         self.mod_jnt_qpos = self.model.joint("shielding_module_free").qposadr[0]
         self.mod_bid = self.model.body("shielding_module").id
+        self.tool0_bid = self.model.body("tool0").id
         self.tcp_sid = self.model.site("tcp_site").id
         self.piv_sid = self.model.site("pivot_site").id
         self.ft_sid = self.model.site("ft_sensor_site").id
@@ -131,6 +140,22 @@ class CS625MuJoCoCell:
         self._tls = threading.local()
         self._all_renderers: list[mujoco.Renderer] = []
 
+        # Carried-workpiece gravity feedforward (mirrors real CS625 `set_payload --profile workpiece`)
+        # Computed strictly in tool0 frame -> applied ONLY to the 6 arm joint actuators so KWR75 FT stays 100% physical!
+        self._wp_mass_kg = float(self.cfgs["task_scene"]["module"]["mass_kg"])
+        giw = common["grasp_in_workpiece_frame"]
+        T_mod_tcp = pose_to_mat(giw["translation"], giw["quaternion"])
+        T_tcp_mod = np.linalg.inv(T_mod_tcp)
+        tcp_mm = common.get("tool_tcp_in_flange_mm", [-30.5, 0.0, 99.5])
+        T_tool0_tcp = np.eye(4)
+        T_tool0_tcp[:3, 3] = [tcp_mm[0] / 1000.0, tcp_mm[1] / 1000.0, tcp_mm[2] / 1000.0 - 0.045]
+        com_mod = np.array(self.cfgs["task_scene"]["module"]["centre_of_mass_m"], dtype=float)
+        self._wp_com_in_tool0 = (T_tool0_tcp @ T_tcp_mod @ np.append(com_mod, 1.0))[:3].copy()
+        self._payload_comp_enabled = False
+        self._jacp_buf = np.zeros((3, self.model.nv), dtype=float)
+        self._mg_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "tool0_motor_guard_col")
+        self._mod_body_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "mod_body_main")
+
         self.reset()
 
     @property
@@ -139,6 +164,7 @@ class CS625MuJoCoCell:
 
     def reset(self, q_arm_rad: np.ndarray | None = None, finger_q_m: float = 0.0) -> None:
         mujoco.mj_resetData(self.model, self.data)
+        self._payload_comp_enabled = False
         if q_arm_rad is None:
             # Safe elevated ready pose above workspace
             q_arm_rad = np.radians([25.0, -105.0, -100.0, -65.0, 90.0, 25.0])
@@ -199,10 +225,40 @@ class CS625MuJoCoCell:
         t = self.data.sensordata[self.t_adr : self.t_adr + 3]
         return np.concatenate([f, t]).copy()
 
+    def set_payload_compensation(self, carrying: bool) -> None:
+        """Toggle CS625 built-in servo payload feedforward (matches real `set_payload --profile workpiece/empty`)."""
+        self._payload_comp_enabled = bool(carrying)
+
+    def get_motor_guard_clearance_mm(self) -> float:
+        """Signed clearance (mm) between tool0_motor_guard_col and mod_body_main (< 0 means penetration)."""
+        if self._mg_gid < 0 or self._mod_body_gid < 0:
+            return 999.0
+        dist = mujoco.mj_geomDistance(self.model, self.data, self._mg_gid, self._mod_body_gid, 0.5, None)
+        return float(dist * 1000.0)
+
+    def check_motor_guard_collision(self) -> bool:
+        """Return True if tool0_motor_guard_col or tool0_housing_col has active contact with workpiece/slot."""
+        for c in range(self.data.ncon):
+            g1 = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, self.data.contact[c].geom1) or ""
+            g2 = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, self.data.contact[c].geom2) or ""
+            if ("tool0_" in g1 and ("mod_" in g2 or "slot_" in g2)) or ("tool0_" in g2 and ("mod_" in g1 or "slot_" in g1)):
+                if float(self.data.contact[c].dist) < -1e-4:
+                    return True
+        return False
+
     def step_physics(self, n_steps: int = 1) -> None:
-        """Step MuJoCo physics with industrial arm-joint gravity/Coriolis feedforward (KWR75 stays 100% physical)."""
+        """Step MuJoCo physics with industrial arm-joint gravity/payload feedforward (KWR75 stays 100% physical)."""
+        f_wp_up = np.array([0.0, 0.0, self._wp_mass_kg * 9.81], dtype=float)
         for _ in range(n_steps):
-            self.data.qfrc_applied[self.arm_dof_idx] = self.data.qfrc_bias[self.arm_dof_idx]
+            tau_ff = self.data.qfrc_bias[self.arm_dof_idx].copy()
+            if self._payload_comp_enabled:
+                p_com_w = (
+                    self.data.xpos[self.tool0_bid]
+                    + self.data.xmat[self.tool0_bid].reshape(3, 3) @ self._wp_com_in_tool0
+                )
+                mujoco.mj_jac(self.model, self.data, self._jacp_buf, None, p_com_w, self.tool0_bid)
+                tau_ff = tau_ff + self._jacp_buf[:, self.arm_dof_idx].T @ f_wp_up
+            self.data.qfrc_applied[self.arm_dof_idx] = tau_ff
             mujoco.mj_step(self.model, self.data)
 
     def step_hold(self, duration_s: float) -> None:
@@ -326,6 +382,7 @@ class CS625MuJoCoCell:
         # Shift workpiece down ~4 mm along tool +Z so top arch rests snugly on expanded finger tongues before taring
         T_w_mod[:3, 3] = T_w_mod[:3, 3] + T_w_tcp[:3, :3] @ np.array([0.0, 0.0, 0.0040])
         self.set_workpiece_pose(T_w_mod[:3, 3], mat_to_wxyz(T_w_mod[:3, :3]))
+        self.set_payload_compensation(True)
         self.step_hold(0.40)
         return {
             "start_tcp_pos": T_w_tcp[:3, 3].copy(),

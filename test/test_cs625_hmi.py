@@ -22,6 +22,7 @@ def test_hmi_index_assets_catalog_and_jpeg_snapshot():
         assert r_idx.status_code == 200
         assert "CS625 光学元件装配控制台" in r_idx.text
         assert 'data-theme="dark"' in r_idx.text
+        assert 'data-ctrl="C_RL"' in r_idx.text
         for forbidden in ("幽灵臂", "292mm 形锁抓", "444.6mm 枢轴插", "连续高速转运"):
             assert forbidden not in r_idx.text
 
@@ -161,9 +162,13 @@ def test_hmi_ros2_offline_isolation_and_live_demo_frame_motion():
         assert f_wrist[:2] == b"\xff\xd8" and len(f_wrist) > 3000
         assert f_over[:2] == b"\xff\xd8" and len(f_over) > 3000
 
-        # 2. Start live MuJoCo demo in background thread -> verify rendered frame ACTUALLY CHANGES (zero EGL crash!)
-        r_start = client.post("/api/sim/run_demo", json={"speed_tier_rad_s": 0.50, "inject_obstacle": True})
+        # 2. Start live MuJoCo demo (with controller_mode=C_RL) in background thread -> verify rendered frame ACTUALLY CHANGES!
+        r_start = client.post(
+            "/api/sim/run_demo",
+            json={"speed_tier_rad_s": 0.50, "inject_obstacle": True, "controller_mode": "C_RL"},
+        )
         assert r_start.status_code == 200
+        assert r_start.json()["controller_mode"] == "C_RL"
         moved = False
         for _ in range(30):
             time.sleep(0.15)

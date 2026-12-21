@@ -22,14 +22,16 @@
   const INS_LABELS = {
     A1: "A1 纯视觉位置控制",
     A2: "A2 纯视觉绕枢轴插入",
-    B: "B 视触柔顺导纳控制",
+    B: "B 解析分段导纳控制",
     B_klat0: "B_klat0 无横向回弹导纳",
+    C_RL: "C_RL 多轴无源变阻尼 RL",
   };
 
   const state = {
     source: "sim",
     activePane: "mission",
     scope: "load",
+    controllerMode: "B",
     world: "sim",
     action: "dry-run",
     cam: "overview",
@@ -411,18 +413,35 @@
     $("#consoleOutput").textContent = "";
   });
 
+  function syncControllerModeUi(mode) {
+    state.controllerMode = mode === "C_RL" ? "C_RL" : "B";
+    ["#ctrlModeGroup", "#fcCtrlModeGroup", "#fsCtrlModeGroup"].forEach((sel) => {
+      $$(sel + " .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.ctrl === state.controllerMode));
+    });
+  }
+  ["#ctrlModeGroup", "#fcCtrlModeGroup", "#fsCtrlModeGroup"].forEach((sel) => {
+    $$(sel + " .seg-btn").forEach((b) => b.addEventListener("click", () => syncControllerModeUi(b.dataset.ctrl)));
+  });
+
   /* ==================== Live MuJoCo Demo (load/unload/full + recorded poses), Obstacle & Studio ==================== */
   async function startDemoAction() {
     const speed = parseFloat($("#speedTierSel").value);
     const poseId = $("#recordedPoseSel").value || "default";
     const r = await apiJson("/api/sim/run_demo", {
       method: "POST",
-      body: JSON.stringify({ scope: state.scope, speed_tier_rad_s: speed, inject_obstacle: true, pose_id: poseId }),
+      body: JSON.stringify({
+        scope: state.scope,
+        speed_tier_rad_s: speed,
+        inject_obstacle: true,
+        pose_id: poseId,
+        controller_mode: state.controllerMode,
+      }),
     });
     if (!r.ok) {
       setFeedback($("#missionFeedback"), r.data.error || "演示已在运行或急停激活", true);
     } else {
-      setFeedback($("#missionFeedback"), `已启动 ${state.scope} 仿真演示（:8766 独立窗同步 60 FPS 动态播放）`);
+      const mLbl = state.controllerMode === "C_RL" ? "RL 变阻尼 C" : "解析导纳 B";
+      setFeedback($("#missionFeedback"), `已启动 ${state.scope} 仿真演示（${mLbl}，:8766 独立窗同步 60 FPS）`);
     }
   }
   $("#btnStartDemo").addEventListener("click", startDemoAction);
@@ -662,18 +681,33 @@
         .join("");
     }
 
-    // RL Variable Damping Ablation
-    if (d.rl_ablation && d.rl_ablation.comparison) {
-      const names = { B_fixed_damping: "固定导纳阻尼基线", C_rl_variable_damping: "无源变阻尼策略" };
-      $("#rlAblationBody").innerHTML = Object.entries(d.rl_ablation.comparison)
+    // RL Variable Damping Ablation (Standard Rigid-Al N=30 + Harsh OOD Unknown-Floor +-4 mm N=30)
+    if (d.rl_ablation) {
+      const rows = [];
+      if (d.rl_ablation.standard_rigid_al_n30) {
+        const s = d.rl_ablation.standard_rigid_al_n30;
+        if (s.fixed_B) rows.push(["标准铝槽 · 解析导纳 B", s.fixed_B]);
+        if (s.passive_mlp_C_RL) rows.push(["标准铝槽 · 无源 MLP RL C", s.passive_mlp_C_RL]);
+      }
+      if (d.rl_ablation.harsh_ood_unknown_floor_n30) {
+        const h = d.rl_ablation.harsh_ood_unknown_floor_n30;
+        if (h.fixed_B) rows.push(["未知底面 ±4mm + 高摩擦 · B", h.fixed_B]);
+        if (h.passive_mlp_C_RL) rows.push(["未知底面 ±4mm + 高摩擦 · C_RL", h.passive_mlp_C_RL]);
+      }
+      if (!rows.length && d.rl_ablation.fixed_damping_baseline && d.rl_ablation.variable_damping_rl) {
+        rows.push(["固定导纳阻尼基线 B", d.rl_ablation.fixed_damping_baseline]);
+        rows.push(["无源变阻尼 RL 策略 C", d.rl_ablation.variable_damping_rl]);
+      }
+      $("#rlAblationBody").innerHTML = rows
         .map(
-          ([k, s]) => `
+          ([lbl, s]) => `
         <tr>
-          <td>${names[k] || k}</td>
+          <td>${lbl}</td>
           <td class="mono">${s.success}/${s.n} (${(s.success_rate * 100).toFixed(1)}%)</td>
-          <td class="mono">${Number(s.mean_depth_mm).toFixed(1)}</td>
+          <td class="mono">${s.mean_bottom_err_mm != null ? Number(s.mean_bottom_err_mm).toFixed(2) : "--"}</td>
           <td class="mono">${Number(s.mean_peak_fz_n).toFixed(1)}</td>
-          <td class="mono">[${s.alpha_range[0]}, ${s.alpha_range[1]}]</td>
+          <td class="mono">${s.mean_peak_my_nm != null ? Number(s.mean_peak_my_nm).toFixed(2) : "--"}</td>
+          <td class="mono">${s.mean_time_s != null ? Number(s.mean_time_s).toFixed(2) : "--"}</td>
         </tr>`
         )
         .join("");
@@ -925,7 +959,9 @@
       } else if (dr.passed && dr.scope === "full" && dr.unload) {
         $("#demoSummaryLine").textContent = `最近全流程通过：总周期 ${dr.total_sim_cycle_s} s | 插深 ${dr.insert_depth_mm} mm | 倾角 ${dr.final_tilt_deg}° | 取出放回 ${dr.unload.place_xy_err_mm} mm`;
       } else if (dr.passed && dr.nbv) {
-        $("#demoSummaryLine").textContent = `最近装入演示通过：周期 ${dr.total_sim_cycle_s} s | NBV ${dr.nbv.pos_err_mm} mm / ${dr.nbv.yaw_err_deg}° | 落深 ${dr.insert_depth_mm} mm | 倾角 ${dr.final_tilt_deg}° | 峰值 Fz ${dr.insert_peak_fz_n} N`;
+        const cm = dr.controller_mode === "C_RL" ? "RL C" : "导纳 B";
+        const mg = dr.motor_guard_min_clearance_mm != null ? ` | 保护座间隙 ${dr.motor_guard_min_clearance_mm} mm` : "";
+        $("#demoSummaryLine").textContent = `最近装入通过 (${cm})：周期 ${dr.total_sim_cycle_s} s | NBV ${dr.nbv.pos_err_mm} mm / ${dr.nbv.yaw_err_deg}° | 落深 ${dr.insert_depth_mm} mm | 倾角 ${dr.final_tilt_deg}° | 峰值 Fz ${dr.insert_peak_fz_n} N${mg}`;
       } else {
         $("#demoSummaryLine").textContent = `最近仿真未通过: ${dr.reason || dr.insert_state}`;
       }
@@ -999,7 +1035,9 @@
     const dwell = fc.state_since ? Math.max(0, Date.now() / 1000 - fc.state_since) : 0;
     $("#fcDwellBadge").textContent = `${curSt} · ${dwell.toFixed(1)} s`;
     $("#fcContactClassBadge").textContent = `接触态 ${fc.contact_class || "FREE"}`;
-    $("#fcRateText").textContent = `频率 ${Number(fc.rate_hz || 50).toFixed(0)} Hz · 延迟 ${Number(fc.latency_ms || 20).toFixed(1)} ms`;
+    const fcMode = fc.controller_mode === "C_RL" ? "RL C" : "导纳 B";
+    const fcScales = Array.isArray(fc.damping_scales) ? ` · α=[${fc.damping_scales.map((v) => Number(v).toFixed(2)).join(",")}] β=${Number(fc.feed_scale || 1).toFixed(2)}` : "";
+    $("#fcRateText").textContent = `${fcMode} · 频率 ${Number(fc.rate_hz || 50).toFixed(0)} Hz · 延迟 ${Number(fc.latency_ms || 20).toFixed(1)} ms${fcScales}`;
     $$("#forceStateBand .state-chip").forEach((c) => {
       c.classList.toggle("active", c.dataset.st === curSt);
       c.classList.toggle("abort", curSt === "ABORT");

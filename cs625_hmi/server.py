@@ -384,7 +384,17 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(data, dict):
-                        data = {k: v for k, v in data.items() if k not in ("trials", "nominal_trials", "free_trials")}
+                        data = {
+                            k: v
+                            for k, v in data.items()
+                            if k not in ("trials", "nominal_trials", "free_trials")
+                        }
+                        # Trim bulky per-trial arrays inside nested RL report dicts for fast browser payload
+                        for sub_k in ("standard_rigid_al_n30", "harsh_ood_unknown_floor_n30"):
+                            if isinstance(data.get(sub_k), dict):
+                                data[sub_k] = {
+                                    sk: sv for sk, sv in data[sub_k].items() if not sk.startswith("trials_")
+                                }
                     out[key] = data
                 except Exception:  # noqa: BLE001
                     out[key] = None
@@ -533,8 +543,16 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ctrl.speed_tier_rad_s = vmax
         obs = bool(body.get("inject_obstacle", True))
         pose_id = body.get("pose_id")
-        ok = ctrl.sim.start_full_demo(scope=scope, speed_rad_s=vmax, inject_obstacle=obs, pose_id=pose_id)
-        return JSONResponse({"ok": ok, "running": ctrl.sim.demo_running, "scope": scope}, status_code=200 if ok else 409)
+        ctrl_mode = str(body.get("controller_mode", "B"))
+        if ctrl_mode not in ("B", "C_RL"):
+            ctrl_mode = "B"
+        ok = ctrl.sim.start_full_demo(
+            scope=scope, speed_rad_s=vmax, inject_obstacle=obs, pose_id=pose_id, controller_mode=ctrl_mode
+        )
+        return JSONResponse(
+            {"ok": ok, "running": ctrl.sim.demo_running, "scope": scope, "controller_mode": ctrl_mode},
+            status_code=200 if ok else 409,
+        )
 
     async def api_sim_stop_demo(_req: Request):
         ctrl.sim.stop_full_demo()

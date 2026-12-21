@@ -86,3 +86,75 @@ def test_pivot_admittance_kz_zero_and_damping_hook():
     assert not out.aborted
     assert out.damping_scale == 1.5
     assert called == [18]
+
+
+def test_motor_guard_collision_and_payload_sag_under_half_mm():
+    import mujoco
+    from sim_mujoco.cell_env import CS625MuJoCoCell
+    from sim_mujoco.geometry_extract import pose_to_mat
+    from sim_mujoco.ik_trajectory import solve_site_ik
+
+    cell = CS625MuJoCoCell()
+    try:
+        wp_p0, wp_r0 = cell.get_workpiece_pose()
+        giw = cell.cfgs["common"]["grasp_in_workpiece_frame"]
+        T_w_m0 = np.eye(4); T_w_m0[:3, :3] = wp_r0; T_w_m0[:3, 3] = wp_p0
+        T_w_g = T_w_m0 @ pose_to_mat(giw["translation"], giw["quaternion"])
+        g_rot = T_w_g[:3, :3]
+
+        # Negative control: -5 mm along tool +X MUST collide motor guard against workpiece front plate
+        p_bad = T_w_g[:3, 3] + g_rot @ np.array([-0.005, 0.0, 0.0])
+        ik_bad = solve_site_ik(cell.model, p_bad, g_rot, q_init=cell.get_arm_joints(), mode="sim_relaxed")
+        cell.set_arm_joints_immediate(ik_bad.q, finger_q_m=0.0)
+        mujoco.mj_forward(cell.model, cell.data)
+        assert cell.check_motor_guard_collision() is True
+        assert cell.get_motor_guard_clearance_mm() < 0.0
+
+        # Positive control: +10 mm backoff & +1.5 mm safe grasp MUST be collision-free
+        p_backoff = T_w_g[:3, 3] + g_rot @ np.array([0.010, 0.0, 0.0])
+        ik_b = solve_site_ik(cell.model, p_backoff, g_rot, q_init=cell.get_arm_joints(), mode="sim_relaxed")
+        cell.set_arm_joints_immediate(ik_b.q, finger_q_m=0.0)
+        mujoco.mj_forward(cell.model, cell.data)
+        assert cell.check_motor_guard_collision() is False
+        assert cell.get_motor_guard_clearance_mm() >= 9.5
+
+        p_safe = T_w_g[:3, 3] + g_rot @ np.array([0.0015, 0.0, 0.0])
+        ik_s = solve_site_ik(cell.model, p_safe, g_rot, q_init=ik_b.q, mode="sim_relaxed")
+        cell.set_arm_joints_immediate(ik_s.q, finger_q_m=0.0)
+        mujoco.mj_forward(cell.model, cell.data)
+        assert cell.check_motor_guard_collision() is False
+        assert cell.get_motor_guard_clearance_mm() >= 1.8
+
+        # Payload feedforward check: lifting 9.85 kg workpiece has TCP vertical sag < 0.5 mm
+        cell.command_gripper_span_mm(292.0, duration_s=0.35)
+        cell.set_payload_compensation(True)
+        p_lift = p_safe + np.array([0.0, 0.0, 0.080])
+        cell.move_to_pose_cartesian(p_lift, g_rot, linear_speed_m_s=0.06, settle_s=0.25)
+        tcp_p, _ = cell.get_tcp_pose()
+        assert abs((tcp_p[2] - p_lift[2]) * 1000.0) < 0.5
+    finally:
+        cell.close()
+
+
+def test_passive_mlp_policy_identity_bounds_and_rate_limit():
+    from sim_mujoco.rl_variable_damping import PassiveMLPAdmittancePolicy
+
+    # Zero-initialized policy outputs exact [1, 1, 1, 1] (= analytical baseline B)
+    p0 = PassiveMLPAdmittancePolicy()
+    assert p0.param_dim == 308
+    out0 = p0(np.ones(18), dt=0.02)
+    assert out0 == (1.0, 1.0, 1.0, 1.0)
+
+    # Large random weights still strictly respect passivity bounds [0.35, 3.00] & |d(alpha)/dt| <= 4.0/s
+    rng = np.random.default_rng(42)
+    p_rand = PassiveMLPAdmittancePolicy(rng.normal(0.0, 5.0, size=p0.param_dim))
+    p_rand.reset()
+    prev = (1.0, 1.0, 1.0)
+    for k in range(50):
+        obs = rng.normal(0.0, 3.0, size=18)
+        a_xy, a_z, a_ry, beta = p_rand(obs, dt=0.02)
+        for a, pa in zip((a_xy, a_z, a_ry), prev):
+            assert PassiveMLPAdmittancePolicy.ALPHA_MIN <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
+            assert abs(a - pa) / 0.02 <= PassiveMLPAdmittancePolicy.MAX_RATE_PER_S + 1e-6
+        assert PassiveMLPAdmittancePolicy.BETA_MIN <= beta <= PassiveMLPAdmittancePolicy.BETA_MAX
+        prev = (a_xy, a_z, a_ry)

@@ -354,6 +354,12 @@ class MuJoCoSimRuntime:
             if "corr_xyz_mm" in info and len(info["corr_xyz_mm"]) >= 2:
                 self.force_state["off_x_mm"] = round(float(info["corr_xyz_mm"][0]), 2)
                 self.force_state["off_y_mm"] = round(float(info["corr_xyz_mm"][1]), 2)
+            if "controller_mode" in info:
+                self.force_state["controller_mode"] = str(info["controller_mode"])
+            if "damping_scales" in info:
+                self.force_state["damping_scales"] = list(info["damping_scales"])
+            if "feed_scale" in info:
+                self.force_state["feed_scale"] = float(info["feed_scale"])
 
         self._publish_render_snapshot(cell)
 
@@ -441,9 +447,11 @@ class MuJoCoSimRuntime:
         speed_rad_s: float = 0.50,
         inject_obstacle: bool = True,
         pose_id: str | None = None,
+        controller_mode: str = "B",
     ) -> bool:
         if scope not in ("load", "unload", "full"):
             scope = "load"
+        ctrl_mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
         wp_pose_world = None
         pose_label = "默认离位扰动 (+45/-35 mm, +18°)"
         if pose_id and pose_id != "default":
@@ -462,13 +470,20 @@ class MuJoCoSimRuntime:
             self.demo_last_result = None
             self.payload_profile = "empty"
             self.carrying_workpiece = False
-            self.force_state.update({"state": "APPROACH", "depth_mm": 0.0, "theta_deg": 0.0, "state_since": time.time()})
+            self.force_state.update({
+                "state": "APPROACH",
+                "depth_mm": 0.0,
+                "theta_deg": 0.0,
+                "controller_mode": ctrl_mode,
+                "state_since": time.time(),
+            })
 
         scope_zh = {"load": "装入", "unload": "取出", "full": "全流程（装入→取出）"}[scope]
+        ctrl_zh = "RL 无源变阻尼 C" if ctrl_mode == "C_RL" else "解析分段导纳 B"
 
         def _worker() -> None:
             cell = self._ensure_cell()
-            self._emit("INFO", f"开始 MuJoCo {scope_zh} 仿真演示（{pose_label}，转运 {speed_rad_s:.2f} rad/s）")
+            self._emit("INFO", f"开始 MuJoCo {scope_zh} 仿真演示（{ctrl_zh} · {pose_label}，转运 {speed_rad_s:.2f} rad/s）")
 
             def _on_step(c: CS625MuJoCoCell, info: dict[str, Any]) -> None:
                 with self._lock:
@@ -482,6 +497,7 @@ class MuJoCoSimRuntime:
                     inject_obstacle=inject_obstacle,
                     inject_slot_perturbation=True,
                     transit_speed_rad_s=speed_rad_s,
+                    controller_mode=ctrl_mode,
                     existing_cell=cell,
                     on_step=_on_step,
                     stop_event=self._demo_stop,

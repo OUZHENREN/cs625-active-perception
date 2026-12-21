@@ -95,9 +95,11 @@ def run_insertion_trial(
     noise_m_nm: float = 0.015,
     k_lat_zero: bool = False,
     control_hz: float = 50.0,
+    floor_dz_mm: float = 0.0,
+    slot_friction_mu: float = 0.12,
 ) -> InsertionTrialResult:
-    """Execute one 444.6 mm insertion trial for arm in {A1, A2, B, B_klat0}."""
-    cell = CS625MuJoCoCell()
+    """Execute one 444.6 mm rigid-aluminum insertion trial for arm in {A1, A2, B, B_klat0, C_RL}."""
+    cell = CS625MuJoCoCell(slot_friction_mu=slot_friction_mu, floor_dz_mm=floor_dz_mm)
     try:
         # True slot pose sits at cell.slot_origin; vision estimate has perturbation (dx, dy, dyaw, dpitch)
         s_pos_true = cell.slot_origin_xyz.copy()
@@ -130,7 +132,13 @@ def run_insertion_trial(
         # Free-space tare at entry pose
         ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
 
-        params = PivotAdmittanceParams(k_lat_zero=k_lat_zero or (arm == "B_klat0"))
+        params = PivotAdmittanceParams(k_lat_zero=k_lat_zero or (arm in ("B_klat0", "C_RL")))
+        rl_policy = None
+        if arm == "C_RL":
+            from sim_mujoco.rl_variable_damping import load_trained_rl_policy
+            rl_policy = load_trained_rl_policy()
+            if rl_policy is not None:
+                rl_policy.reset()
         ctrl = PivotAdmittanceController(
             slot_origin_pos=setup["slot_pos_est"],
             slot_origin_rot=setup["slot_rot_est"],
@@ -139,6 +147,7 @@ def run_insertion_trial(
             straighten_tcp_rot=setup["straighten_tcp_rot"],
             tcp_to_pivot_m=setup["tcp_to_pivot_m"],
             params=params,
+            admittance_policy_fn=rl_policy,
         )
 
         peak_fz = 0.0
@@ -229,6 +238,7 @@ def run_insertion_trial(
         # Release fingers (292 -> 240 mm) and settle 0.30 s if seated cleanly -> verify physical self-supported seating!
         seated_ok = (ctrl.state == ContactState.SEATED) if arm not in ("A1", "A2") else (ctrl._straighten_progress >= 0.99)
         if seated_ok and not aborted:
+            cell.set_payload_compensation(False)
             cell.command_gripper_span_mm(240.0, duration_s=0.35)
             cur_p, cur_r = cell.get_tcp_pose()
             cell.move_to_pose_cartesian(cur_p + np.array([0.0, 0.0, 0.06]), cur_r, linear_speed_m_s=0.08, settle_s=0.25)
@@ -243,8 +253,9 @@ def run_insertion_trial(
         ])
         bot_world = (mod_rot @ bot_corners_mod.T).T + mod_pos
         bot_slot_z_mm = float(np.mean((s_rot_true.T @ (bot_world - s_pos_true).T)[2]) * 1000.0)
-        # Slot mouth is at z_slot = -10 mm, slot floor is at z_slot = -461.5 mm (full physical stroke = 451.5 mm)
+        # Slot mouth is at z_slot = -10 mm; rigid aluminum floor is at z_slot = -459.64 + floor_dz_mm (nominal stroke 449.64 mm)
         physical_depth_mm = round(max(0.0, -bot_slot_z_mm - 10.0), 2)
+        expected_depth_mm = 449.64 - float(floor_dz_mm)
         final_depth_mm = physical_depth_mm
         # Actual verticality error of workpiece -Z axis vs slot +Z axis
         mod_up_world = mod_rot @ np.array([0.0, 0.0, -1.0])
@@ -254,8 +265,8 @@ def run_insertion_trial(
         success = (
             not aborted
             and seated_ok
-            and physical_depth_mm >= 442.0
-            and tilt_err_deg <= 2.0
+            and abs(physical_depth_mm - expected_depth_mm) <= 2.0
+            and tilt_err_deg <= 1.5
             and peak_fz <= params.abort_force_n + 3.0
         )
         return InsertionTrialResult(
@@ -339,16 +350,21 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         T_w_mod[:3, 3] = mod_pos
         giw = common["grasp_in_workpiece_frame"]
         T_w_grasp = T_w_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
-        grasp_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
-        pre_grasp_pos = grasp_pos + np.array([0.0, 0.0, 0.150])
-        lift_pos = grasp_pos + np.array([0.0, 0.0, 0.155])
+        grasp_raw, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
+        grasp_backoff = grasp_raw + grasp_rot @ np.array([0.0100, 0.0, 0.0])
+        grasp_pos = grasp_raw + grasp_rot @ np.array([0.0015, 0.0, 0.0])
+        pre_grasp_pos = grasp_backoff + np.array([0.0, 0.0, 0.150])
+        lift_pos = grasp_pos + np.array([0.0, 0.0, 0.165])
 
         t_total = 0.0
         ok1, d1 = cell.move_to_pose_joint(pre_grasp_pos, grasp_rot, max_joint_speed_rad_s=0.60)
         t_total += d1
-        ok2, d2 = cell.move_to_pose_cartesian(grasp_pos, grasp_rot, linear_speed_m_s=0.08)
-        t_total += d2
+        ok2a, d2a = cell.move_to_pose_cartesian(grasp_backoff, grasp_rot, linear_speed_m_s=0.07)
+        ok2b, d2b = cell.move_to_pose_cartesian(grasp_pos, grasp_rot, linear_speed_m_s=0.03)
+        ok2 = ok2a and ok2b
+        t_total += d2a + d2b
         span_open = cell.command_gripper_span_mm(292.0, duration_s=0.5)
+        cell.set_payload_compensation(True)
         t_total += 0.5
         ok3, d3 = cell.move_to_pose_cartesian(lift_pos, grasp_rot, linear_speed_m_s=0.08)
         t_total += d3
@@ -418,6 +434,7 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         t_total += t_ins
 
         # Release fingers, withdraw clear, then measure self-supported physical workpiece seating in slot frame!
+        cell.set_payload_compensation(False)
         span_closed = cell.command_gripper_span_mm(240.0, duration_s=0.4)
         cell.step_hold(0.25)
         cur_p, cur_R = cell.get_tcp_pose()
@@ -485,7 +502,7 @@ def main() -> int:
         for _ in range(n_trials)
     ]
 
-    arms = ("A1", "A2", "B", "B_klat0")
+    arms = ("A1", "A2", "B", "B_klat0", "C_RL")
     tasks = [(arm, idx, *perts[idx]) for arm in arms for idx in range(n_trials)]
 
     results: list[InsertionTrialResult] = []

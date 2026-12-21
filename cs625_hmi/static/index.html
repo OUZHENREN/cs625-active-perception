@@ -158,9 +158,13 @@
               </div>
 
               <div class="btn-row">
-                <select class="input-ctrl" id="recordedPoseSel" style="width:230px;" title="选择仿真工件初始摆放位姿（含全部真机实拍位姿）">
+                <select class="input-ctrl" id="recordedPoseSel" style="width:205px;" title="选择仿真工件初始摆放位姿（含全部真机实拍位姿）">
                   <option value="default">默认离位 (+45/-35 mm, +18°)</option>
                 </select>
+                <div class="seg-group" id="ctrlModeGroup" title="切换柔顺插装力控策略：解析分段导纳 B 或 无源变阻尼 RL 策略 C">
+                  <button class="seg-btn active" data-ctrl="B">解析导纳 B</button>
+                  <button class="seg-btn" data-ctrl="C_RL">RL 变阻尼 C</button>
+                </div>
                 <button class="btn btn-primary" id="btnStartDemo">运行装入演示</button>
                 <button class="btn btn-danger-outline" id="btnStopDemo">停止</button>
                 <button class="btn" id="btnToggleObstacle">注入障碍</button>
@@ -253,6 +257,10 @@
         <div class="pane-head">
           <h2>柔顺插装力控与空载拖拽 <span class="tag-ros">/ft_sensor/wrench_compensated · /force_control/state</span></h2>
           <div class="btn-row">
+            <div class="seg-group" id="fcCtrlModeGroup" title="切换仿真插装力控策略">
+              <button class="seg-btn active" data-ctrl="B">解析导纳 B</button>
+              <button class="seg-btn" data-ctrl="C_RL">RL 变阻尼 C</button>
+            </div>
             <span class="pill pill-info" id="fcDwellBadge">APPROACH · 0.0 s</span>
             <span class="pill" id="fcContactClassBadge">接触态 FREE</span>
           </div>
@@ -598,12 +606,12 @@
 
           <div class="card">
             <div class="card-head">
-              <h3>无源变阻尼策略消融对比</h3>
+              <h3>无源变阻尼 RL 策略消融与未知底面压力集对比</h3>
               <span class="tag-ros">rl_variable_damping_report.json</span>
             </div>
             <table class="data-table">
               <thead>
-                <tr><th>控制器</th><th>成功率</th><th>平均深度 (mm)</th><th>峰值 Fz (N)</th><th>阻尼倍率区间</th></tr>
+                <tr><th>工况 / 控制器</th><th>成功率</th><th>底面误差 (mm)</th><th>峰值 Fz (N)</th><th>峰值 My (N·m)</th><th>用时 (s)</th></tr>
               </thead>
               <tbody id="rlAblationBody"></tbody>
             </table>
@@ -637,7 +645,11 @@
           <button class="seg-btn" data-scope="unload">取出</button>
           <button class="seg-btn" data-scope="full">全流程</button>
         </div>
-        <select class="input-ctrl" id="fsPoseSel" style="width:240px;"></select>
+        <select class="input-ctrl" id="fsPoseSel" style="width:210px;"></select>
+        <div class="seg-group" id="fsCtrlModeGroup">
+          <button class="seg-btn active" data-ctrl="B">解析导纳 B</button>
+          <button class="seg-btn" data-ctrl="C_RL">RL 变阻尼 C</button>
+        </div>
         <button class="btn btn-primary" id="btnFsStartDemo">运行装入演示</button>
         <button class="btn btn-danger-outline" id="btnFsStopDemo">停止</button>
       </div>

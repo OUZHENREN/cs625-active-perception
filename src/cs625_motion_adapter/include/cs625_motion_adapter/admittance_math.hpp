@@ -284,11 +284,16 @@ struct PivotAdmittanceConfig {
   double desired_fz_n = 6.0;
   double deadband_f_n = 1.8;
   double deadband_m_nm = 0.25;
-  double max_corr_x_m = 0.015;
+  double max_corr_x_m = 0.005;       // +5 mm max +X into back datum (prevents runaway slide!)
+  double max_corr_x_neg_m = 0.011;   // -11 mm max -X away from vertical back wall
   double max_corr_y_m = 0.008;
-  double max_corr_ry_deg = 6.0;
-  double bottom_fz_trigger_n = 16.0;
-  double bottom_depth_min_m = 0.415;
+  double max_corr_ry_deg = 5.0;
+  double bottom_fz_trigger_n = 13.0;
+  double bottom_depth_min_m = 0.432;
+  double max_search_depth_m = 0.4536;
+  double fz_seat_target_n = 8.0;
+  double max_corr_z_up_m = 0.008;
+  double max_corr_z_down_m = 0.004;
   double abort_force_n = 42.0;
   double abort_torque_nm = 18.0;
   int abort_hold_steps = 8;
@@ -375,26 +380,50 @@ class PivotAdmittanceCore {
       return out;
     }
 
-    const double alpha_b = std::clamp(damping_scale, 0.4, 2.5);
+    const double alpha_b = std::clamp(damping_scale, 0.35, 3.00);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
     const double fy = deadband(f_slot.y(), cfg_.deadband_f_n);
-    const double fz = deadband(f_slot.z(), cfg_.deadband_f_n);
     const double my = deadband(m_slot.y(), cfg_.deadband_m_nm);
     const double blend = std::clamp(depth_m_ / std::max(cfg_.vision_blend_end_m, 1e-4), 0.35, 1.0);
 
-    const double fx_bias = (state_ == ContactState::STRAIGHTEN) ? 6.0 : 0.0;
-    const double ax = (blend * fx + fx_bias - cfg_.B_xyz.x() * alpha_b * v_xyz_.x() - cfg_.K_xyz.x() * e_xyz_.x()) / cfg_.M_xyz.x();
-    const double ay = (blend * fy - cfg_.B_xyz.y() * alpha_b * v_xyz_.y() - cfg_.K_xyz.y() * e_xyz_.y()) / cfg_.M_xyz.y();
-    v_xyz_.x() += ax * dt;
-    v_xyz_.y() += ay * dt;
-    e_xyz_.x() = std::clamp(e_xyz_.x() + v_xyz_.x() * dt, -cfg_.max_corr_x_m, cfg_.max_corr_x_m);
+    // Pure pivot rotation during STRAIGHTEN (ZERO forced fx_bias lateral slide!)
+    // Unconditionally stable semi-implicit Euler on damping for all passive scales alpha in [0.35, 3.00]
+    if (state_ == ContactState::STRAIGHTEN) {
+      const double fx_s = deadband(f_slot.x(), 3.5);
+      const double fy_s = deadband(f_slot.y(), 3.5);
+      const double bx_e = cfg_.B_xyz.x() * alpha_b * 1.4;
+      const double by_e = cfg_.B_xyz.y() * alpha_b * 1.4;
+      v_xyz_.x() = (v_xyz_.x() + (fx_s / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
+      v_xyz_.y() = (v_xyz_.y() + (fy_s / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
+    } else {
+      const double fn_x = blend * fx - cfg_.K_xyz.x() * e_xyz_.x();
+      const double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
+      const double bx_e = cfg_.B_xyz.x() * alpha_b;
+      const double by_e = cfg_.B_xyz.y() * alpha_b;
+      v_xyz_.x() = (v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
+      v_xyz_.y() = (v_xyz_.y() + (fn_y / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
+    }
+    v_xyz_.x() = std::clamp(v_xyz_.x(), -0.05, 0.05);
+    v_xyz_.y() = std::clamp(v_xyz_.y(), -0.05, 0.05);
+    e_xyz_.x() = std::clamp(e_xyz_.x() + v_xyz_.x() * dt, -cfg_.max_corr_x_neg_m, cfg_.max_corr_x_m);
     e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
 
-    const double ary = (blend * my - cfg_.B_ry * alpha_b * v_ry_ - cfg_.K_ry * e_ry_) / cfg_.M_ry;
-    v_ry_ += ary * dt;
+    const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
+    const double bry_e = cfg_.B_ry * alpha_b;
+    v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
     const double max_ry_rad = cfg_.max_corr_ry_deg * RealSafetyLimits::kDegToRad;
     e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
 
+    // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
+    auto step_axial_relief = [&]() {
+      const double fz_err = deadband(f_slot.z() - cfg_.fz_seat_target_n, 2.5);
+      const double bz_e = cfg_.B_xyz.z() * alpha_b;
+      const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
+      v_xyz_.z() = std::clamp(vz_next, -0.008, 0.018);
+      e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
+    };
+
+    const double fz_up = f_slot.z();
     if (state_ == ContactState::FREE || state_ == ContactState::ENTRY_GUIDE || state_ == ContactState::WEDGE_SLIDE) {
       if (depth_m_ < 0.050 && f_mag < 3.0) {
         state_ = ContactState::FREE;
@@ -404,34 +433,50 @@ class PivotAdmittanceCore {
         state_ = ContactState::WEDGE_SLIDE;
       }
 
-      if (depth_m_ >= cfg_.stroke_m - 0.002 ||
-          (depth_m_ >= cfg_.bottom_depth_min_m && std::abs(f_slot.z()) >= cfg_.bottom_fz_trigger_n)) {
-        if (++bottom_hold_ >= 5 || depth_m_ >= cfg_.stroke_m - 0.001) {
+      const bool tactile_hit = (depth_m_ >= cfg_.bottom_depth_min_m && fz_up >= cfg_.bottom_fz_trigger_n);
+      if (tactile_hit || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
+        if (fz_up > cfg_.fz_seat_target_n + 4.0) step_axial_relief();
+        if (++bottom_hold_ >= 3 || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
           state_ = ContactState::STRAIGHTEN;
           tilt_at_straighten_start_ = tilt_deg_;
           straighten_progress_ = 0.0;
+          flat_settle_steps_ = 0;
         }
       } else {
         bottom_hold_ = 0;
-        const double f_res = std::max(0.0, std::abs(fz) - cfg_.desired_fz_n);
-        double feed = cfg_.nominal_feed_m_s * std::max(0.08, 1.0 - f_res / 24.0);
-        if (std::abs(fz) > 22.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
-        depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.stroke_m);
+        const double f_res = std::max(0.0, fz_up - cfg_.desired_fz_n);
+        double base_feed = cfg_.nominal_feed_m_s;
+        if (depth_m_ >= cfg_.bottom_depth_min_m) {
+          base_feed = std::min(base_feed, 0.0095);
+        }
+        double feed = base_feed * std::max(0.05, 1.0 - f_res / 22.0);
+        if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
+        depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
       }
       tilt_deg_ = std::clamp(
           nominal_tilt_deg(depth_m_) + e_ry_ / RealSafetyLimits::kDegToRad,
           cfg_.entry_tilt_deg - 2.0, 1.5);
     } else if (state_ == ContactState::STRAIGHTEN) {
-      double rate = 1.0 / 1.2;
-      if (std::abs(my) > 5.0) rate *= 0.35;
-      straighten_progress_ = std::min(1.0, straighten_progress_ + rate * dt);
-      const double s = straighten_progress_;
-      const double eased = s * s * (3.0 - 2.0 * s);
-      tilt_deg_ = (1.0 - eased) * tilt_at_straighten_start_;
-      if (straighten_progress_ >= 1.0) {
+      step_axial_relief();
+      if (straighten_progress_ < 1.0) {
+        double rate = 1.0 / 1.15;
+        if (std::abs(my) > 6.0 || fz_up > 22.0) rate *= 0.40;
+        straighten_progress_ = std::min(1.0, straighten_progress_ + rate * dt);
+        const double s = straighten_progress_;
+        const double eased = s * s * (3.0 - 2.0 * s);
+        tilt_deg_ = (1.0 - eased) * tilt_at_straighten_start_;
+      } else {
         tilt_deg_ = 0.0;
-        state_ = ContactState::SEATED;
-        out.done = true;
+        ++flat_settle_steps_;
+        if (fz_up < 5.0 && flat_settle_steps_ < 25) {
+          e_xyz_.z() = std::clamp(e_xyz_.z() - 0.005 * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
+        }
+        if (fz_up >= 5.0 || flat_settle_steps_ >= 25) {
+          v_xyz_.setZero();
+          v_ry_ = 0.0;
+          state_ = ContactState::SEATED;
+          out.done = true;
+        }
       }
     } else if (state_ == ContactState::SEATED) {
       out.done = true;
@@ -494,6 +539,7 @@ class PivotAdmittanceCore {
   double v_ry_ = 0.0;
   int overforce_count_ = 0;
   int bottom_hold_ = 0;
+  int flat_settle_steps_ = 0;
   double straighten_progress_ = 0.0;
   double tilt_at_straighten_start_ = -1.5;
 };

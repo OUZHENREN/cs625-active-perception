@@ -168,8 +168,12 @@ class PivotAdmittanceParams:
     max_corr_y_m: float = 0.0080          # +-8.0 mm lateral Y compliance clamp
     max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
     # Force thresholds & safety guards
-    bottom_fz_trigger_n: float = 16.0
-    bottom_depth_min_m: float = 0.415
+    bottom_fz_trigger_n: float = 13.0     # upward floor reaction threshold (signed +Fz in slot frame)
+    bottom_depth_min_m: float = 0.432     # excludes mid-channel wall friction (~407 mm) while covering +6 mm raised floor
+    max_search_depth_m: float = 0.4536    # allows autonomous tactile bottom search down to -5 mm deeper floor!
+    fz_seat_target_n: float = 8.0         # gentle Z-axis seating preload maintained during BOTTOM/Y_RELIEF/STRAIGHTEN
+    max_corr_z_up_m: float = 0.0080       # max upward Z relief (+8 mm) while rotating on rigid aluminum floor
+    max_corr_z_down_m: float = 0.0040     # max downward Z settle (-4 mm) to keep flat bottom seated
     y_relief_trigger_fy_n: float = 6.0
     y_relief_step_m: float = 0.001        # owner rule #6: 1 mm/step, +-2 mm max
     y_relief_max_m: float = 0.002
@@ -190,6 +194,9 @@ class AdmittanceStepOutput:
     corr_xyz_mm: tuple[float, float, float]
     corr_ry_deg: float
     damping_scale: float
+    damping_scales_xyz_ry: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    feed_scale: float = 1.0
+    discovered_bottom_depth_m: float = 0.0
     contact_class: str = "FREE"           # Decoupled real-time physical contact class: FREE | WALL_CONTACT | BOTTOM_CONTACT | JAM_ABORT
     aborted: bool = False
     abort_reason: str = ""
@@ -209,6 +216,7 @@ class PivotAdmittanceController:
         tcp_to_pivot_m: np.ndarray,
         params: PivotAdmittanceParams | None = None,
         damping_scale_fn: Callable[[np.ndarray], float] | None = None,
+        admittance_policy_fn: Callable[[np.ndarray, float], tuple[float, float, float, float]] | None = None,
     ):
         self.p = params or PivotAdmittanceParams()
         self.slot_pos = np.asarray(slot_origin_pos, dtype=float)
@@ -218,6 +226,7 @@ class PivotAdmittanceController:
         self.str_tcp_rot = np.asarray(straighten_tcp_rot, dtype=float)
         self.tcp_to_pivot = np.asarray(tcp_to_pivot_m, dtype=float)
         self.damping_scale_fn = damping_scale_fn
+        self.admittance_policy_fn = admittance_policy_fn
 
         # Compute pivot target at bottom (straighten pose) and top (pre_insert height)
         self.T_tcp_piv = np.eye(4)
@@ -237,18 +246,22 @@ class PivotAdmittanceController:
         # Internal state
         self.state = ContactState.FREE
         self.depth_m = 0.0
+        self.discovered_bottom_depth_m = 0.0
         self.e_xyz = np.zeros(3, dtype=float)   # compliance offset in slot frame (m)
         self.v_xyz = np.zeros(3, dtype=float)
         self.e_ry = 0.0                         # angular compliance around pivot Y (rad)
         self.v_ry = 0.0
         self.tilt_deg = self.p.entry_tilt_deg
         self.last_damping_scale = 1.0
+        self.last_alpha_vec = np.ones(3, dtype=float)   # (alpha_xy, alpha_z, alpha_ry)
+        self.last_feed_scale = 1.0
         self._overforce_count = 0
         self._bottom_hold_steps = 0
         self._y_relief_dir = 0.0
         self._y_relief_offset = 0.0
         self._y_relief_steps = 0
         self._straighten_progress = 0.0
+        self._bottom_settle_steps = 0
 
     def nominal_tilt_deg(self, depth_m: float) -> float:
         """Owner craft rules #2 & #4: smoothly reduce tilt from -10 deg to -1.5 deg with depth."""
@@ -319,8 +332,31 @@ class PivotAdmittanceController:
                 done=True,
             )
 
-        # 2. Optional Phase 6 variable-damping RL scaling alpha_t in [0.4, 2.5] (fixed M, K!)
-        if self.damping_scale_fn is not None:
+        # 2. Optional Ch. 5.5 passive variable-damping RL policy (strictly preserves M > 0, K_z = 0, passivity!)
+        beta_feed = 1.0
+        if self.admittance_policy_fn is not None:
+            obs_18 = np.concatenate([
+                f_slot / 40.0,
+                m_slot / 15.0,
+                [self.depth_m / max(self.p.stroke_m, 1e-4), math.radians(self.tilt_deg), self.last_damping_scale, vision_confidence],
+                self.e_xyz * 100.0,
+                [self.e_ry],
+                self.v_xyz * 10.0,
+                [self.v_ry],
+            ])
+            raw_act = self.admittance_policy_fn(obs_18, dt)
+            a_xy = float(np.clip(raw_act[0], 0.35, 3.00))
+            a_z = float(np.clip(raw_act[1], 0.35, 3.00))
+            a_ry = float(np.clip(raw_act[2], 0.35, 3.00))
+            beta_feed = float(np.clip(raw_act[3], 0.35, 1.35))
+            # Enforce Kronander & Billard (2016) passivity rate limit |d(alpha)/dt| <= 4.0 / s
+            max_da = 4.0 * dt
+            a_xy = float(np.clip(a_xy, self.last_alpha_vec[0] - max_da, self.last_alpha_vec[0] + max_da))
+            a_z = float(np.clip(a_z, self.last_alpha_vec[1] - max_da, self.last_alpha_vec[1] + max_da))
+            a_ry = float(np.clip(a_ry, self.last_alpha_vec[2] - max_da, self.last_alpha_vec[2] + max_da))
+            self.last_alpha_vec[:] = [a_xy, a_z, a_ry]
+            alpha_b = float((a_xy + a_z + a_ry) / 3.0)
+        elif self.damping_scale_fn is not None:
             obs = np.concatenate([
                 f_slot / 40.0,
                 m_slot / 15.0,
@@ -330,10 +366,15 @@ class PivotAdmittanceController:
                 self.v_xyz * 10.0,
                 [self.v_ry],
             ])
-            alpha_b = float(np.clip(self.damping_scale_fn(obs), 0.4, 2.5))
+            alpha_b = float(np.clip(self.damping_scale_fn(obs), 0.35, 3.00))
+            a_xy = a_z = a_ry = alpha_b
+            self.last_alpha_vec[:] = [a_xy, a_z, a_ry]
         else:
             alpha_b = 1.0
+            a_xy = a_z = a_ry = 1.0
+            self.last_alpha_vec[:] = 1.0
         self.last_damping_scale = alpha_b
+        self.last_feed_scale = beta_feed
 
         # 3. Deadbanded external forces/torques in slot frame
         # Note sign: in MuJoCo, pushing down on floor produces upward reaction force on workpiece,
@@ -341,43 +382,60 @@ class PivotAdmittanceController:
         fx = self._deadband(float(f_slot[0]), self.p.deadband_f_n)
         fy = self._deadband(float(f_slot[1]), self.p.deadband_f_n)
         fz = self._deadband(float(f_slot[2]), self.p.deadband_f_n)
-        # Torque around tool Y (= slot Y with flipped sign because tool +Z = -slot Z, tool +X = -slot X, tool +Y = +slot Y!)
         my = self._deadband(float(m_slot[1]), self.p.deadband_m_nm)
 
         # 4. Vision -> force compliance blending in top 0-80 mm
         blend = float(np.clip(self.depth_m / max(self.p.vision_blend_end_m, 1e-4), 0.35, 1.0))
 
-        # 5. Lateral (X, Y) and rotational (Ry around pivot) admittance integration
+        # 5. Lateral (X, Y) and rotational (Ry around pivot) admittance integration (multi-axis damping!)
         M_x, M_y, M_z = self.p.M_xyz
-        B_x, B_y, B_z = (b * alpha_b for b in self.p.B_xyz)
+        B_x = self.p.B_xyz[0] * a_xy
+        B_y = self.p.B_xyz[1] * a_xy
+        B_z = self.p.B_xyz[2] * a_z
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
         # During STRAIGHTEN, keep the bottom pivot pinned (pure rotation around pivot, ZERO forced lateral slide!),
         # only yielding gently if real lateral wall contact exceeds 3.5 N!
+        # Unconditionally stable semi-implicit Euler on damping: v_next = (v + (F_net/M)*dt) / (1 + (B/M)*dt),
+        # guaranteeing zero numerical blowup for ANY passive damping scale alpha in [0.35, 3.00]!
         if self.state == ContactState.STRAIGHTEN:
             fx_s = self._deadband(float(f_slot[0]), 3.5)
             fy_s = self._deadband(float(f_slot[1]), 3.5)
-            ax = (fx_s - (B_x * 1.4) * self.v_xyz[0]) / M_x
-            ay = (fy_s - (B_y * 1.4) * self.v_xyz[1]) / M_y
+            bx_eff, by_eff = B_x * 1.4, B_y * 1.4
+            self.v_xyz[0] = (self.v_xyz[0] + (fx_s / M_x) * dt) / (1.0 + (bx_eff / M_x) * dt)
+            self.v_xyz[1] = (self.v_xyz[1] + (fy_s / M_y) * dt) / (1.0 + (by_eff / M_y) * dt)
         else:
-            ax = (blend * fx - B_x * self.v_xyz[0] - K_x * self.e_xyz[0]) / M_x
-            ay = (blend * fy - B_y * self.v_xyz[1] - K_y * self.e_xyz[1]) / M_y
-        self.v_xyz[0] += ax * dt
-        self.v_xyz[1] += ay * dt
+            f_net_x = blend * fx - K_x * self.e_xyz[0]
+            f_net_y = blend * fy - K_y * self.e_xyz[1]
+            self.v_xyz[0] = (self.v_xyz[0] + (f_net_x / M_x) * dt) / (1.0 + (B_x / M_x) * dt)
+            self.v_xyz[1] = (self.v_xyz[1] + (f_net_y / M_y) * dt) / (1.0 + (B_y / M_y) * dt)
+        self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.05, 0.05))
+        self.v_xyz[1] = float(np.clip(self.v_xyz[1], -0.05, 0.05))
         self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
         self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, -self.p.max_corr_y_m, self.p.max_corr_y_m))
 
-        # Pivot rotational admittance (M_ry ddot_e + B_ry dot_e + K_ry e = m_pivot_y)
-        B_ry = self.p.B_ry * alpha_b
-        ary = (blend * my - B_ry * self.v_ry - self.p.K_ry * self.e_ry) / self.p.M_ry
-        self.v_ry += ary * dt
+        # Pivot rotational admittance (M_ry ddot_e + B_ry dot_e + K_ry e = m_pivot_y, semi-implicit damping!)
+        B_ry = self.p.B_ry * a_ry
+        m_net_ry = blend * my - self.p.K_ry * self.e_ry
+        self.v_ry = float(np.clip((self.v_ry + (m_net_ry / self.p.M_ry) * dt) / (1.0 + (B_ry / self.p.M_ry) * dt), -0.35, 0.35))
         max_ry_rad = math.radians(self.p.max_corr_ry_deg)
         self.e_ry = float(np.clip(self.e_ry + self.v_ry * dt, -max_ry_rad, max_ry_rad))
 
-        # 6. Contact state machine & K_z = 0 axial force-regulated advancement
+        # Helper: K_z = 0 axial force-regulated Z relief on rigid aluminum floor during BOTTOM_CONTACT/Y_RELIEF/STRAIGHTEN!
+        # Regulates upward floor reaction f_slot[2] smoothly around fz_seat_target_n (~8 N), so rotating -1.5 -> 0 deg
+        # NEVER crushes an unknown-height rigid floor (zero overforce spikes!) AND settles flush onto the true floor!
+        def _step_axial_floor_relief() -> None:
+            fz_err = self._deadband(float(f_slot[2]) - self.p.fz_seat_target_n, 2.5)
+            vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
+            self.v_xyz[2] = float(np.clip(vz_next, -0.008, 0.018))
+            self.e_xyz[2] = float(
+                np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
+            )
+
+        # 6. Contact state machine & K_z = 0 axial force-regulated advancement + autonomous bottom discovery
         done = False
+        fz_up_signed = float(f_slot[2])
         if self.state in (ContactState.FREE, ContactState.ENTRY_GUIDE, ContactState.WEDGE_SLIDE):
-            # Classify contact phase
             if self.depth_m < 0.050 and f_mag < 3.0:
                 self.state = ContactState.FREE
             elif self.depth_m < 0.120:
@@ -385,23 +443,38 @@ class PivotAdmittanceController:
             else:
                 self.state = ContactState.WEDGE_SLIDE
 
-            # Check bottom contact (floor reaction or full depth reached)
-            if self.depth_m >= self.p.stroke_m - 0.002 or (
-                self.depth_m >= self.p.bottom_depth_min_m and abs(f_slot[2]) >= self.p.bottom_fz_trigger_n
-            ):
+            # Autonomous tactile bottom discovery (NO hardcoded nominal floor depth!):
+            # Trigger ONLY when near bottom zone (>= 432 mm, excluding mid-channel wall friction at ~407 mm)
+            # AND positive upward floor reaction f_slot[2] >= bottom_fz_trigger_n is sustained,
+            # OR safety search limit max_search_depth_m is reached.
+            tactile_hit = self.depth_m >= self.p.bottom_depth_min_m and fz_up_signed >= self.p.bottom_fz_trigger_n
+            if tactile_hit or self.depth_m >= self.p.max_search_depth_m - 0.0005:
                 self._bottom_hold_steps += 1
-                if self._bottom_hold_steps >= 5 or self.depth_m >= self.p.stroke_m - 0.001:
+                # Immediately stop pushing deeper & relieve excess contact pressure while confirming floor!
+                if fz_up_signed > self.p.fz_seat_target_n + 4.0:
+                    _step_axial_floor_relief()
+                if self._bottom_hold_steps >= 3 or self.depth_m >= self.p.max_search_depth_m - 0.0005:
                     self.state = ContactState.BOTTOM_CONTACT
+                    self.discovered_bottom_depth_m = float(self.depth_m - self.e_xyz[2])
                     self._bottom_hold_steps = 0
+                    self._bottom_settle_steps = 0
             else:
                 self._bottom_hold_steps = 0
-                # K_z = 0 axial admittance: slow down smoothly if upward resistance fz rises
-                f_res = max(0.0, abs(fz) - self.p.desired_fz_n)
-                feed = self.p.nominal_feed_m_s * max(0.08, 1.0 - f_res / 24.0)
-                # Also allow slight compliant backoff if strong jamming spikes before bottom
-                if abs(fz) > 22.0 and self.depth_m < self.p.bottom_depth_min_m:
-                    feed = -0.005
-                self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.stroke_m))
+                # K_z = 0 axial admittance with gentle tactile-search crawl in bottom zone (>= 432 mm)
+                # so contacting a rigid aluminum floor (solref=0.0012) under 60 ms delay stays well below 35 N!
+                f_res = max(0.0, fz_up_signed - self.p.desired_fz_n)
+                base_feed = self.p.nominal_feed_m_s * beta_feed
+                if self.depth_m >= self.p.bottom_depth_min_m:
+                    base_feed = min(base_feed, 0.0095 * min(beta_feed, 1.15))
+                elif self.depth_m >= self.p.bottom_depth_min_m - 0.010:
+                    base_feed = min(base_feed, 0.016 * min(beta_feed, 1.15))
+                # Higher axial damping alpha_z makes feed respond more cautiously to upward force
+                denom = max(12.0, 22.0 / max(a_z, 0.5))
+                feed = base_feed * max(0.05, 1.0 - f_res / denom)
+                # Compliant backoff if strong jamming spikes before bottom zone
+                if fz_up_signed > 20.0 and self.depth_m < self.p.bottom_depth_min_m:
+                    feed = -0.006
+                self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.max_search_depth_m))
 
             self.tilt_deg = float(
                 np.clip(
@@ -412,17 +485,25 @@ class PivotAdmittanceController:
             )
 
         elif self.state == ContactState.BOTTOM_CONTACT:
-            # Owner craft rule #6: check lateral Fy imbalance before straightening
-            if abs(f_slot[1]) > self.p.y_relief_trigger_fy_n:
-                self.state = ContactState.Y_RELIEF
-                self._y_relief_dir = math.copysign(1.0, float(f_slot[1]))
-                self._y_relief_steps = 0
-            else:
+            _step_axial_floor_relief()
+            self._bottom_settle_steps += 1
+            # Brief 60 ms axial preload unload on rigid floor before lateral relief / straightening
+            if self._bottom_settle_steps >= 3 and fz_up_signed < 24.0:
+                if abs(f_slot[1]) > self.p.y_relief_trigger_fy_n:
+                    self.state = ContactState.Y_RELIEF
+                    self._y_relief_dir = math.copysign(1.0, float(f_slot[1]))
+                    self._y_relief_steps = 0
+                else:
+                    self.state = ContactState.STRAIGHTEN
+                    self._straighten_progress = 0.0
+                    self._tilt_at_straighten_start = self.tilt_deg
+            elif self._bottom_settle_steps >= 15:
                 self.state = ContactState.STRAIGHTEN
                 self._straighten_progress = 0.0
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.Y_RELIEF:
+            _step_axial_floor_relief()
             # Gentle 1 mm/step Y relief (max +-2 mm) to balance left/right 2 mm gaps
             step_rate = 0.006  # 6 mm/s -> 1 mm in 0.16 s
             delta = self._y_relief_dir * step_rate * dt
@@ -436,22 +517,33 @@ class PivotAdmittanceController:
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.STRAIGHTEN:
-            # Pure rotation around bottom workpiece pivot from bottom_play_tilt -> exact 0.00 deg!
-            # Zero forced lateral translation (pivot stays pinned on slot bottom floor).
-            rate = 1.0 / 1.15
-            if abs(my) > 6.0:
-                rate *= 0.45
-            self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
-            s = self._straighten_progress
-            eased = s * s * (3.0 - 2.0 * s)
-            start_deg = getattr(self, "_tilt_at_straighten_start", self.p.bottom_play_tilt_deg)
-            self.tilt_deg = float((1.0 - eased) * start_deg)
-            if self._straighten_progress >= 1.0:
+            # Pure rotation around bottom workpiece pivot (-1.5 -> 0.00 deg) WITH continuous K_z=0 rigid-floor relief!
+            _step_axial_floor_relief()
+            if self._straighten_progress < 1.0:
+                rate = (1.0 / 1.10) * float(np.clip(beta_feed, 0.65, 1.25))
+                if abs(my) > 6.0 or fz_up_signed > 22.0:
+                    rate *= 0.40
+                self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
+                s = self._straighten_progress
+                eased = s * s * (3.0 - 2.0 * s)
+                start_deg = getattr(self, "_tilt_at_straighten_start", self.p.bottom_play_tilt_deg)
+                self.tilt_deg = float((1.0 - eased) * start_deg)
+                self._flat_settle_steps = 0
+            else:
+                # Flat-seat touchdown: after reaching exact 0.00 deg, gently settle flush onto the true aluminum floor
+                # (taking up any 1-2 mm upward Z-relief used during corner rotation) before releasing!
                 self.tilt_deg = 0.0
-                self.v_xyz[:] = 0.0
-                self.v_ry = 0.0
-                self.state = ContactState.SEATED
-                done = True
+                self._flat_settle_steps = getattr(self, "_flat_settle_steps", 0) + 1
+                if fz_up_signed < 5.0 and self._flat_settle_steps < 25:
+                    self.e_xyz[2] = float(
+                        np.clip(self.e_xyz[2] - 0.005 * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
+                    )
+                if fz_up_signed >= 5.0 or self._flat_settle_steps >= 25:
+                    self.v_xyz[:] = 0.0
+                    self.v_ry = 0.0
+                    self.discovered_bottom_depth_m = float(self.depth_m - self.e_xyz[2])
+                    self.state = ContactState.SEATED
+                    done = True
 
         elif self.state == ContactState.SEATED:
             done = True
@@ -481,6 +573,9 @@ class PivotAdmittanceController:
             corr_xyz_mm=tuple(round(float(v * 1000.0), 3) for v in self.e_xyz),
             corr_ry_deg=round(math.degrees(self.e_ry), 3),
             damping_scale=round(alpha_b, 3),
+            damping_scales_xyz_ry=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3)),
+            feed_scale=round(beta_feed, 3),
+            discovered_bottom_depth_m=round(self.discovered_bottom_depth_m, 5),
             contact_class=contact_class,
             aborted=False,
             done=done,

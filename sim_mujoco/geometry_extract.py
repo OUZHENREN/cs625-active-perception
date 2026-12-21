@@ -156,10 +156,10 @@ def configure_base_spec(name: str = "cs625_cell", timestep: float = 0.002) -> mu
     spec.option.gravity = [0.0, 0.0, -9.81]
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
-    spec.option.impratio = 10.0
-    spec.option.iterations = 80
-    spec.option.ls_iterations = 40
-    spec.option.noslip_iterations = 4
+    spec.option.impratio = 20.0
+    spec.option.iterations = 100
+    spec.option.ls_iterations = 50
+    spec.option.noslip_iterations = 6
     spec.option.noslip_tolerance = 1e-6
     spec.option.tolerance = 1e-9
 
@@ -474,11 +474,22 @@ def add_gripper_chain(
     t0v.conaffinity = 0
     t0v.material = "tool_metal_mat"
 
-    # Compact collision hull for tool0 main housing (does not intrude into finger travel zone)
+    # Compact collision hull for tool0 main housing + REAL motor guard (电机保护座, Z = 85..184.5 mm).
+    # contype=4, conaffinity=3 collides with BOTH static environment/slot (1) AND workpiece (2),
+    # while never self-colliding with fingers (contype=4).
     _add_box_geom(
         tool0, "tool0_housing_col",
-        (-0.045, -0.085, 0.000), (0.095, 0.085, 0.085),
-        contype=4, conaffinity=1, friction=(0.3, 0.005, 0.0005),
+        (-0.0495, -0.086, 0.000), (0.095, 0.086, 0.085),
+        contype=4, conaffinity=3, friction=(0.3, 0.005, 0.0005),
+        solref=(0.0015, 1.0), solimp=(0.97, 0.998, 0.0005, 0.5, 2.0),
+    )
+    # Motor guard lower frame (exact STL envelope: X [-50, +20] mm, Y [-86, +86] mm, Z [85.9, 184.5] mm;
+    # lowest edge = flange + 229.5 mm matching common.yaml:833!).
+    _add_box_geom(
+        tool0, "tool0_motor_guard_col",
+        (-0.0500, -0.086, 0.0855), (0.0200, 0.086, 0.1845),
+        contype=4, conaffinity=3, friction=(0.3, 0.005, 0.0005),
+        solref=(0.0015, 1.0), solimp=(0.97, 0.998, 0.0005, 0.5, 2.0),
     )
 
     # KWR75 sensor site on tool0 origin (= ft_sensor tool-side face, flange +45 mm)
@@ -642,8 +653,8 @@ def add_cs625_arm(
     *,
     finger_forcerange: float = 250.0,
     friction_mu: float = 0.10,
-    arm_kp: tuple[float, ...] = (12000.0, 14000.0, 10000.0, 4000.0, 4000.0, 3000.0),
-    arm_kv: tuple[float, ...] = (800.0, 900.0, 650.0, 260.0, 260.0, 200.0),
+    arm_kp: tuple[float, ...] = (30000.0, 35000.0, 25000.0, 10000.0, 10000.0, 7500.0),
+    arm_kv: tuple[float, ...] = (1260.0, 1400.0, 1050.0, 420.0, 420.0, 315.0),
     cfgs: dict[str, Any] | None = None,
 ):
     """Build exact 1:1 CS625 6-DOF serial arm + KWR75 + gripper chain."""
@@ -789,6 +800,8 @@ def add_cell_environment(
     side_clearance_mm: float = 2.0,
     narrow_x_clearance_mm: float = 1.8,
     slot_friction_mu: float = 0.12,
+    slot_solref: tuple[float, float] = (0.0012, 1.0),
+    floor_dz_mm: float = 0.0,
     add_overhead_camera: bool = True,
     add_dynamic_obstacle: bool = False,
     cfgs: dict[str, Any] | None = None,
@@ -856,29 +869,30 @@ def add_cell_environment(
     #     and widens smoothly upward at ~10.5 deg so entering straight down jams (straight insertion hits
     #     the narrowing wedge / back wall if misaligned!) while progressive pivot rotation clears smoothly!
     #   - Left/Right Y walls: Y_min = -0.4200 - side_clearance, Y_max = +0.0346 + side_clearance (+-2 mm!)
-    #   - Bottom stop floor: Z = -0.4615 (2 mm below nominal straighten bottom -0.4596)
+    #   - Bottom hard aluminum stop floor: Z = -0.45964 + floor_dz_mm/1000 (exact real straighten bottom,
+    #     effective stroke 449.64 mm from -10 mm mouth; floor_dz_mm supports +-4 mm unknown-floor force-search tests!)
     cx = narrow_x_clearance_mm / 1000.0
     cy = side_clearance_mm / 1000.0
     fric = (float(slot_friction_mu), 0.003, 0.0005)
-    solref = (0.004, 1.0)
-    solimp = (0.95, 0.995, 0.001, 0.5, 2.0)
+    solref = (float(slot_solref[0]), float(slot_solref[1]))
+    solimp = (0.97, 0.998, 0.0005, 0.5, 2.0)
 
     y_lo = -0.4200 - cy
     y_hi = +0.0346 + cy
     x_back = +0.0013 + cx
     x_front_bot = -0.0762 - cx
-    z_floor = -0.4615
+    z_floor = -0.45964 + float(floor_dz_mm) / 1000.0
 
-    # Back datum wall (+X): strictly VERTICAL (0.0 deg!) main guide face from Z=-460 to Z=-40 mm
+    # Back datum wall (+X): strictly VERTICAL (0.0 deg!) main guide face from Z=z_floor to Z=-42 mm
     # so the seated workpiece straightens cleanly to 0.00 deg without leaning on a tilted wall,
-    # plus a 35 mm top mouth chamfer (Z=-40..-5 mm, +3.1 mm -> +11.0 mm) that clears -10 deg entry!
+    # plus a 35 mm top mouth chamfer (Z=-42..-5 mm, +3.1 mm -> +11.0 mm) that clears -10 deg entry!
     z_top_w = -0.010
-    z_bot_w = -0.460
+    z_bot_w = min(-0.460, z_floor - 0.004)
     z_chamfer_split = -0.042
     wall_thick = 0.018
     x_back_bot = +0.0013 + cx          # +3.1 mm vertical datum face (1.8 mm clearance at 0.0 deg)
     x_back_top = +0.0110               # +11.0 mm at top mouth (clears -10 deg entry X_max=+8.3 mm)
-    dz_w = z_top_w - z_bot_w           # 0.450 m
+    dz_w = z_top_w - (-0.460)          # keep 450 mm reference wall slope invariant to floor_dz_mm!
 
     # Vertical main back datum wall (0.0 deg!)
     _add_box_geom(
@@ -939,7 +953,7 @@ def add_cell_environment(
     wall_len = math.hypot(dx_f, dz_w)
     ry_front = math.atan2(dx_f, dz_w)   # -10.02 deg!
     mid_x = 0.5 * (x_inner_top + x_inner_bot) - 0.5 * wall_thick * math.cos(ry_front)
-    mid_z = 0.5 * (z_top_w + z_bot_w) + 0.5 * wall_thick * math.sin(ry_front)
+    mid_z = 0.5 * (z_top_w + (-0.460)) + 0.5 * wall_thick * math.sin(ry_front)
 
     for wname, wy0, wy1 in (
         ("slot_wall_front_wedge_neg_y", y_lo - 0.020, -0.325),

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Thesis Ch. 5.5 Optional Extension: Passive Variable-Damping RL Ablation on 24 CPU Cores.
+"""Thesis Ch. 5.5 Extension: Multi-Axis Passive MLP Variable-Damping RL on 24 CPU Cores.
 
 Strictly preserves physical passivity (Kronander & Billard 2016) & thesis formulation:
   - Inertia M and stiffness K (with K_z = 0) remain 100% FIXED;
-  - Policy pi_theta(s_t) maps 18-D force/depth/compliance state -> bounded positive-definite
-    damping scale alpha_t in [0.4, 2.5] with rate limiter |d(alpha)/dt| <= 4.0 / s;
-  - Trained via parallel 24-core Cross-Entropy Method (CEM / NES) directly inside real
-    MuJoCo 4.1 444.6 mm wedge-slot contact physics (with 40 ms KWR75 delay + noise);
-  - Evaluated strictly on N=30 held-out paired Common Random Numbers trials vs fixed damping!
+  - 2-layer bounded MLP policy pi_theta(s_t) (14 -> 16 tanh -> 4 tanh = 308 params) maps
+    normalized 6D wrench / depth / compliance state -> positive-definite per-axis damping scales
+    (alpha_xy, alpha_z, alpha_ry) in [0.35, 3.00] + bounded feed modulation beta_v in [0.35, 1.35],
+    with strict passivity rate limiting |d(alpha_i)/dt| <= 4.0 / s;
+  - Trained via 24-core parallel mirrored-sampling NES/Sep-CMA-ES with 2-stage curriculum domain
+    randomization across 3 independent seeds x 70 generations (unknown aluminum floor height
+    floor_dz in [-4, +4] mm, friction mu in [0.10, 0.30], rigid contact solref in [0.0010, 0.0018],
+    KWR75 latency 20-60 ms, visual perturbations up to +-3.0 mm / +-1.0 deg);
+  - Evaluated strictly on TWO held-out paired Common Random Numbers benchmarks (N=30 Standard
+    Rigid Aluminum + N=30 Harsh OOD Unknown-Floor Stress) vs fixed-parameter analytical baseline B.
 """
 
 from __future__ import annotations
@@ -22,6 +27,9 @@ import sys
 import time
 from typing import Any
 
+os.environ.setdefault("MUJOCO_GL", "osmesa")
+
+import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
@@ -40,310 +48,812 @@ from sim_mujoco.force_control_core import (
 from sim_mujoco.ik_trajectory import solve_site_ik
 
 
-class PassiveVariableDampingPolicy:
-    """Interpretable low-D passive variable-damping policy (18-D obs -> 7 physical invariants -> alpha_t in [0.4, 2.5]).
+DEFAULT_POLICY_PATH = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_passive_mlp_policy.npz"
 
-    Keeping only 8 parameters (7 physical contact/depth/velocity features + bias) makes 24-core
-    derivative-free CEM converge reliably without overfitting and lets Thesis Ch. 5.5 interpret
-    every learned weight directly (e.g., stiffening damping under narrow-zone high contact force).
+
+class PassiveMLPAdmittancePolicy:
+    """2-layer bounded MLP passive variable-admittance policy (14 -> 16 tanh -> 4 tanh = 308 params).
+
+    Zero-initialized weights produce exact identity [alpha_xy=1, alpha_z=1, alpha_ry=1, beta_v=1],
+    matching the verified analytical baseline B before RL refinement.
     """
 
     OBS_DIM = 18
-    FEAT_NAMES = ("f_xy_norm", "f_z_abs", "m_y_abs", "depth_ratio", "v_xy_norm", "v_ry_abs", "deep_f_xy")
-    ALPHA_MIN = 0.40
-    ALPHA_MAX = 2.50
+    IN_DIM = 14
+    HIDDEN_DIM = 16
+    OUT_DIM = 4
+    ALPHA_MIN = 0.35
+    ALPHA_MAX = 3.00
+    BETA_MIN = 0.35
+    BETA_MAX = 1.35
     MAX_RATE_PER_S = 4.0
 
+    FEAT_NAMES = (
+        "fx_n", "fy_n", "fz_n", "fxy_norm",
+        "mx_n", "my_n", "depth_ratio", "tilt_rad",
+        "ex_cm", "ey_cm", "ez_cm",
+        "vxy_dm", "vz_dm", "vry",
+    )
+
     def __init__(self, flat_weights: np.ndarray | None = None):
-        self.param_dim = len(self.FEAT_NAMES) + 1
+        self.param_dim = (
+            self.HIDDEN_DIM * self.IN_DIM
+            + self.HIDDEN_DIM
+            + self.OUT_DIM * self.HIDDEN_DIM
+            + self.OUT_DIM
+        )  # 224 + 16 + 64 + 4 = 308
         if flat_weights is None:
             self.weights = np.zeros(self.param_dim, dtype=float)
         else:
             self.weights = np.asarray(flat_weights, dtype=float).copy()
-            assert self.weights.shape == (self.param_dim,)
-        self._last_alpha = 1.0
+            if self.weights.shape != (self.param_dim,):
+                raise ValueError(f"Expected {self.param_dim} weights, got {self.weights.shape}")
+        self._unpack()
+        self._last_alpha = np.ones(3, dtype=float)
+        self._last_beta = 1.0
+        self.max_observed_rate_per_s = 0.0
+        self.min_observed_alpha = 1.0
+        self.max_observed_alpha = 1.0
+
+    def _unpack(self) -> None:
+        n1 = self.HIDDEN_DIM * self.IN_DIM
+        n2 = n1 + self.HIDDEN_DIM
+        n3 = n2 + self.OUT_DIM * self.HIDDEN_DIM
+        self.W1 = self.weights[:n1].reshape(self.HIDDEN_DIM, self.IN_DIM)
+        self.b1 = self.weights[n1:n2]
+        self.W2 = self.weights[n2:n3].reshape(self.OUT_DIM, self.HIDDEN_DIM)
+        self.b2 = self.weights[n3:]
 
     def reset(self) -> None:
-        self._last_alpha = 1.0
+        self._last_alpha = np.ones(3, dtype=float)
+        self._last_beta = 1.0
+        self.max_observed_rate_per_s = 0.0
+        self.min_observed_alpha = 1.0
+        self.max_observed_alpha = 1.0
 
     @staticmethod
-    def extract_features(obs: np.ndarray) -> np.ndarray:
-        x = np.clip(np.asarray(obs, dtype=float), -5.0, 5.0)
-        f_xy = float(math.hypot(x[0], x[1]))
-        f_z = abs(float(x[2]))
-        m_y = abs(float(x[4]))
-        depth_ratio = float(np.clip(x[6], 0.0, 1.2))
-        v_xy = float(math.hypot(x[14], x[15]))
-        v_ry = abs(float(x[17]))
-        deep_f_xy = depth_ratio * f_xy
-        return np.array([f_xy, f_z, m_y, depth_ratio, v_xy, v_ry, deep_f_xy], dtype=float)
+    def extract_features(obs_18: np.ndarray) -> np.ndarray:
+        x = np.clip(np.asarray(obs_18, dtype=float), -5.0, 5.0)
+        fxy = float(math.hypot(x[0], x[1]))
+        vxy = float(math.hypot(x[14], x[15]))
+        return np.array(
+            [
+                x[0], x[1], x[2], fxy,
+                x[3], x[4], float(np.clip(x[6], 0.0, 1.2)), x[7],
+                x[10], x[11], x[12],
+                vxy, x[16], x[17],
+            ],
+            dtype=float,
+        )
 
-    def __call__(self, obs: np.ndarray, dt: float = 0.02) -> float:
-        phi = self.extract_features(obs)
-        raw = float(math.tanh(float(np.dot(self.weights[:-1], phi) + self.weights[-1])))
-        # Map [-1, 1] -> [0.4, 2.5] centered at 1.0 when raw == 0
-        target = 1.0 + (1.5 * raw if raw >= 0.0 else 0.6 * raw)
-        target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
-        max_delta = self.MAX_RATE_PER_S * dt
-        alpha = float(np.clip(target, self._last_alpha - max_delta, self._last_alpha + max_delta))
-        alpha = float(np.clip(alpha, self.ALPHA_MIN, self.ALPHA_MAX))
-        self._last_alpha = alpha
-        return alpha
+    def __call__(self, obs_18: np.ndarray, dt: float = 0.02) -> tuple[float, float, float, float]:
+        phi = self.extract_features(obs_18)
+        h = np.tanh(self.W1 @ phi + self.b1)
+        raw = np.tanh(self.W2 @ h + self.b2)
+
+        # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0
+        alphas = np.empty(3, dtype=float)
+        max_da = self.MAX_RATE_PER_S * max(dt, 1e-4)
+        for i in range(3):
+            r = float(raw[i])
+            target = 1.0 + (2.0 * r if r >= 0.0 else 0.65 * r)
+            target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
+            a = float(np.clip(target, self._last_alpha[i] - max_da, self._last_alpha[i] + max_da))
+            a = float(np.clip(a, self.ALPHA_MIN, self.ALPHA_MAX))
+            rate = abs(a - self._last_alpha[i]) / max(dt, 1e-4)
+            self.max_observed_rate_per_s = max(self.max_observed_rate_per_s, rate)
+            self.min_observed_alpha = min(self.min_observed_alpha, a)
+            self.max_observed_alpha = max(self.max_observed_alpha, a)
+            self._last_alpha[i] = a
+            alphas[i] = a
+
+        rb = float(raw[3])
+        beta_target = 1.0 + (0.35 * rb if rb >= 0.0 else 0.65 * rb)
+        beta_target = float(np.clip(beta_target, self.BETA_MIN, self.BETA_MAX))
+        max_db = 3.0 * max(dt, 1e-4)
+        beta = float(np.clip(beta_target, self._last_beta - max_db, self._last_beta + max_db))
+        self._last_beta = beta
+        return (float(alphas[0]), float(alphas[1]), float(alphas[2]), beta)
 
     def save(self, path: pathlib.Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(path, weights=self.weights, obs_dim=self.OBS_DIM, feat_names=np.array(self.FEAT_NAMES))
+        np.savez(
+            path,
+            policy_type="passive_mlp_v2",
+            weights=self.weights,
+            in_dim=self.IN_DIM,
+            hidden_dim=self.HIDDEN_DIM,
+            out_dim=self.OUT_DIM,
+            feat_names=np.array(self.FEAT_NAMES),
+        )
 
     @classmethod
-    def load(cls, path: pathlib.Path) -> "PassiveVariableDampingPolicy":
-        data = np.load(path)
+    def load(cls, path: pathlib.Path = DEFAULT_POLICY_PATH) -> "PassiveMLPAdmittancePolicy":
+        data = np.load(path, allow_pickle=False)
         return cls(data["weights"])
 
 
-def _eval_policy_single_trial(args) -> dict[str, Any]:
-    weights, trial_id, dx_mm, dy_mm, dyaw_deg, dpitch_deg, use_policy = args
-    cell = CS625MuJoCoCell()
+# Backward-compatible alias for legacy imports/tests
+PassiveVariableDampingPolicy = PassiveMLPAdmittancePolicy
+
+
+def load_trained_rl_policy(path: pathlib.Path = DEFAULT_POLICY_PATH) -> PassiveMLPAdmittancePolicy | None:
+    if not path.exists():
+        return None
     try:
-        s_pos_true = cell.slot_origin_xyz.copy()
-        s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
-        dR = R.from_euler("zyx", [dyaw_deg, dpitch_deg, 0.0], degrees=True).as_matrix()
-        s_pos_est = s_pos_true + s_rot_true @ np.array([dx_mm / 1000.0, dy_mm / 1000.0, 0.0])
-        s_rot_est = s_rot_true @ dR
+        return PassiveMLPAdmittancePolicy.load(path)
+    except Exception:
+        return None
 
-        setup = cell.setup_grasped_at_pre_insert(slot_pos_est=s_pos_est, slot_rot_est=s_rot_est, entry_tilt_deg=-10.0)
-        ctrl_dt = 0.02
-        substeps = int(round(ctrl_dt / cell.dt))
-        rng = np.random.default_rng(10000 + trial_id)
-        ft_proc = KWR75WrenchProcessor(
-            carrying_workpiece=True, latency_steps=2, noise_force_std_n=0.25, noise_torque_std_nm=0.015, rng=rng
+
+# ---------------------------------------------------------------------------
+# Fast per-worker cached MuJoCo cell with in-place domain randomization
+# ---------------------------------------------------------------------------
+
+_WORKER_CELL: CS625MuJoCoCell | None = None
+_WORKER_SLOT_GIDS: list[int] = []
+_WORKER_FLOOR_GID: int = -1
+_WORKER_FLOOR_BASE_Z: float = -0.45964 - 0.010  # box center Z for 20 mm thick floor slab
+
+
+def _get_worker_cell() -> CS625MuJoCoCell:
+    global _WORKER_CELL, _WORKER_SLOT_GIDS, _WORKER_FLOOR_GID, _WORKER_FLOOR_BASE_Z
+    if _WORKER_CELL is None:
+        cell = CS625MuJoCoCell(slot_friction_mu=0.12, slot_solref=(0.0012, 1.0), floor_dz_mm=0.0)
+        _WORKER_SLOT_GIDS = [
+            gid
+            for gid in range(cell.model.ngeom)
+            if (mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_GEOM, gid) or "").startswith("slot_")
+        ]
+        _WORKER_FLOOR_GID = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "slot_floor_bottom")
+        _WORKER_FLOOR_BASE_Z = float(cell.model.geom_pos[_WORKER_FLOOR_GID, 2])
+        _WORKER_CELL = cell
+    return _WORKER_CELL
+
+
+def _apply_dr_in_place(cell: CS625MuJoCoCell, *, floor_dz_mm: float, slot_mu: float, solref_timeconst: float) -> None:
+    """Mutate slot floor height, friction, and aluminum contact stiffness in-place (zero recompilation)."""
+    cell.floor_dz_mm = float(floor_dz_mm)
+    cell.slot_floor_z_m = -0.45964 + float(floor_dz_mm) / 1000.0
+    if _WORKER_FLOOR_GID >= 0:
+        cell.model.geom_pos[_WORKER_FLOOR_GID, 2] = _WORKER_FLOOR_BASE_Z + float(floor_dz_mm) / 1000.0
+    for gid in _WORKER_SLOT_GIDS:
+        cell.model.geom_friction[gid, 0] = float(slot_mu)
+        cell.model.geom_solref[gid, 0] = float(solref_timeconst)
+        cell.model.geom_solref[gid, 1] = 1.0
+
+
+def evaluate_insertion_episode(
+    *,
+    weights: np.ndarray | None,
+    use_policy: bool,
+    trial_id: int,
+    dx_mm: float,
+    dy_mm: float,
+    dyaw_deg: float,
+    dpitch_deg: float,
+    floor_dz_mm: float = 0.0,
+    slot_mu: float = 0.12,
+    solref_tc: float = 0.0012,
+    delay_ms: float = 40.0,
+    noise_f_n: float = 0.25,
+    noise_m_nm: float = 0.015,
+    fast_train_mode: bool = False,
+    cell_override: CS625MuJoCoCell | None = None,
+) -> dict[str, Any]:
+    """Run one complete 444.6 mm rigid-aluminum slot insertion rollout under specified DR scenario."""
+    cell = cell_override if cell_override is not None else _get_worker_cell()
+    if cell_override is None:
+        _apply_dr_in_place(cell, floor_dz_mm=floor_dz_mm, slot_mu=slot_mu, solref_timeconst=solref_tc)
+    cell.reset()
+
+    s_pos_true = cell.slot_origin_xyz.copy()
+    s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
+    dR = R.from_euler("zyx", [dyaw_deg, dpitch_deg, 0.0], degrees=True).as_matrix()
+    s_pos_est = s_pos_true + s_rot_true @ np.array([dx_mm / 1000.0, dy_mm / 1000.0, 0.0])
+    s_rot_est = s_rot_true @ dR
+
+    setup = cell.setup_grasped_at_pre_insert(slot_pos_est=s_pos_est, slot_rot_est=s_rot_est, entry_tilt_deg=-10.0)
+    ctrl_dt = 0.02
+    substeps = int(round(ctrl_dt / cell.dt))
+    lat_steps = max(0, int(round((delay_ms / 1000.0) / ctrl_dt)))
+    rng = np.random.default_rng(10000 + trial_id)
+    ft_proc = KWR75WrenchProcessor(
+        carrying_workpiece=True,
+        latency_steps=lat_steps,
+        noise_force_std_n=noise_f_n,
+        noise_torque_std_nm=noise_m_nm,
+        rng=rng,
+    )
+    ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
+
+    policy = PassiveMLPAdmittancePolicy(weights) if (use_policy and weights is not None) else None
+    if policy is not None:
+        policy.reset()
+
+    params = PivotAdmittanceParams(k_lat_zero=True)
+    ctrl = PivotAdmittanceController(
+        slot_origin_pos=setup["slot_pos_est"],
+        slot_origin_rot=setup["slot_rot_est"],
+        pre_insert_tcp_pos=setup["start_tcp_pos"],
+        straighten_tcp_pos=setup["straighten_tcp_pos"],
+        straighten_tcp_rot=setup["straighten_tcp_rot"],
+        tcp_to_pivot_m=setup["tcp_to_pivot_m"],
+        params=params,
+        admittance_policy_fn=policy,
+    )
+
+    peak_fz = peak_fy = peak_my = 0.0
+    aborted = False
+    abort_reason = ""
+    q_cur = cell.get_arm_joints()
+    steps = 0
+    action_hist = []
+    max_steps = int(round((28.0 if fast_train_mode else 34.0) / ctrl_dt))
+
+    for step_i in range(max_steps):
+        steps = step_i + 1
+        R_ft = cell.get_ft_site_rot()
+        ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
+        f_slot = s_rot_true.T @ (R_ft @ ext[:3])
+        m_slot = s_rot_true.T @ (R_ft @ ext[3:])
+        peak_fz = max(peak_fz, abs(float(f_slot[2])))
+        peak_fy = max(peak_fy, abs(float(f_slot[1])))
+        peak_my = max(peak_my, abs(float(m_slot[1])))
+
+        out = ctrl.step(ext, R_ft, ctrl_dt)
+        action_hist.append((*out.damping_scales_xyz_ry, out.feed_scale))
+        if out.aborted:
+            aborted = True
+            abort_reason = out.abort_reason
+            break
+
+        if not (np.all(np.isfinite(out.target_tcp_pos)) and np.all(np.isfinite(out.target_tcp_rot))):
+            aborted = True
+            abort_reason = "non_finite_admittance_target"
+            break
+        ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, mode="sim_relaxed", max_iter=25)
+        if ik.success:
+            for sub in range(substeps):
+                a = (sub + 1) / substeps
+                cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                cell.step_physics(1)
+            q_cur = ik.q
+        else:
+            cell.step_physics(substeps)
+
+        if out.done:
+            cell.step_hold(0.18 if fast_train_mode else 0.30)
+            break
+
+    seated = (ctrl.state == ContactState.SEATED) and not aborted
+    if seated:
+        cell.set_payload_compensation(False)
+        cell.command_gripper_span_mm(240.0, duration_s=0.18 if fast_train_mode else 0.30)
+        cell.step_hold(0.14 if fast_train_mode else 0.25)
+
+    mod_pos, mod_rot = cell.get_workpiece_pose()
+    bc = np.array([[-0.429, 0.033, 0.225], [0.012, 0.033, 0.225], [-0.429, 0.109, 0.225], [0.012, 0.109, 0.225]])
+    bw = (mod_rot @ bc.T).T + mod_pos
+    depth_mm = max(0.0, -float(np.mean((s_rot_true.T @ (bw - s_pos_true).T)[2]) * 1000.0) - 10.0)
+    expected_depth_mm = 449.64 - float(floor_dz_mm)
+    bot_err_mm = abs(depth_mm - expected_depth_mm)
+    mod_up = mod_rot @ np.array([0.0, 0.0, -1.0])
+    slot_up = s_rot_true @ np.array([0.0, 0.0, 1.0])
+    tilt_deg = float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0))))
+
+    success = bool(seated and bot_err_mm <= 2.0 and tilt_deg <= 1.5 and peak_fz <= params.abort_force_n + 3.0)
+    sim_s = steps * ctrl_dt
+    act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 4))
+    act_jerk = float(np.mean(np.abs(np.diff(act_arr, axis=0)))) if len(act_arr) > 1 else 0.0
+
+    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low peak forces + fast smooth cycle
+    reward = (
+        (160.0 if success else -50.0)
+        - 1.50 * min(peak_fz, 120.0)
+        - 2.40 * min(peak_fy, 60.0)
+        - 6.00 * min(peak_my, 35.0)
+        - 2.00 * sim_s
+        - 8.0 * min(bot_err_mm, 15.0)
+        - 15.0 * min(tilt_deg, 8.0)
+        - 5.0 * act_jerk
+    )
+    if aborted:
+        reward -= 70.0
+
+    return {
+        "trial_id": trial_id,
+        "success": success,
+        "aborted": aborted,
+        "abort_reason": abort_reason,
+        "depth_mm": round(depth_mm, 2),
+        "expected_depth_mm": round(expected_depth_mm, 2),
+        "bottom_err_mm": round(bot_err_mm, 3),
+        "tilt_deg": round(tilt_deg, 3),
+        "peak_fz_n": round(peak_fz, 2),
+        "peak_fy_n": round(peak_fy, 2),
+        "peak_my_nm": round(peak_my, 3),
+        "sim_time_s": round(sim_s, 2),
+        "alpha_min": round(float(policy.min_observed_alpha) if policy else 1.0, 3),
+        "alpha_max": round(float(policy.max_observed_alpha) if policy else 1.0, 3),
+        "max_alpha_rate_per_s": round(float(policy.max_observed_rate_per_s) if policy else 0.0, 3),
+        "beta_range": [round(float(act_arr[:, 3].min()), 3), round(float(act_arr[:, 3].max()), 3)],
+        "reward": round(float(reward), 3),
+        "floor_dz_mm": round(float(floor_dz_mm), 2),
+    }
+
+
+def _eval_candidate_batch(args) -> tuple[int, float, float, float]:
+    """Evaluate ONE candidate across all scenarios in the current generation batch inside a worker."""
+    cand_idx, weights, scenarios, use_policy, fast_train = args
+    rewards = []
+    succs = []
+    fzs = []
+    for sc in scenarios:
+        res = evaluate_insertion_episode(
+            weights=weights,
+            use_policy=use_policy,
+            trial_id=sc["trial_id"],
+            dx_mm=sc["dx_mm"],
+            dy_mm=sc["dy_mm"],
+            dyaw_deg=sc["dyaw_deg"],
+            dpitch_deg=sc["dpitch_deg"],
+            floor_dz_mm=sc["floor_dz_mm"],
+            slot_mu=sc["slot_mu"],
+            solref_tc=sc["solref_tc"],
+            delay_ms=sc["delay_ms"],
+            fast_train_mode=fast_train,
         )
-        ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
+        rewards.append(res["reward"])
+        succs.append(1.0 if res["success"] else 0.0)
+        fzs.append(res["peak_fz_n"])
+    return cand_idx, float(np.mean(rewards)), float(np.mean(succs)), float(np.mean(fzs))
 
-        policy = PassiveVariableDampingPolicy(weights) if use_policy else None
-        if policy is not None:
-            policy.reset()
 
-        params = PivotAdmittanceParams(k_lat_zero=True)
-        ctrl = PivotAdmittanceController(
-            slot_origin_pos=setup["slot_pos_est"],
-            slot_origin_rot=setup["slot_rot_est"],
-            pre_insert_tcp_pos=setup["start_tcp_pos"],
-            straighten_tcp_pos=setup["straighten_tcp_pos"],
-            straighten_tcp_rot=setup["straighten_tcp_rot"],
-            tcp_to_pivot_m=setup["tcp_to_pivot_m"],
-            params=params,
-            damping_scale_fn=(lambda obs: policy(obs, ctrl_dt)) if policy is not None else None,
-        )
+def _eval_single_star(args) -> dict[str, Any]:
+    weights, use_policy, sc = args
+    return evaluate_insertion_episode(
+        weights=weights,
+        use_policy=use_policy,
+        trial_id=sc["trial_id"],
+        dx_mm=sc["dx_mm"],
+        dy_mm=sc["dy_mm"],
+        dyaw_deg=sc["dyaw_deg"],
+        dpitch_deg=sc["dpitch_deg"],
+        floor_dz_mm=sc["floor_dz_mm"],
+        slot_mu=sc["slot_mu"],
+        solref_tc=sc["solref_tc"],
+        delay_ms=sc["delay_ms"],
+        fast_train_mode=False,
+    )
 
-        peak_fz = peak_fy = peak_my = 0.0
-        aborted = False
-        alphas = []
-        q_cur = cell.get_arm_joints()
-        steps = 0
-        for step_i in range(int(round(26.0 / ctrl_dt))):
-            steps = step_i + 1
-            R_ft = cell.get_ft_site_rot()
-            ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
-            f_slot = s_rot_true.T @ (R_ft @ ext[:3])
-            m_slot = s_rot_true.T @ (R_ft @ ext[3:])
-            peak_fz = max(peak_fz, abs(float(f_slot[2])))
-            peak_fy = max(peak_fy, abs(float(f_slot[1])))
-            peak_my = max(peak_my, abs(float(m_slot[1])))
 
-            out = ctrl.step(ext, R_ft, ctrl_dt)
-            alphas.append(out.damping_scale)
-            if out.aborted:
-                aborted = True
-                break
-            if out.done:
-                break
-
-            ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=25)
-            if ik.success:
-                for sub in range(substeps):
-                    a = (sub + 1) / substeps
-                    cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
-                    cell.step_physics(1)
-                q_cur = ik.q
+def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int, total_gens: int, seed_tag: int) -> list[dict[str, Any]]:
+    """2-stage curriculum DR batch (Stage 1: gens 0..42% moderate+floor_dz; Stage 2: full harsh DR)."""
+    phase2 = gen >= int(total_gens * 0.43)
+    scenarios: list[dict[str, Any]] = []
+    # Fixed anchor corners mixed with fresh random DR each generation so learning is both broad and low-variance
+    for bi in range(batch_size):
+        tid = 50000 + seed_tag * 10000 + gen * 32 + bi
+        if not phase2:
+            # Curriculum Stage 1: standard + unknown floor +-4 mm + moderate friction/stiffness DR
+            dx = float(rng.uniform(-2.6, 2.6))
+            dy = float(rng.uniform(-2.6, 2.6))
+            dyaw = float(rng.uniform(-0.85, 0.85))
+            dpitch = float(rng.uniform(-0.85, 0.85))
+            fdz = float(rng.uniform(-4.0, 4.0))
+            mu = float(rng.uniform(0.10, 0.24))
+            solref = float(rng.uniform(0.0010, 0.0018))
+            delay = float(rng.choice([20.0, 40.0, 40.0, 60.0]))
+        else:
+            # Curriculum Stage 2: full harsh OOD DR (mix 2 standard-like + rest harsh unknown-floor stress!)
+            if bi < 2:
+                dx = float(rng.uniform(-2.5, 2.5))
+                dy = float(rng.uniform(-2.5, 2.5))
+                dyaw = float(rng.uniform(-0.8, 0.8))
+                dpitch = float(rng.uniform(-0.8, 0.8))
+                fdz = float(rng.uniform(-2.5, 2.5))
+                mu = float(rng.uniform(0.11, 0.18))
+                solref = 0.0012
+                delay = 40.0
             else:
-                cell.step_physics(substeps)
+                dx = float(rng.uniform(-3.0, 3.0))
+                dy = float(rng.uniform(-3.0, 3.0))
+                dyaw = float(rng.uniform(-1.0, 1.0))
+                dpitch = float(rng.uniform(-1.0, 1.0))
+                fdz = float(rng.uniform(-4.0, 4.0))
+                mu = float(rng.uniform(0.14, 0.30))
+                solref = float(rng.uniform(0.0010, 0.0018))
+                delay = float(rng.choice([40.0, 60.0, 60.0]))
+        scenarios.append(
+            {
+                "trial_id": tid,
+                "dx_mm": dx,
+                "dy_mm": dy,
+                "dyaw_deg": dyaw,
+                "dpitch_deg": dpitch,
+                "floor_dz_mm": fdz,
+                "slot_mu": mu,
+                "solref_tc": solref,
+                "delay_ms": delay,
+            }
+        )
+    return scenarios
 
-        seated = (ctrl.state == ContactState.SEATED) and not aborted
-        if seated:
-            cell.command_gripper_span_mm(240.0, duration_s=0.30)
-            cell.step_hold(0.25)
 
-        mod_pos, mod_rot = cell.get_workpiece_pose()
-        bc = np.array([[-0.429, 0.033, 0.225], [0.012, 0.033, 0.225], [-0.429, 0.109, 0.225], [0.012, 0.109, 0.225]])
-        bw = (mod_rot @ bc.T).T + mod_pos
-        depth_mm = max(0.0, -float(np.mean((s_rot_true.T @ (bw - s_pos_true).T)[2]) * 1000.0) - 10.0)
-        mod_up = mod_rot @ np.array([0.0, 0.0, -1.0])
-        slot_up = s_rot_true @ np.array([0.0, 0.0, 1.0])
-        tilt_deg = float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0))))
-
-        success = bool(seated and depth_mm >= 442.0 and tilt_deg <= 2.0 and peak_fz <= params.abort_force_n + 3.0)
-        sim_s = steps * ctrl_dt
-        alpha_jerk = float(np.mean(np.abs(np.diff(alphas)))) if len(alphas) > 1 else 0.0
-        reward = (120.0 if success else -30.0) - 1.2 * peak_fz - 2.0 * peak_fy - 6.0 * peak_my - 0.8 * sim_s - 4.0 * alpha_jerk
-        return {
-            "trial_id": trial_id,
-            "success": success,
-            "depth_mm": round(depth_mm, 2),
-            "tilt_deg": round(tilt_deg, 3),
-            "peak_fz_n": round(peak_fz, 2),
-            "peak_fy_n": round(peak_fy, 2),
-            "peak_my_nm": round(peak_my, 3),
-            "sim_time_s": round(sim_s, 2),
-            "alpha_min": round(min(alphas) if alphas else 1.0, 3),
-            "alpha_max": round(max(alphas) if alphas else 1.0, 3),
-            "reward": round(reward, 3),
+def build_heldout_suites(eval_trials: int = 30) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Strictly disjoint held-out paired CRN evaluation suites."""
+    rng_std = np.random.default_rng(20261220)
+    std_suite = [
+        {
+            "trial_id": i,
+            "dx_mm": float(rng_std.uniform(-2.5, 2.5)),
+            "dy_mm": float(rng_std.uniform(-2.5, 2.5)),
+            "dyaw_deg": float(rng_std.uniform(-0.8, 0.8)),
+            "dpitch_deg": float(rng_std.uniform(-0.8, 0.8)),
+            "floor_dz_mm": 0.0,
+            "slot_mu": 0.12,
+            "solref_tc": 0.0012,
+            "delay_ms": 40.0,
         }
-    finally:
-        cell.close()
+        for i in range(eval_trials)
+    ]
+
+    rng_ood = np.random.default_rng(20261221)
+    ood_suite = [
+        {
+            "trial_id": 1000 + i,
+            "dx_mm": float(rng_ood.uniform(-3.0, 3.0)),
+            "dy_mm": float(rng_ood.uniform(-3.0, 3.0)),
+            "dyaw_deg": float(rng_ood.uniform(-1.0, 1.0)),
+            "dpitch_deg": float(rng_ood.uniform(-1.0, 1.0)),
+            "floor_dz_mm": float(rng_ood.uniform(-4.0, 4.0)),
+            "slot_mu": 0.26,
+            "solref_tc": 0.0012,
+            "delay_ms": 60.0,
+        }
+        for i in range(eval_trials)
+    ]
+    return std_suite, ood_suite
+
+
+def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    succ = sum(1 for r in rows if r["success"])
+    return {
+        "n": len(rows),
+        "success": succ,
+        "success_rate": round(succ / max(1, len(rows)), 4),
+        "wilson_95_ci": list(wilson_ci_95(succ, len(rows))),
+        "aborted_count": sum(1 for r in rows if r["aborted"]),
+        "mean_depth_mm": round(float(np.mean([r["depth_mm"] for r in rows])), 2),
+        "mean_bottom_err_mm": round(float(np.mean([r["bottom_err_mm"] for r in rows])), 3),
+        "mean_tilt_deg": round(float(np.mean([r["tilt_deg"] for r in rows])), 3),
+        "mean_peak_fz_n": round(float(np.mean([r["peak_fz_n"] for r in rows])), 2),
+        "max_peak_fz_n": round(float(np.max([r["peak_fz_n"] for r in rows])), 2),
+        "mean_peak_fy_n": round(float(np.mean([r["peak_fy_n"] for r in rows])), 2),
+        "mean_peak_my_nm": round(float(np.mean([r["peak_my_nm"] for r in rows])), 3),
+        "mean_time_s": round(float(np.mean([r["sim_time_s"] for r in rows])), 2),
+        "alpha_range": [
+            round(min(r["alpha_min"] for r in rows), 3),
+            round(max(r["alpha_max"] for r in rows), 3),
+        ],
+        "max_alpha_rate_per_s": round(max(r["max_alpha_rate_per_s"] for r in rows), 3),
+        "passivity_verified": bool(
+            min(r["alpha_min"] for r in rows) >= PassiveMLPAdmittancePolicy.ALPHA_MIN - 1e-6
+            and max(r["max_alpha_rate_per_s"] for r in rows) <= PassiveMLPAdmittancePolicy.MAX_RATE_PER_S + 0.05
+        ),
+        "mean_reward": round(float(np.mean([r["reward"] for r in rows])), 3),
+    }
+
+
+def _eval_val_parallel(
+    pool: concurrent.futures.ProcessPoolExecutor,
+    weights: np.ndarray | None,
+    val_scenarios: list[dict[str, Any]],
+    use_policy: bool,
+) -> tuple[float, float, float]:
+    """Evaluate validation anchor scenarios in parallel across all 24 workers (~0.9 s)."""
+    tasks = [(weights, use_policy, sc) for sc in val_scenarios]
+    rows = list(pool.map(_eval_single_star, tasks))
+    return (
+        float(np.mean([r["reward"] for r in rows])),
+        float(np.mean([1.0 if r["success"] else 0.0 for r in rows])),
+        float(np.mean([r["peak_fz_n"] for r in rows])),
+    )
+
+
+def _train_single_seed(
+    pool: concurrent.futures.ProcessPoolExecutor,
+    *,
+    seed_idx: int,
+    seed: int,
+    generations: int,
+    pop_size: int,
+    train_batch: int,
+    val_scenarios: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Train one independent seed via antithetic mirrored NES + Adam momentum + parallel validation elitism."""
+    t_s0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    proto = PassiveMLPAdmittancePolicy()
+    dim = proto.param_dim
+    n_hid_w = proto.HIDDEN_DIM * proto.IN_DIM
+    n_hid_end = n_hid_w + proto.HIDDEN_DIM
+
+    # Identity-centered Xavier initialization:
+    # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
+    # while output layer W2 = 0, b2 = 0 so initial policy output is EXACTLY [1, 1, 1, 1] (= analytical B)!
+    mu = np.zeros(dim, dtype=float)
+    mu[:n_hid_w] = rng.normal(0.0, 1.0 / math.sqrt(proto.IN_DIM), size=n_hid_w)
+    mu[n_hid_w:n_hid_end] = rng.normal(0.0, 0.10, size=proto.HIDDEN_DIM)
+    # Give output layer (W2, b2) stronger initial exploration than hidden layer W1
+    sigma_base = np.full(dim, 0.12, dtype=float)
+    sigma_base[n_hid_end:] = 0.22
+    sigma = sigma_base.copy()
+    m_adam = np.zeros(dim, dtype=float)
+    v_adam = np.zeros(dim, dtype=float)
+    lr = 0.055
+
+    # Fixed validation anchor score of baseline B (parallel across 24 workers!)
+    base_val_r, base_val_succ, base_val_fz = _eval_val_parallel(pool, None, val_scenarios, False)
+    best_w = mu.copy()
+    best_val_r = base_val_r
+    best_val_succ = base_val_succ
+    best_val_fz = base_val_fz
+
+    half_pop = max(4, pop_size // 2)
+    actual_pop = half_pop * 2
+    history: list[dict[str, Any]] = []
+
+    for gen in range(generations):
+        scenarios = _sample_curriculum_batch(rng, train_batch, gen, generations, seed_idx)
+        eps = rng.normal(0.0, 1.0, size=(half_pop, dim))
+        # Antithetic mirrored perturbations (+eps, -eps) cut gradient variance in half!
+        cands = []
+        for k in range(half_pop):
+            cands.append(mu + sigma * eps[k])
+            cands.append(mu - sigma * eps[k])
+
+        tasks = [(ci, cands[ci], scenarios, True, True) for ci in range(actual_pop)]
+        outs = list(pool.map(_eval_candidate_batch, tasks))
+        outs.sort(key=lambda x: x[0])
+
+        rewards = np.array([o[1] for o in outs], dtype=float)
+        succs = np.array([o[2] for o in outs], dtype=float)
+        fzs = np.array([o[3] for o in outs], dtype=float)
+
+        # Centered rank-based utility shaping (Salimans et al. 2017 ES / NES) -> robust to outlier spikes!
+        ranks = np.empty(actual_pop, dtype=float)
+        ranks[np.argsort(rewards)] = np.linspace(-0.5, 0.5, actual_pop)
+        grad = np.zeros(dim, dtype=float)
+        for k in range(half_pop):
+            grad += (ranks[2 * k] - ranks[2 * k + 1]) * eps[k]
+        grad /= (half_pop * np.maximum(sigma, 1e-4))
+        grad -= 0.010 * mu
+
+        # Adam update on mu
+        t_step = gen + 1
+        m_adam = 0.85 * m_adam + 0.15 * grad
+        v_adam = 0.98 * v_adam + 0.02 * (grad * grad)
+        m_hat = m_adam / (1.0 - 0.85 ** t_step)
+        v_hat = v_adam / (1.0 - 0.98 ** t_step)
+        lr_t = lr * (0.30 + 0.70 * 0.5 * (1.0 + math.cos(math.pi * gen / max(1, generations))))
+        mu = np.clip(mu + lr_t * m_hat / (np.sqrt(v_hat) + 1e-6), -2.5, 2.5)
+
+        # Smoothly anneal exploration noise sigma
+        anneal = 0.35 + 0.65 * (1.0 - gen / max(1, generations))
+        sigma = sigma_base * anneal
+
+        # Every 5 generations (and final gen), evaluate current mu + top candidate in parallel on fixed validation anchor!
+        val_r_log = None
+        val_succ_log = None
+        if (gen + 1) % 5 == 0 or gen == generations - 1:
+            top_ci = int(np.argmax(rewards))
+            for vi, vc in enumerate((mu.copy(), cands[top_ci].copy())):
+                vr, vs, vfz = _eval_val_parallel(pool, vc, val_scenarios, True)
+                if vi == 0:
+                    val_r_log = round(float(vr), 3)
+                    val_succ_log = round(float(vs), 4)
+                if vr > best_val_r:
+                    best_val_r = vr
+                    best_val_succ = vs
+                    best_val_fz = vfz
+                    best_w = vc.copy()
+
+        rec = {
+            "gen": gen,
+            "stage": 1 if gen < int(generations * 0.43) else 2,
+            "mean_reward": round(float(rewards.mean()), 3),
+            "max_reward": round(float(rewards.max()), 3),
+            "mean_success": round(float(succs.mean()), 4),
+            "mean_peak_fz_n": round(float(fzs.mean()), 2),
+            "val_reward": val_r_log,
+            "val_success": val_succ_log,
+            "best_val_reward": round(float(best_val_r), 3),
+            "best_val_success": round(float(best_val_succ), 4),
+            "best_val_fz_n": round(float(best_val_fz), 2),
+        }
+        history.append(rec)
+        if gen == 0 or (gen + 1) % 10 == 0 or gen == generations - 1:
+            print(
+                f"  [Seed {seed_idx+1} | Gen {gen+1:2d}/{generations} S{rec['stage']}] "
+                f"train_R={rec['mean_reward']:+6.2f} succ={rec['mean_success']*100:5.1f}% Fz={rec['mean_peak_fz_n']:4.1f}N | "
+                f"best_val_R={best_val_r:+6.2f} (base={base_val_r:+6.2f}) val_succ={best_val_succ*100:5.1f}% val_Fz={best_val_fz:4.1f}N",
+                flush=True,
+            )
+
+    return {
+        "seed_idx": seed_idx,
+        "seed": seed,
+        "baseline_val_reward": round(float(base_val_r), 3),
+        "baseline_val_success": round(float(base_val_succ), 4),
+        "baseline_val_fz_n": round(float(base_val_fz), 2),
+        "best_val_reward": round(float(best_val_r), 3),
+        "best_val_success": round(float(best_val_succ), 4),
+        "best_val_fz_n": round(float(best_val_fz), 2),
+        "best_weights": best_w,
+        "wall_time_s": round(time.perf_counter() - t_s0, 2),
+        "history": history,
+    }
 
 
 def train_and_evaluate(
     *,
-    generations: int = 6,
-    pop_size: int = 12,
-    train_batch: int = 8,
+    seeds: tuple[int, ...] = (20261221, 20261222, 20261223),
+    generations: int = 70,
+    pop_size: int = 24,
+    train_batch: int = 5,
     eval_trials: int = 30,
     workers: int = 24,
-    seed: int = 20261220,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    rng = np.random.default_rng(seed + 77)
-    proto = PassiveVariableDampingPolicy()
-    mu = np.zeros(proto.param_dim, dtype=float)
-    sigma = np.full(proto.param_dim, 0.35, dtype=float)
+    # Internal validation anchor (16 stratified scenarios: 6 standard + 10 harsh unknown-floor OOD, strictly disjoint from held-out eval!)
+    val_rng = np.random.default_rng(999999)
+    val_scenarios = _sample_curriculum_batch(val_rng, 16, generations - 1, generations, 99)
 
-    best_w = mu.copy()
-    best_score = -1e18
-    history = []
-
-    # Stratified training perturbations covering all 4 (dx, dy) quadrants + yaw/pitch corners,
-    # strictly disjoint from the held-out N=30 evaluation seed (20261220).
-    base_quadrants = [
-        (-2.2, -2.0, -0.7, 0.6),
-        (-2.2, +2.0, +0.7, -0.6),
-        (+2.2, -2.0, +0.7, +0.6),
-        (+2.2, +2.0, -0.7, -0.6),
-        (-1.2, +0.8, +0.4, +0.5),
-        (+1.2, -0.8, -0.4, -0.5),
-        (0.0, +2.3, -0.6, +0.3),
-        (-2.3, 0.0, +0.6, -0.3),
-    ]
-    train_perts = base_quadrants[:train_batch]
-    while len(train_perts) < train_batch:
-        train_perts.append((
-            float(rng.uniform(-2.5, 2.5)),
-            float(rng.uniform(-2.5, 2.5)),
-            float(rng.uniform(-0.8, 0.8)),
-            float(rng.uniform(-0.8, 0.8)),
-        ))
-
+    seed_runs = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        for gen in range(generations):
-            cands = [mu + rng.normal(0.0, sigma) for _ in range(pop_size)]
-            cands[0] = best_w.copy()  # elitism preserves best-so-far
-            tasks = [
-                (w, 500 + ti, *train_perts[ti], True)
-                for w in cands
-                for ti in range(train_batch)
-            ]
-            flat_out = list(pool.map(_eval_policy_single_trial, tasks))
-            scores = []
-            for ci in range(pop_size):
-                chunk = flat_out[ci * train_batch : (ci + 1) * train_batch]
-                mean_r = float(np.mean([r["reward"] for r in chunk]))
-                scores.append(mean_r)
-                if mean_r > best_score:
-                    best_score = mean_r
-                    best_w = cands[ci].copy()
+        for s_idx, sd in enumerate(seeds):
+            print(f"\n=== Training Passive MLP RL Seed {s_idx+1}/{len(seeds)} (seed={sd}, gens={generations}, pop={pop_size}, batch={train_batch}) ===", flush=True)
+            s_out = _train_single_seed(
+                pool,
+                seed_idx=s_idx,
+                seed=sd,
+                generations=generations,
+                pop_size=pop_size,
+                train_batch=train_batch,
+                val_scenarios=val_scenarios,
+            )
+            seed_runs.append(s_out)
+            # Save best-so-far checkpoint after each completed seed for crash resilience
+            best_so_far = max(seed_runs, key=lambda r: r["best_val_reward"])
+            PassiveMLPAdmittancePolicy(best_so_far["best_weights"]).save(DEFAULT_POLICY_PATH)
 
-            elite_idx = np.argsort(scores)[-max(3, pop_size // 3) :]
-            elites = np.array([cands[i] for i in elite_idx])
-            mu = 0.65 * elites.mean(axis=0) + 0.35 * mu
-            sigma = np.clip(0.75 * elites.std(axis=0) + 0.25 * sigma, 0.04, 0.40)
-            history.append({"gen": gen, "best_reward": round(best_score, 3), "mean_reward": round(float(np.mean(scores)), 3)})
-            print(f"[CEM gen {gen+1}/{generations}] mean_R={history[-1]['mean_reward']:.2f} best_R={history[-1]['best_reward']:.2f}")
+        # Pick best checkpoint across all seeds on internal validation anchor
+        best_seed_run = max(seed_runs, key=lambda r: r["best_val_reward"])
+        best_w = best_seed_run["best_weights"]
+        policy = PassiveMLPAdmittancePolicy(best_w)
+        policy.save(DEFAULT_POLICY_PATH)
+        # Also save legacy path copy for backward compatibility
+        legacy_p = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_variable_damping_policy.npz"
+        policy.save(legacy_p)
 
-        # Held-out N=30 paired CRN evaluation (EXACT same perturbations as Phase 2 insertion benchmark!)
-        eval_rng = np.random.default_rng(seed)
-        eval_perts = [
-            (float(eval_rng.uniform(-2.5, 2.5)), float(eval_rng.uniform(-2.5, 2.5)),
-             float(eval_rng.uniform(-0.8, 0.8)), float(eval_rng.uniform(-0.8, 0.8)))
-            for _ in range(eval_trials)
-        ]
+        # Strictly disjoint held-out CRN evaluation: Suite 1 (Standard Rigid-Al N=30) & Suite 2 (Harsh OOD Unknown-Floor N=30)
+        std_suite, ood_suite = build_heldout_suites(eval_trials=eval_trials)
+        print("\n=== Running Held-Out Paired CRN Evaluation (Standard N=30 + Harsh OOD Unknown-Floor N=30) ===", flush=True)
+        std_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in std_suite]))
+        std_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in std_suite]))
+        ood_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ood_suite]))
+        ood_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in ood_suite]))
 
-        tasks_fixed = [(best_w, i, *eval_perts[i], False) for i in range(eval_trials)]
-        tasks_rl = [(best_w, i, *eval_perts[i], True) for i in range(eval_trials)]
-        res_fixed = list(pool.map(_eval_policy_single_trial, tasks_fixed))
-        res_rl = list(pool.map(_eval_policy_single_trial, tasks_rl))
+    # Aggregate 3-seed learning curves (mean +- std per generation) for Thesis Ch. 5.5
+    mean_curve = []
+    for g in range(generations):
+        tr_r = [sr["history"][g]["mean_reward"] for sr in seed_runs]
+        tr_s = [sr["history"][g]["mean_success"] for sr in seed_runs]
+        bv_r = [sr["history"][g]["best_val_reward"] for sr in seed_runs]
+        bv_s = [sr["history"][g]["best_val_success"] for sr in seed_runs]
+        mean_curve.append({
+            "gen": g + 1,
+            "stage": seed_runs[0]["history"][g]["stage"],
+            "train_reward_mean": round(float(np.mean(tr_r)), 3),
+            "train_reward_std": round(float(np.std(tr_r)), 3),
+            "train_success_mean": round(float(np.mean(tr_s)), 4),
+            "best_val_reward_mean": round(float(np.mean(bv_r)), 3),
+            "best_val_reward_std": round(float(np.std(bv_r)), 3),
+            "best_val_success_mean": round(float(np.mean(bv_s)), 4),
+        })
 
-    def _agg(rows):
-        succ = sum(1 for r in rows if r["success"])
-        return {
-            "n": len(rows),
-            "success": succ,
-            "success_rate": round(succ / max(1, len(rows)), 4),
-            "wilson_95_ci": list(wilson_ci_95(succ, len(rows))),
-            "mean_depth_mm": round(float(np.mean([r["depth_mm"] for r in rows])), 2),
-            "mean_peak_fz_n": round(float(np.mean([r["peak_fz_n"] for r in rows])), 2),
-            "mean_peak_fy_n": round(float(np.mean([r["peak_fy_n"] for r in rows])), 2),
-            "mean_peak_my_nm": round(float(np.mean([r["peak_my_nm"] for r in rows])), 3),
-            "mean_time_s": round(float(np.mean([r["sim_time_s"] for r in rows])), 2),
-            "alpha_range": [
-                round(min(r["alpha_min"] for r in rows), 3),
-                round(max(r["alpha_max"] for r in rows), 3),
-            ],
-            "mean_reward": round(float(np.mean([r["reward"] for r in rows])), 3),
-        }
+    agg_std_fixed = _aggregate_eval(std_fixed)
+    agg_std_rl = _aggregate_eval(std_rl)
+    agg_ood_fixed = _aggregate_eval(ood_fixed)
+    agg_ood_rl = _aggregate_eval(ood_rl)
+
+    total_rollouts = len(seeds) * generations * pop_size * train_batch
+    curves_payload = {
+        "policy_type": "PassiveMLPAdmittancePolicy (14->16->4, 308 params)",
+        "seeds": list(seeds),
+        "generations": generations,
+        "pop_size": pop_size,
+        "train_batch": train_batch,
+        "total_train_rollouts": total_rollouts,
+        "baseline_val_reward": seed_runs[0]["baseline_val_reward"],
+        "baseline_val_success": seed_runs[0]["baseline_val_success"],
+        "mean_curve": mean_curve,
+        "per_seed": [
+            {k: v for k, v in sr.items() if k != "best_weights"}
+            for sr in seed_runs
+        ],
+    }
+
+    report = {
+        "method": "24-core 3-seed Curriculum Antithetic-NES Passive MLP Variable Admittance (Ch. 5.5)",
+        "policy_architecture": "14 -> 16 (tanh) -> 4 (tanh), 308 params -> [alpha_xy, alpha_z, alpha_ry, beta_v]",
+        "passivity_constraints": {
+            "K_z": 0.0,
+            "alpha_bounds": [PassiveMLPAdmittancePolicy.ALPHA_MIN, PassiveMLPAdmittancePolicy.ALPHA_MAX],
+            "beta_feed_bounds": [PassiveMLPAdmittancePolicy.BETA_MIN, PassiveMLPAdmittancePolicy.BETA_MAX],
+            "max_dalpha_dt_per_s": PassiveMLPAdmittancePolicy.MAX_RATE_PER_S,
+        },
+        "training": {
+            "seeds": list(seeds),
+            "generations": generations,
+            "pop_size": pop_size,
+            "train_batch": train_batch,
+            "total_train_rollouts": total_rollouts,
+            "best_seed": best_seed_run["seed"],
+            "best_val_reward": best_seed_run["best_val_reward"],
+            "baseline_val_reward": best_seed_run["baseline_val_reward"],
+            "wall_time_s": round(time.perf_counter() - t0, 2),
+        },
+        "policy_path": str(DEFAULT_POLICY_PATH.relative_to(REPO_ROOT)),
+        # Legacy top-level keys kept pointing to standard rigid-Al CRN for seamless HMI / doc compatibility
+        "fixed_damping_baseline": agg_std_fixed,
+        "variable_damping_rl": agg_std_rl,
+        "standard_rigid_al_n30": {
+            "fixed_B": agg_std_fixed,
+            "passive_mlp_C_RL": agg_std_rl,
+            "trials_B": std_fixed,
+            "trials_C_RL": std_rl,
+        },
+        "harsh_ood_unknown_floor_n30": {
+            "fixed_B": agg_ood_fixed,
+            "passive_mlp_C_RL": agg_ood_rl,
+            "trials_B": ood_fixed,
+            "trials_C_RL": ood_rl,
+        },
+    }
 
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
     out_dir.mkdir(parents=True, exist_ok=True)
-    ckpt = out_dir / "rl_var_damping_policy.npz"
-    PassiveVariableDampingPolicy(best_w).save(ckpt)
-
-    learned_weights = {
-        name: round(float(val), 4)
-        for name, val in zip((*PassiveVariableDampingPolicy.FEAT_NAMES, "bias"), best_w)
-    }
-    report = {
-        "wall_time_s": round(time.perf_counter() - t0, 2),
-        "passivity_bounds": {"alpha_min": 0.40, "alpha_max": 2.50, "max_rate_per_s": 4.0, "K_z": 0.0},
-        "param_dim": proto.param_dim,
-        "learned_weights": learned_weights,
-        "training_history": history,
-        "checkpoint": str(ckpt.relative_to(REPO_ROOT)),
-        "comparison": {
-            "B_fixed_damping": _agg(res_fixed),
-            "C_rl_variable_damping": _agg(res_rl),
-        },
-    }
-    out_json = out_dir / "rl_variable_damping_report.json"
-    out_json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    print("\n=== Held-Out Paired CRN Ablation (N=30): Fixed Damping vs Passive Variable-Damping RL ===")
-    for k, v in report["comparison"].items():
-        print(
-            f"  [{k:24s}] success={v['success']:2d}/{v['n']} ({v['success_rate']*100:5.1f}%, CI={v['wilson_95_ci']}) "
-            f"peakFz={v['mean_peak_fz_n']:5.2f}N peakMy={v['mean_peak_my_nm']:5.3f}Nm "
-            f"alpha={v['alpha_range']} R={v['mean_reward']:.2f}"
-        )
-    print(f"Saved RL ablation -> {out_json} (wall {report['wall_time_s']} s)")
+    (out_dir / "rl_training_curves.json").write_text(json.dumps(curves_payload, indent=2), encoding="utf-8")
+    out_p = out_dir / "rl_variable_damping_report.json"
+    out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"\nSaved RL policy -> {DEFAULT_POLICY_PATH}")
+    print(f"Saved 3-seed training curves -> {out_dir / 'rl_training_curves.json'}")
+    print(f"Saved Ch. 5.5 RL report -> {out_p} (wall={report['training']['wall_time_s']} s)")
+    print(
+        f"STANDARD RIGID-AL N=30: B={agg_std_fixed['success']}/{agg_std_fixed['n']} Fz={agg_std_fixed['mean_peak_fz_n']}N t={agg_std_fixed['mean_time_s']}s"
+        f" | C_RL={agg_std_rl['success']}/{agg_std_rl['n']} Fz={agg_std_rl['mean_peak_fz_n']}N t={agg_std_rl['mean_time_s']}s"
+    )
+    print(
+        f"HARSH OOD +-4mm FLOOR N=30: B={agg_ood_fixed['success']}/{agg_ood_fixed['n']} Fz={agg_ood_fixed['mean_peak_fz_n']}N My={agg_ood_fixed['mean_peak_my_nm']}Nm"
+        f" | C_RL={agg_ood_rl['success']}/{agg_ood_rl['n']} Fz={agg_ood_rl['mean_peak_fz_n']}N My={agg_ood_rl['mean_peak_my_nm']}Nm"
+    )
     return report
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Ch. 5.5 24-core CPU passive variable-damping RL ablation")
-    ap.add_argument("--generations", type=int, default=6)
-    ap.add_argument("--pop-size", type=int, default=12)
-    ap.add_argument("--train-batch", type=int, default=8)
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Train & evaluate 24-core 3-seed Passive MLP Variable-Damping RL (Ch. 5.5)")
+    ap.add_argument("--generations", type=int, default=70)
+    ap.add_argument("--pop-size", type=int, default=24)
+    ap.add_argument("--train-batch", type=int, default=5)
     ap.add_argument("--eval-trials", type=int, default=30)
     ap.add_argument("--workers", type=int, default=min(24, os.cpu_count() or 8))
-    args = ap.parse_args()
+    ap.add_argument("--seeds", type=int, nargs="+", default=[20261221, 20261222, 20261223])
+    args = ap.parse_args(argv)
     train_and_evaluate(
+        seeds=tuple(args.seeds),
         generations=args.generations,
         pop_size=args.pop_size,
         train_batch=args.train_batch,

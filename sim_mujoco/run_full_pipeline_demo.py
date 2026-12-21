@@ -223,9 +223,11 @@ def _run_unload_stage(
         on_step=on_step, stop_event=stop_event,
     )
 
-    # 1. d1_staging -> d2b_entrance_tilted (-8° mouth clear) -> d2c_straighten (level empty gripper to 0° ABOVE handle)
-    #    -> pure vertical 0° descent straight into the upright 244 mm handle cavity!
-    slot_above_upright = slot_grasp_pos + np.array([0.0, 0.0, 0.22])
+    # 1. d1_staging -> d2b_entrance_tilted (-8° mouth clear) -> d2c_straighten (level empty gripper at +10 mm tool-X clear!)
+    #    -> pure vertical 0° descent keeping motor guard >= 10 mm clear -> horizontal slide-in to +1.5 mm safe grasp!
+    grasp_safe_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0015, 0.0, 0.0])
+    grasp_backoff_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0100, 0.0, 0.0])
+    slot_above_upright = grasp_backoff_pos + np.array([0.0, 0.0, 0.22])
     _, d1 = _step_joint_move_with_cb(
         cell, slot_above_pos, T_slot_tilted_entry[:3, :3],
         max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
@@ -235,11 +237,15 @@ def _run_unload_stage(
         cell, slot_above_upright, slot_grasp_rot, linear_speed_m_s=0.06, settle_s=0.10,
         phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    _, d2c = _step_cart_move_with_cb(
-        cell, slot_grasp_pos, slot_grasp_rot, linear_speed_m_s=0.05, settle_s=0.15,
+    _, d2c_down = _step_cart_move_with_cb(
+        cell, grasp_backoff_pos, slot_grasp_rot, linear_speed_m_s=0.05, settle_s=0.08,
         phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    t_unload += d1 + d2b + d2c
+    _, d2c = _step_cart_move_with_cb(
+        cell, grasp_safe_pos, slot_grasp_rot, linear_speed_m_s=0.025, settle_s=0.12,
+        phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
+    t_unload += d1 + d2b + d2c_down + d2c
     if stop_event is not None and stop_event.is_set():
         return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
 
@@ -248,14 +254,15 @@ def _run_unload_stage(
         cell, 292.0, duration_s=0.55, phase="d3b_grip", carrying=True, payload_profile="workpiece",
         on_step=on_step, stop_event=stop_event,
     )
+    cell.set_payload_compensation(True)
     t_unload += 0.55
 
     # 3. d3c_pull_test (+10 mm upward tension check) -> d3e_return (settle +6 mm clear of floor before removal tilt!)
     _, d_pull = _step_cart_move_with_cb(
-        cell, slot_grasp_pos + np.array([0.0, 0.0, 0.010]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
+        cell, grasp_safe_pos + np.array([0.0, 0.0, 0.010]), slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
         phase="d3c_pull_test", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
-    anchor_pos = slot_grasp_pos + s_rot @ np.array([0.0, 0.0, 0.006])
+    anchor_pos = grasp_safe_pos + s_rot @ np.array([0.0, 0.0, 0.006])
     _, d_ret = _step_cart_move_with_cb(
         cell, anchor_pos, slot_grasp_rot, linear_speed_m_s=0.02, settle_s=0.12,
         phase="d3e_return", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
@@ -391,20 +398,27 @@ def _run_unload_stage(
         phase="d7a_place_pre_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
     _, d_pl = _step_cart_move_with_cb(
-        cell, place_pos - np.array([0.0, 0.0, 0.004]), place_rot, linear_speed_m_s=0.04, settle_s=0.30,
+        cell, place_pos - np.array([0.0, 0.0, 0.002]), place_rot, linear_speed_m_s=0.04, settle_s=0.25,
         phase="d7b_place_grasp", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
+    cell.set_payload_compensation(False)
     span_closed = _animate_gripper_span(
         cell, 240.0, duration_s=0.50, phase="d8_release", carrying=False, payload_profile="empty",
         on_step=on_step, stop_event=stop_event,
     )
-    cell.step_hold(0.45)
+    cell.step_hold(0.35)
+    # Retract +10 mm along tool +X before ascending so motor guard stays >= 10 mm clear of workpiece face
+    place_clear = place_pos + place_rot @ np.array([0.0100, 0.0, 0.0])
+    _, d_wd_x = _step_cart_move_with_cb(
+        cell, place_clear, place_rot, linear_speed_m_s=0.03, settle_s=0.06,
+        phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+    )
     _, d_wd = _step_cart_move_with_cb(
-        cell, place_above, place_rot, linear_speed_m_s=0.075, settle_s=0.25,
+        cell, place_clear + np.array([0.0, 0.0, 0.22]), place_rot, linear_speed_m_s=0.075, settle_s=0.25,
         phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
     cell.step_hold(0.30)
-    t_unload += d_lift + d_lvl + d_tr1 + d_tr2 + d_pl + 1.25 + d_wd
+    t_unload += d_lift + d_lvl + d_tr1 + d_tr2 + d_pl + 1.15 + d_wd_x + d_wd
 
     mp_final, mr_final = cell.get_workpiece_pose()
     place_err_mm = round(float(np.linalg.norm(mp_final[:2] - target_table_xyz[:2]) * 1000.0), 2)
@@ -435,6 +449,8 @@ def run_full_thesis_pipeline(
     slot_dy_mm: float = 1.2,
     slot_dyaw_deg: float = 0.4,
     transit_speed_rad_s: float = 0.50,
+    controller_mode: str = "B",
+    floor_dz_mm: float = 0.0,
     existing_cell: CS625MuJoCoCell | None = None,
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
@@ -445,7 +461,11 @@ def run_full_thesis_pipeline(
         scope = "load"
     t_wall0 = time.perf_counter()
     owns_cell = existing_cell is None
-    cell = existing_cell if existing_cell is not None else CS625MuJoCoCell(add_dynamic_obstacle=True)
+    cell = (
+        existing_cell
+        if existing_cell is not None
+        else CS625MuJoCoCell(add_dynamic_obstacle=True, floor_dz_mm=floor_dz_mm)
+    )
     try:
         cell.reset()
         common = cell.cfgs["common"]
@@ -511,22 +531,29 @@ def run_full_thesis_pipeline(
         if stop_event is not None and stop_event.is_set():
             return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
 
-        # Stage 2: Strict Top-Down Vertical Grasp (high clear hover directly above handle -> pure vertical descent!)
+        # Stage 2: Motor-Guard-Safe Top-Down Grasp (+10 mm tool-X offset descent -> horizontal seat-in to +1.5 mm)
         est_pos = np.array(nbv_res.est_pos, dtype=float)
         est_rot = R.from_quat(nbv_res.est_quat_xyzw).as_matrix()
         T_w_mod_est = np.eye(4); T_w_mod_est[:3, :3] = est_rot; T_w_mod_est[:3, 3] = est_pos
         giw = common["grasp_in_workpiece_frame"]
         T_w_grasp = T_w_mod_est @ pose_to_mat(giw["translation"], giw["quaternion"])
-        grasp_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
+        grasp_raw_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
 
-        # High clearance point strictly ABOVE the workpiece handle (240 mm clearance above grasp TCP)
-        high_clear_z = max(float(grasp_pos[2]) + 0.24, 0.72)
+        # Tool +X points AWAY from workpiece front plate (+10 mm keeps motor guard >= 10.9 mm clear during descent;
+        # +1.5 mm at grasp keeps motor guard >= 2.4 mm clear while centering 24 mm tongue inside the D-handle eye!).
+        grasp_backoff_pos = grasp_raw_pos + grasp_rot @ np.array([0.0100, 0.0, 0.0])
+        grasp_pos = grasp_raw_pos + grasp_rot @ np.array([0.0015, 0.0, 0.0])
+
+        # High clearance point strictly ABOVE the +10 mm backed-off descent column
+        high_clear_z = max(float(grasp_backoff_pos[2]) + 0.24, 0.72)
         cur_p_nbv, _ = cell.get_tcp_pose()
         safe_lift_nbv = np.array([cur_p_nbv[0], cur_p_nbv[1], max(float(cur_p_nbv[2]), high_clear_z)])
-        pre_grasp_pos = np.array([grasp_pos[0], grasp_pos[1], high_clear_z])
+        pre_grasp_pos = np.array([grasp_backoff_pos[0], grasp_backoff_pos[1], high_clear_z])
+        pre_lift_pos = grasp_pos + np.array([0.0, 0.0, 0.006])
         lift_pos = grasp_pos + np.array([0.0, 0.0, 0.165])
 
-        # Move UP first if wrist view was low, then directly over handle already vertical, then descend STRAIGHT DOWN!
+        # 2a. Lift clear of NBV stance -> hover vertically at +10 mm tool-X backoff -> descend vertically keeping
+        #     motor guard >= 10 mm clear -> short horizontal -8.5 mm slide-in along tool -X to safe grasp pose!
         ok0, d0 = _step_joint_move_with_cb(
             cell, safe_lift_nbv, grasp_rot,
             max_joint_speed_rad_s=max(0.40, transit_speed_rad_s), settle_s=0.05,
@@ -537,27 +564,45 @@ def run_full_thesis_pipeline(
             max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), settle_s=0.10,
             phase="pre_grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
-        ok2, d2 = _step_cart_move_with_cb(
-            cell, grasp_pos, grasp_rot, linear_speed_m_s=0.055, settle_s=0.15,
+        min_mg_clearance_mm = cell.get_motor_guard_clearance_mm()
+        mg_collided = False
+        ok2a, d2a = _step_cart_move_with_cb(
+            cell, grasp_backoff_pos, grasp_rot, linear_speed_m_s=0.055, settle_s=0.08,
             phase="grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
-        # Smooth animated outward finger expansion (240 -> 292 mm) so user sees fingers lock inside handle cavity!
+        min_mg_clearance_mm = min(min_mg_clearance_mm, cell.get_motor_guard_clearance_mm())
+        mg_collided = mg_collided or cell.check_motor_guard_collision()
+        ok2b, d2b = _step_cart_move_with_cb(
+            cell, grasp_pos, grasp_rot, linear_speed_m_s=0.025, settle_s=0.12,
+            phase="grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+        )
+        min_mg_clearance_mm = min(min_mg_clearance_mm, cell.get_motor_guard_clearance_mm())
+        mg_collided = mg_collided or cell.check_motor_guard_collision()
+
+        # 2b. Smooth animated outward finger expansion (240 -> 292 mm) -> enable real-robot payload feedforward!
         span_open = _animate_gripper_span(
-            cell, 292.0, duration_s=0.60, phase="grip", carrying=False, payload_profile="empty",
+            cell, 292.0, duration_s=0.55, phase="grip", carrying=False, payload_profile="empty",
             on_step=on_step, stop_event=stop_event,
         )
-        # Switch payload profile right after grip (matching real CS625 set_payload --profile workpiece: 16.259 kg / 45 N·m)
+        cell.set_payload_compensation(True)
         if on_step:
             on_step(cell, {"phase": "grip", "carrying": True, "payload_profile": "workpiece"})
 
+        # 2c. Gentle +6 mm pre-tension lift (engages top D-handle arch smoothly before main lift -> zero floatiness!)
         mod_before_lift, _ = cell.get_workpiece_pose()
-        ok3, d3 = _step_cart_move_with_cb(
-            cell, lift_pos, grasp_rot, linear_speed_m_s=0.065,
+        _, d_prelift = _step_cart_move_with_cb(
+            cell, pre_lift_pos, grasp_rot, linear_speed_m_s=0.020, settle_s=0.12,
             phase="lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
         )
+        ok3, d3 = _step_cart_move_with_cb(
+            cell, lift_pos, grasp_rot, linear_speed_m_s=0.065, settle_s=0.12,
+            phase="lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
+        )
+        tcp_after_lift, _ = cell.get_tcp_pose()
+        arm_sag_lift_mm = round(float((tcp_after_lift[2] - lift_pos[2]) * 1000.0), 3)
         mod_after_lift, _ = cell.get_workpiece_pose()
         lifted_mm = round(float((mod_after_lift[2] - mod_before_lift[2]) * 1000.0), 2)
-        t_cycle += d0 + d1 + d2 + 0.60 + d3
+        t_cycle += d0 + d1 + d2a + d2b + 0.55 + d_prelift + d3
 
         # Stage 3: Overhead 60 fps USB dynamic obstacle check during transit!
         obstacle_detected = False
@@ -618,9 +663,19 @@ def run_full_thesis_pipeline(
         if inject_obstacle and obs_mid >= 0:
             cell.data.mocap_pos[obs_mid] = np.array([0.95, 0.28, -5.0])
 
-        # Stage 5: 444.6 mm pivot-based piecewise admittance insertion -> full 0.0 deg straighten & settle!
+        # Stage 5: 444.6 mm pivot-based piecewise admittance insertion -> autonomous bottom discovery & 0.0 deg straighten!
         ft_proc = KWR75WrenchProcessor(carrying_workpiece=True, latency_steps=2, noise_force_std_n=0.20)
         ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
+        rl_policy = None
+        active_mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
+        if active_mode == "C_RL":
+            from sim_mujoco.rl_variable_damping import load_trained_rl_policy
+            rl_policy = load_trained_rl_policy()
+            if rl_policy is not None:
+                rl_policy.reset()
+            else:
+                active_mode = "B"
+
         ctrl = PivotAdmittanceController(
             slot_origin_pos=s_pos_est,
             slot_origin_rot=s_rot_est,
@@ -629,6 +684,7 @@ def run_full_thesis_pipeline(
             straighten_tcp_rot=str_rot,
             tcp_to_pivot_m=np.array([v / 1000.0 for v in piv_mm]),
             params=PivotAdmittanceParams(k_lat_zero=True),
+            admittance_policy_fn=rl_policy,
         )
         ctrl_dt = 0.02
         substeps = int(round(ctrl_dt / cell.dt))
@@ -663,11 +719,14 @@ def run_full_thesis_pipeline(
                     "phase": phase_tag,
                     "carrying": True,
                     "payload_profile": "workpiece",
+                    "controller_mode": active_mode,
                     "contact_state": out.state.value,
                     "contact_class": out.contact_class,
                     "insert_depth_mm": round(out.depth_m * 1000.0, 1),
                     "tilt_deg": out.tilt_deg,
                     "corr_xyz_mm": list(out.corr_xyz_mm),
+                    "damping_scales": list(out.damping_scales_xyz_ry),
+                    "feed_scale": out.feed_scale,
                     "ext_wrench": [round(float(v), 3) for v in ext],
                 })
             if out.done:
@@ -688,6 +747,7 @@ def run_full_thesis_pipeline(
         t_cycle += ins_steps * ctrl_dt + 0.36
 
         # Stage 6: Animated release (292 -> 240 mm) -> switch payload back to empty -> vertical withdraw -> verify self-supported 0 deg!
+        cell.set_payload_compensation(False)
         span_closed = _animate_gripper_span(
             cell, 240.0, duration_s=0.50, phase="release", carrying=True, payload_profile="workpiece",
             on_step=on_step, stop_event=stop_event,
@@ -697,23 +757,32 @@ def run_full_thesis_pipeline(
             on_step(cell, {"phase": "release", "carrying": False, "payload_profile": "empty"})
 
         cur_p, cur_R = cell.get_tcp_pose()
+        # Back off +8 mm along tool +X before ascending out of slot so motor guard clears upright workpiece!
+        wd_clear_p = cur_p + cur_R @ np.array([0.0080, 0.0, 0.0])
+        _, d5x = _step_cart_move_with_cb(
+            cell, wd_clear_p, cur_R, linear_speed_m_s=0.03, settle_s=0.05,
+            phase="withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
+        )
         ok5, d5 = _step_cart_move_with_cb(
-            cell, cur_p + np.array([0.0, 0.0, 0.16]), cur_R, linear_speed_m_s=0.07,
+            cell, wd_clear_p + np.array([0.0, 0.0, 0.16]), cur_R, linear_speed_m_s=0.07,
             phase="withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
         cell.step_hold(0.25)
         phys_depth_mm, final_tilt_deg = _measure_seated_depth_and_tilt(cell)
-        t_cycle += 1.10 + d5
+        t_cycle += 1.10 + d5x + d5
 
+        expected_depth_mm = 449.64 - float(cell.floor_dz_mm)
+        bottom_err_mm = round(abs(phys_depth_mm - expected_depth_mm), 2)
         load_passed = bool(
             nbv_res.pos_err_mm < 5.0
             and nbv_res.yaw_err_deg < 1.5
-            and lifted_mm > 140.0
+            and not mg_collided
+            and lifted_mm > 150.0
             and span_open > 285.0
             and span_closed < 245.0
             and (not inject_obstacle or (obstacle_detected and obstacle_avoided))
             and ctrl.state == ContactState.SEATED
-            and phys_depth_mm >= 442.0
+            and bottom_err_mm <= 2.5
             and final_tilt_deg <= 1.0
             and t_cycle < 120.0
         )
@@ -746,9 +815,15 @@ def run_full_thesis_pipeline(
             "obstacle_top_z_m": obstacle_top_z,
             "reroute_via_z_m": round(via_z, 3),
             "pick_lifted_mm": lifted_mm,
+            "arm_sag_lift_mm": arm_sag_lift_mm,
+            "motor_guard_min_clearance_mm": round(float(min_mg_clearance_mm), 2),
+            "motor_guard_collided": bool(mg_collided),
             "gripper_span_open_mm": round(span_open, 2),
+            "controller_mode": active_mode,
+            "floor_dz_mm": round(float(cell.floor_dz_mm), 2),
             "insert_state": ctrl.state.value,
             "insert_depth_mm": phys_depth_mm,
+            "bottom_error_mm": bottom_err_mm,
             "final_tilt_deg": final_tilt_deg,
             "insert_peak_fz_n": round(peak_fz, 2),
             "unload": unload_res,
@@ -772,10 +847,17 @@ def run_full_thesis_pipeline(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="CS625 MuJoCo End-to-End Pipeline Demo (load / unload / full)")
     ap.add_argument("--scope", choices=("load", "unload", "full"), default="load")
+    ap.add_argument("--controller", choices=("B", "C_RL"), default="B")
+    ap.add_argument("--floor-dz-mm", type=float, default=0.0)
     ap.add_argument("--speed", type=float, default=0.50)
     args = ap.parse_args(argv)
-    res = run_full_thesis_pipeline(scope=args.scope, transit_speed_rad_s=args.speed)
-    print(f"=== CS625 MuJoCo Pipeline Demo (scope={args.scope}) ===")
+    res = run_full_thesis_pipeline(
+        scope=args.scope,
+        transit_speed_rad_s=args.speed,
+        controller_mode=args.controller,
+        floor_dz_mm=args.floor_dz_mm,
+    )
+    print(f"=== CS625 MuJoCo Pipeline Demo (scope={args.scope}, controller={args.controller}) ===")
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res["passed"] else 1
 
