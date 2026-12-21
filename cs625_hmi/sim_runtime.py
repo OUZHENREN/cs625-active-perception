@@ -12,6 +12,7 @@ Architecture:
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import pathlib
@@ -26,11 +27,15 @@ os.environ["MUJOCO_GL"] = "osmesa"
 import cv2
 import mujoco
 import numpy as np
+from scipy.spatial.transform import Rotation as R
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import safety_limits as sl  # noqa: E402
 from sim_mujoco.cell_env import CS625MuJoCoCell
 from sim_mujoco.digital_twin_monitor import MuJoCoDigitalTwin
 from sim_mujoco.force_control_core import AdmittanceHandGuide
@@ -41,6 +46,7 @@ from sim_mujoco.run_full_pipeline_demo import run_full_thesis_pipeline
 WORKPIECE_MASS_KG = 9.85
 EMPTY_PAYLOAD_KG = 6.409
 CARRIED_PAYLOAD_KG = 16.259
+PLAN_TRAJECTORY_PATH = REPO_ROOT / "runtime" / "last_plan_trajectory.json"
 
 
 def _map_state_to_8(state_str: str) -> str:
@@ -126,6 +132,24 @@ class MuJoCoSimRuntime:
         self.demo_running: bool = False
         self.demo_scope: str = "load"
         self.demo_last_result: dict[str, Any] | None = None
+        self._plan_thread: threading.Thread | None = None
+        self._plan_stop = threading.Event()
+        self.plan_replay_running: bool = False
+        self.plan_replay_speed: float = 4.0
+        self.plan_replay_info: dict[str, Any] = {
+            "running": False,
+            "available": PLAN_TRAJECTORY_PATH.is_file(),
+            "phase": "",
+            "phase_index": 0,
+            "phase_total": 0,
+            "progress_pct": 0.0,
+            "speed_mult": 4.0,
+            "total_duration_s": 0.0,
+            "limit_violations": 0,
+            "world": "",
+            "scope": "",
+            "summary": "",
+        }
         self._hand_guide = AdmittanceHandGuide()
 
         # In-process live 60 FPS MuJoCo Studio Web viewer handle (:8766)
@@ -537,6 +561,217 @@ class MuJoCoSimRuntime:
 
     def stop_full_demo(self) -> None:
         self._demo_stop.set()
+
+    def has_saved_plan(self) -> bool:
+        return PLAN_TRAJECTORY_PATH.is_file()
+
+    def stop_plan_replay(self) -> None:
+        self._plan_stop.set()
+
+    def start_plan_replay(self, *, speed_mult: float = 4.0, path: pathlib.Path | None = None) -> dict[str, Any]:
+        """Animate MoveIt `--plan-only` joint trajectories in the 3D MuJoCo viewport + Studio :8766."""
+        plan_path = path or PLAN_TRAJECTORY_PATH
+        if not plan_path.is_file():
+            return {"ok": False, "error": "尚无已保存的预演轨迹，请先点击【3D 预演】生成轨迹"}
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"读取预演轨迹失败: {exc}"}
+        segments = plan.get("segments") or []
+        if not segments:
+            return {"ok": False, "error": "预演轨迹为空，没有可播放的运动段"}
+
+        # Stop any active demo or prior replay
+        self.stop_full_demo()
+        self.stop_plan_replay()
+        if self._plan_thread is not None and self._plan_thread.is_alive():
+            self._plan_thread.join(timeout=0.6)
+
+        spd = float(np.clip(float(speed_mult or 4.0), 0.5, 12.0))
+        self.plan_replay_speed = spd
+        self._plan_stop.clear()
+        with self._lock:
+            self.plan_replay_running = True
+            self.plan_replay_info = {
+                "running": True,
+                "available": True,
+                "phase": str(segments[0].get("phase", "")),
+                "phase_index": 1,
+                "phase_total": len(segments),
+                "progress_pct": 0.0,
+                "speed_mult": spd,
+                "total_duration_s": float(plan.get("total_duration_s", 0.0)),
+                "limit_violations": 0,
+                "world": str(plan.get("world", "real")),
+                "scope": str(plan.get("scope", "load")),
+                "summary": "正在加载 3D MoveIt 预演轨迹...",
+            }
+
+        def _replay_worker() -> None:
+            cell = self._ensure_cell()
+            joint_lims = sl.load_joint_limits_rad()
+            seg_total = len(segments)
+            limit_violations = 0
+            T_tcp_wp: np.ndarray | None = None
+            was_carrying = False
+
+            def _set_workpiece_freejoint(pos_w: np.ndarray, rot_w: np.ndarray) -> None:
+                q_xyzw = R.from_matrix(rot_w).as_quat()
+                cell.data.qpos[cell.mod_qpos_adr : cell.mod_qpos_adr + 3] = pos_w
+                cell.data.qpos[cell.mod_qpos_adr + 3 : cell.mod_qpos_adr + 7] = [
+                    q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]
+                ]
+
+            def _get_workpiece_T() -> np.ndarray:
+                pos_w = cell.data.qpos[cell.mod_qpos_adr : cell.mod_qpos_adr + 3].copy()
+                qwxyz = cell.data.qpos[cell.mod_qpos_adr + 3 : cell.mod_qpos_adr + 7]
+                rot_w = R.from_quat([qwxyz[1], qwxyz[2], qwxyz[3], qwxyz[0]]).as_matrix()
+                T = np.eye(4, dtype=float)
+                T[:3, :3] = rot_w
+                T[:3, 3] = pos_w
+                return T
+
+            def _get_tcp_T() -> np.ndarray:
+                p, r = cell.get_tcp_pose()
+                T = np.eye(4, dtype=float)
+                T[:3, :3] = r
+                T[:3, 3] = p
+                return T
+
+            try:
+                # Reset scene cleanly to initial table workpiece & real starting joint pose
+                with self._lock:
+                    mujoco.mj_resetData(cell.model, cell.data)
+                    if cell.model.nmocap > 0:
+                        mid = cell.model.body("dynamic_obstacle").mocapid[0]
+                        cell.data.mocap_pos[mid] = np.array([0.95, 0.28, -5.0])
+                    q0 = plan.get("start_joints_rad")
+                    if isinstance(q0, list) and len(q0) == 6:
+                        cell.data.qpos[cell.arm_qpos_idx] = np.asarray(q0, dtype=float)
+                    cell.data.qpos[cell.j_fl] = 0.0
+                    cell.data.qpos[cell.j_fr] = 0.0
+                    mujoco.mj_forward(cell.model, cell.data)
+                    self._publish_render_snapshot(cell)
+
+                self._emit(
+                    "INFO",
+                    f"开始 3D 轨迹预演动画（{plan.get('world', 'real')}/{plan.get('scope', 'load')} · "
+                    f"共 {seg_total} 段 · {spd:.1f}× 播放，:8766 独立窗同步）",
+                )
+
+                for s_idx, seg in enumerate(segments):
+                    if self._plan_stop.is_set():
+                        break
+                    pts = seg.get("points") or []
+                    if not pts:
+                        continue
+                    phase_name = str(seg.get("phase", "move"))
+                    seg_carrying = bool(seg.get("carrying", False))
+                    seg_span_default = float(seg.get("gripper_span_mm", 240.0))
+                    t_arr = np.array([float(p.get("t", 0.0)) for p in pts], dtype=float)
+                    q_arr = np.array([p["q"] for p in pts], dtype=float)
+                    span_arr = np.array(
+                        [float(p.get("span_mm", seg_span_default)) for p in pts], dtype=float
+                    )
+                    seg_dur = float(t_arr[-1] - t_arr[0]) if len(t_arr) > 1 else 0.0
+                    wall_dur = float(np.clip(seg_dur / max(spd, 0.25), 0.30, 5.5))
+                    n_frames = max(6, int(round(wall_dur * 30.0)))
+
+                    for f_idx in range(n_frames + 1):
+                        if self._plan_stop.is_set():
+                            break
+                        u = f_idx / max(n_frames, 1)
+                        t_now = float(t_arr[0] + u * seg_dur)
+                        if len(t_arr) == 1 or seg_dur <= 1e-6:
+                            q_interp = q_arr[-1]
+                            span_interp = float(span_arr[-1])
+                        else:
+                            q_interp = np.array(
+                                [np.interp(t_now, t_arr, q_arr[:, j]) for j in range(6)], dtype=float
+                            )
+                            span_interp = float(np.interp(t_now, t_arr, span_arr))
+
+                        for j_idx, (_jn, lo, hi) in enumerate(joint_lims):
+                            if not (lo - 1e-3 <= float(q_interp[j_idx]) <= hi + 1e-3):
+                                limit_violations += 1
+                                break
+
+                        with self._lock:
+                            q_f = float(np.clip((span_interp - 240.0) / 2000.0, 0.0, 0.030))
+                            cell.data.qpos[cell.arm_qpos_idx] = q_interp
+                            cell.data.qpos[cell.j_fl] = q_f
+                            cell.data.qpos[cell.j_fr] = q_f
+                            mujoco.mj_forward(cell.model, cell.data)
+
+                            if seg_carrying and not was_carrying:
+                                T_tcp_wp = np.linalg.inv(_get_tcp_T()) @ _get_workpiece_T()
+                                was_carrying = True
+                            elif not seg_carrying and was_carrying:
+                                was_carrying = False
+                                T_tcp_wp = None
+
+                            if seg_carrying and T_tcp_wp is not None:
+                                T_w_wp = _get_tcp_T() @ T_tcp_wp
+                                _set_workpiece_freejoint(T_w_wp[:3, 3], T_w_wp[:3, :3])
+                                mujoco.mj_forward(cell.model, cell.data)
+
+                            tcp_p, _ = cell.get_tcp_pose()
+                            piv_p, _ = cell.get_pivot_pose()
+                            self.active_phase = f"预演 · {phase_name}"
+                            self.joints_deg = [round(math.degrees(float(v)), 2) for v in q_interp]
+                            self.tcp_xyz_m = [round(float(v), 4) for v in tcp_p]
+                            self.pivot_xyz_m = [round(float(v), 4) for v in piv_p]
+                            self.gripper_span_mm = round(span_interp, 1)
+                            self.carrying_workpiece = seg_carrying
+                            prog = round(100.0 * (s_idx + u) / max(seg_total, 1), 1)
+                            self.plan_replay_info.update({
+                                "running": True,
+                                "phase": phase_name,
+                                "phase_index": s_idx + 1,
+                                "phase_total": seg_total,
+                                "progress_pct": prog,
+                                "limit_violations": limit_violations,
+                                "summary": f"预演 [{s_idx + 1}/{seg_total}] {phase_name} ({prog:.0f}% · {limit_violations} 超限)",
+                            })
+                            self._publish_render_snapshot(cell)
+                        time.sleep(0.032)
+
+                    if "carrying_after" in seg:
+                        nxt = bool(seg["carrying_after"])
+                        if nxt and not was_carrying:
+                            with self._lock:
+                                T_tcp_wp = np.linalg.inv(_get_tcp_T()) @ _get_workpiece_T()
+                            was_carrying = True
+                        elif not nxt:
+                            was_carrying = False
+                            T_tcp_wp = None
+
+                stopped = self._plan_stop.is_set()
+                done_msg = (
+                    f"3D 预演已停止（停在第 {self.plan_replay_info['phase_index']}/{seg_total} 段）"
+                    if stopped
+                    else f"3D 预演播放完成：共 {seg_total} 段，理论时长 {plan.get('total_duration_s', 0)} s，{limit_violations} 处关节超限"
+                )
+                self._emit("INFO" if limit_violations == 0 else "WARN", done_msg)
+                with self._lock:
+                    self.active_phase = "IDLE"
+                    self.carrying_workpiece = False
+                    self.plan_replay_info.update({
+                        "running": False,
+                        "progress_pct": 100.0 if not stopped else self.plan_replay_info.get("progress_pct", 0.0),
+                        "limit_violations": limit_violations,
+                        "summary": done_msg,
+                    })
+            except Exception as exc:  # noqa: BLE001
+                self._emit("WARN", f"3D 预演播放异常: {exc}")
+            finally:
+                with self._lock:
+                    self.plan_replay_running = False
+                    self.plan_replay_info["running"] = False
+
+        self._plan_thread = threading.Thread(target=_replay_worker, name="mujoco-plan-replay", daemon=True)
+        self._plan_thread.start()
+        return {"ok": True, "running": True, "segments": len(segments), "speed_mult": spd}
 
     def preview_trajectory(self, target_joints_deg: list[float], max_speed_rad_s: float) -> dict[str, Any]:
         twin = MuJoCoDigitalTwin()

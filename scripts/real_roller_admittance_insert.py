@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Real-Hardware 125 Hz Dual-Roller-Axle Admittance Insertion Runner (Controller B & Controller C_RL).
+
+Bridges the MuJoCo-validated 6-DOF dual-roller-axle piecewise admittance controller (`B`) and
+the MuJoCo-trained 308-parameter passive variable-damping MLP policy (`C_RL`) onto the live
+Elite CS625 + KWR75 hardware via `/forward_position_controller/commands`.
+
+Safety contract (enforced in code, never bypassed):
+  - Refuses physical motion unless `--execute` is explicitly passed (`--sil` and `--check` are zero-motion).
+  - Exact CS625 analytical FK & 6x6 Jacobian DLS-IK (0.00875 mm parity with URDF/MuJoCo).
+  - Captures stationary KWR75 tare baseline at pre_insert before commanding motion (removes 16.259 kg gravity).
+  - Enforces every 8 ms cycle: wrench staleness <= 80 ms, |dF| <= 28 N (hard cut 38 N), |dM| <= 8 Nm,
+    single-joint & sum|tau| <= 45 Nm, real joint limits & anti-flip guard, and per-cycle dq cap
+    obeying `--max-joint-speed`.
+  - Always restores `arm_controller` inside `finally:`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import pathlib
+import sys
+import time
+from typing import Any
+
+import numpy as np
+from scipy.spatial.transform import Rotation as R
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+for p in (str(REPO_ROOT), str(SCRIPTS_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import force_admittance_stream as fas  # noqa: E402
+from safety_limits import load_joint_limits_rad  # noqa: E402
+from sim_mujoco.force_control_core import (  # noqa: E402
+    ContactState,
+    PivotAdmittanceController,
+    PivotAdmittanceParams,
+)
+from sim_mujoco.rl_variable_damping import (  # noqa: E402
+    DEFAULT_POLICY_PATH,
+    load_trained_rl_policy,
+)
+
+ARCHIVED_POLICY_PATH = (
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz"
+)
+TCP_TO_PIVOT_M = np.array([-0.0155, 0.0, 0.2760], dtype=float)
+JOINTS = fas.JOINTS
+
+
+# ---------------------------------------------------------------------------
+# Exact CS625 Analytical FK & 6x6 Geometric Jacobian (1:1 with admittance_math.hpp)
+# ---------------------------------------------------------------------------
+
+def _rigid_xyz_rx(x: float, y: float, z: float, roll_rad: float) -> np.ndarray:
+    T = np.eye(4, dtype=float)
+    if abs(roll_rad) > 1e-12:
+        c, s = math.cos(roll_rad), math.sin(roll_rad)
+        T[1, 1], T[1, 2] = c, -s
+        T[2, 1], T[2, 2] = s, c
+    T[0, 3], T[1, 3], T[2, 3] = x, y, z
+    return T
+
+
+def _rot_z(angle_rad: float) -> np.ndarray:
+    T = np.eye(4, dtype=float)
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    T[0, 0], T[0, 1] = c, -s
+    T[1, 0], T[1, 1] = s, c
+    return T
+
+
+def cs625_fk(q: np.ndarray) -> dict[str, Any]:
+    """Exact CS625 URDF forward kinematics matching C++17 `admittance_math.hpp`."""
+    rx = (0.0, 1.5707999, 0.0, 0.0, 1.5707999, -1.5707999)
+    tx = (0.0, 0.0, -0.7505170, -0.6230980, 0.0, 0.0)
+    ty = (0.0, 0.0, 0.0, 0.0, -0.1279060, 0.1274780)
+    tz = (0.2310070, 0.0, 0.0, 0.1711440, 0.0, 0.0)
+
+    T = np.eye(4, dtype=float)
+    origins = []
+    axes = []
+    for i in range(6):
+        T = T @ _rigid_xyz_rx(tx[i], ty[i], tz[i], rx[i])
+        origins.append(T[:3, 3].copy())
+        axes.append(T[:3, 2].copy())
+        T = T @ _rot_z(float(q[i]))
+
+    T_fl_ft = np.eye(4, dtype=float)
+    T_fl_ft[2, 3] = 0.045
+    T_fl_tcp = np.eye(4, dtype=float)
+    T_fl_tcp[0, 3], T_fl_tcp[2, 3] = -0.0305, 0.0995
+
+    return {
+        "T_flange": T,
+        "T_ft": T @ T_fl_ft,
+        "T_tcp": T @ T_fl_tcp,
+        "origins": origins,
+        "axes": axes,
+    }
+
+
+def cs625_dls_ik_step(
+    q_cur: np.ndarray,
+    target_tcp_pos: np.ndarray,
+    target_tcp_rot: np.ndarray,
+    *,
+    max_dq_rad: float = 0.008,
+    damping: float = 0.04,
+) -> np.ndarray:
+    """Single damped least-squares differential IK step with strict per-joint delta cap."""
+    fk = cs625_fk(q_cur)
+    p_cur = fk["T_tcp"][:3, 3]
+    R_cur = fk["T_tcp"][:3, :3]
+    pos_err = np.asarray(target_tcp_pos, dtype=float) - p_cur
+    rot_err = R.from_matrix(np.asarray(target_tcp_rot, dtype=float) @ R_cur.T).as_rotvec()
+    err = np.concatenate([pos_err, rot_err])
+
+    J = np.zeros((6, 6), dtype=float)
+    for i in range(6):
+        z = fk["axes"][i]
+        r = p_cur - fk["origins"][i]
+        J[:3, i] = np.cross(z, r)
+        J[3:, i] = z
+
+    dq = J.T @ np.linalg.solve(J @ J.T + (damping * damping) * np.eye(6), err)
+    peak = float(np.max(np.abs(dq)))
+    if peak > max_dq_rad and peak > 1e-12:
+        dq = dq * (max_dq_rad / peak)
+    return np.asarray(q_cur, dtype=float) + dq
+
+
+def resolve_policy_path(explicit: str = "") -> pathlib.Path:
+    if explicit:
+        return pathlib.Path(explicit)
+    if ARCHIVED_POLICY_PATH.is_file():
+        return ARCHIVED_POLICY_PATH
+    return DEFAULT_POLICY_PATH
+
+
+def build_controller(
+    *,
+    controller_mode: str,
+    slot_origin_pos: np.ndarray,
+    slot_origin_rot: np.ndarray,
+    pre_insert_tcp_pos: np.ndarray,
+    straighten_tcp_pos: np.ndarray,
+    straighten_tcp_rot: np.ndarray,
+    nominal_feed_m_s: float = 0.005,
+    policy_path: str = "",
+) -> tuple[PivotAdmittanceController, str]:
+    """Instantiate verified Controller B or Controller C_RL (with passive MLP policy)."""
+    mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
+    params = PivotAdmittanceParams(nominal_feed_m_s=float(np.clip(nominal_feed_m_s, 0.001, 0.008)))
+    policy_fn = None
+    label = "B (6-DOF Dual-Roller Analytical Admittance)"
+    if mode == "C_RL":
+        p_path = resolve_policy_path(policy_path)
+        policy = load_trained_rl_policy(p_path)
+        if policy is None:
+            raise FileNotFoundError(f"无法加载 RL 无源变阻尼权重文件：{p_path}")
+        policy.reset()
+        policy_fn = policy
+        label = f"C_RL (Passive 308-param MLP @ {p_path.name})"
+
+    ctrl = PivotAdmittanceController(
+        slot_origin_pos=slot_origin_pos,
+        slot_origin_rot=slot_origin_rot,
+        pre_insert_tcp_pos=pre_insert_tcp_pos,
+        straighten_tcp_pos=straighten_tcp_pos,
+        straighten_tcp_rot=straighten_tcp_rot,
+        tcp_to_pivot_m=TCP_TO_PIVOT_M,
+        params=params,
+        admittance_policy_fn=policy_fn,
+    )
+    return ctrl, label
+
+
+def _hmi_state_name(st: ContactState) -> str:
+    return {
+        ContactState.FREE: "APPROACH",
+        ContactState.ENTRY_GUIDE: "ENTRY",
+        ContactState.WEDGE_SLIDE: "SLIDE",
+        ContactState.BOTTOM_CONTACT: "BOTTOM",
+        ContactState.Y_RELIEF: "RELAX",
+        ContactState.STRAIGHTEN: "STRAIGHTEN",
+        ContactState.SEATED: "DONE",
+        ContactState.JAM_ABORT: "ABORT",
+    }.get(st, str(st.value))
+
+
+def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 5.0) -> int:
+    """Offline zero-hardware SIL check for Controller B and Controller C_RL."""
+    slot_pos = np.array([1.257020, 0.150470, 0.444630], dtype=float)
+    slot_rot = np.eye(3, dtype=float)
+    pre_pos = np.array([1.0466, -0.0432, 0.7423], dtype=float)
+    str_pos = np.array([1.1597, -0.0436, 0.3096], dtype=float)
+    str_rot = np.diag([-1.0, 1.0, -1.0])
+
+    ctrl, label = build_controller(
+        controller_mode=controller_mode,
+        slot_origin_pos=slot_pos,
+        slot_origin_rot=slot_rot,
+        pre_insert_tcp_pos=pre_pos,
+        straighten_tcp_pos=str_pos,
+        straighten_tcp_rot=str_rot,
+        nominal_feed_m_s=feed_mm_s / 1000.0,
+        policy_path=policy_path,
+    )
+    dt = 0.008
+    states: list[str] = []
+    out = None
+    for k in range(25000):
+        # Synthetic spring wall + rigid aluminum floor at 444.6 mm
+        fz = 16.0 if ctrl.depth_m >= 0.4446 else (2.5 if ctrl.depth_m > 0.05 else 0.0)
+        fx = -1.2 if 0.05 < ctrl.depth_m < 0.44 else 0.0
+        my = 0.6 if ctrl.state == ContactState.STRAIGHTEN else 0.0
+        ext = np.array([fx, 0.0, -fz, 0.0, my, 0.0], dtype=float)
+        out = ctrl.step(ext, str_rot, dt)
+        if not states or states[-1] != out.state.value:
+            states.append(out.state.value)
+        if out.done or out.aborted:
+            break
+    print(f"[SIL] {label}")
+    print(f"  states : {' -> '.join(states)}")
+    print(
+        f"  result : state={out.state.value} depth={out.depth_m*1000:.1f} mm "
+        f"tilt={out.tilt_deg:+.2f} deg alpha={tuple(round(x, 2) for x in out.damping_scales_xyz_ry)} "
+        f"beta={out.feed_scale:.2f}"
+    )
+    return 0 if out is not None and out.state == ContactState.SEATED else 2
+
+
+def run_real(args) -> int:
+    """Execute 125 Hz dual-roller-axle admittance insertion on live CS625 hardware."""
+    import rclpy
+    from geometry_msgs.msg import WrenchStamped
+    from rclpy.node import Node
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import JointState
+    from std_msgs.msg import Float64MultiArray, String as RosString
+
+    if not args.execute:
+        print("REFUSED: 真机流式导纳插入必须显式传入 --execute")
+        return 2
+
+    slot_pos = np.array([float(v) for v in args.slot_origin.split(",")], dtype=float)
+    slot_rot = R.from_quat([float(v) for v in args.slot_quat.split(",")]).as_matrix()
+    pre_pos = np.array([float(v) for v in args.pre_insert.split(",")], dtype=float)
+    str_pos = np.array([float(v) for v in args.straighten.split(",")], dtype=float)
+    str_rot = R.from_quat([float(v) for v in args.straighten_quat.split(",")]).as_matrix()
+
+    ctrl, label = build_controller(
+        controller_mode=args.controller,
+        slot_origin_pos=slot_pos,
+        slot_origin_rot=slot_rot,
+        pre_insert_tcp_pos=pre_pos,
+        straighten_tcp_pos=str_pos,
+        straighten_tcp_rot=str_rot,
+        nominal_feed_m_s=float(args.feed_mm_s) / 1000.0,
+        policy_path=args.policy,
+    )
+    joint_limits = {name: (lo, hi) for name, lo, hi in load_joint_limits_rad()}
+    safety = fas.SafetyLimits(
+        sum_tau_nm=45.0 if args.payload_profile == "workpiece" else 25.0,
+        max_force_n=28.0,
+        max_moment_nm=8.0,
+        wrench_stale_ms=80.0,
+        max_depth_mm=465.0,
+        max_off_mm=15.0,
+    )
+
+    rclpy.init()
+    node = Node("cs625_real_roller_admittance")
+    latest: dict[str, Any] = {}
+
+    def on_js(msg: JointState) -> None:
+        if msg.position:
+            try:
+                latest["q"] = np.array(fas.canonical_positions(msg.name, msg.position), dtype=float)
+                latest["q_t"] = time.time()
+            except ValueError:
+                return
+            if msg.effort:
+                latest["tau"] = {name: float(v) for name, v in zip(msg.name, msg.effort)}
+
+    def on_wrench(msg: WrenchStamped) -> None:
+        w = msg.wrench
+        latest["w"] = np.array(
+            [w.force.x, w.force.y, w.force.z, w.torque.x, w.torque.y, w.torque.z], dtype=float
+        )
+        latest["w_t"] = time.time()
+
+    node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
+    node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", on_wrench, qos_profile_sensor_data)
+    node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_wrench, qos_profile_sensor_data)
+    cmd_pub = node.create_publisher(Float64MultiArray, "/forward_position_controller/commands", 10)
+    fc_pub = node.create_publisher(RosString, "/force_control/state", 10)
+
+    # Wait for live /joint_states and KWR75 wrench, then capture 0.5 s stationary tare baseline
+    deadline = time.time() + 6.0
+    while ("q" not in latest or "w" not in latest) and time.time() < deadline:
+        rclpy.spin_once(node, timeout_sec=0.02)
+    if "q" not in latest or "w" not in latest:
+        print(f"ABORT: 缺少实时话题 (has_q={'q' in latest}, has_w={'w' in latest})")
+        node.destroy_node()
+        rclpy.shutdown()
+        return 2
+
+    tare_samples = []
+    t_tare_end = time.time() + 0.5
+    while time.time() < t_tare_end:
+        rclpy.spin_once(node, timeout_sec=0.01)
+        if "w" in latest:
+            tare_samples.append(latest["w"].copy())
+    w_tare = np.mean(tare_samples, axis=0) if tare_samples else latest["w"].copy()
+    print(f"[real_admittance] 启动 {label} | max_joint_speed={args.max_joint_speed:.3f} rad/s | feed={args.feed_mm_s:.1f} mm/s")
+    print(f"[real_admittance] 悬垂基线 tare={np.round(w_tare, 2).tolist()}")
+
+    ok_sw, sw_detail = fas.switch_controllers_safe(
+        node, ["forward_position_controller"], ["arm_controller"]
+    )
+    if not ok_sw:
+        print(f"ABORT: 切 forward_position_controller 失败 ({sw_detail})")
+        node.destroy_node()
+        rclpy.shutdown()
+        return 3
+
+    dt = 1.0 / float(args.rate_hz)
+    max_dq_cycle = min(float(args.max_joint_speed) * dt * 1.5, 0.012)
+    final_state = "ABORT"
+    final_reason = ""
+    depth_mm = 0.0
+    tilt_deg = -10.0
+    peak_fz = 0.0
+    try:
+        q_prev = latest["q"].copy()
+        next_tick = time.perf_counter()
+        t_start = next_tick
+        t_pub = 0.0
+        max_time_s = float(args.timeout_s)
+        while (time.perf_counter() - t_start) < max_time_s:
+            rclpy.spin_once(node, timeout_sec=0.001)
+            q_live = latest["q"]
+            fk = cs625_fk(q_live)
+            R_world_ft = fk["T_ft"][:3, :3]
+            ext_w = latest["w"] - w_tare
+            age_ms = (time.time() - latest["w_t"]) * 1000.0
+            f_mag = float(np.linalg.norm(ext_w[:3]))
+            m_mag = float(np.linalg.norm(ext_w[3:]))
+            peak_fz = max(peak_fz, abs(float(ext_w[2])))
+
+            reason = fas.check_cycle(
+                safety,
+                joints=dict(zip(JOINTS, q_live.tolist())),
+                efforts=latest.get("tau"),
+                force_n=f_mag,
+                moment_nm=m_mag,
+                wrench_age_ms=age_ms,
+                depth_mm=ctrl.depth_m * 1000.0,
+                off_xy_mm=float(math.hypot(ctrl.e_xyz[0], ctrl.e_xyz[1])) * 1000.0,
+            )
+            if reason:
+                final_state = "PROTECT_ABORT"
+                final_reason = reason
+                print(f"[real_admittance] PROTECT_ABORT: {reason}")
+                break
+
+            out = ctrl.step(ext_w, R_world_ft, dt)
+            depth_mm = out.depth_m * 1000.0
+            tilt_deg = out.tilt_deg
+            if out.aborted:
+                final_state = "JAM_ABORT"
+                final_reason = out.abort_reason
+                print(f"[real_admittance] JAM_ABORT: {out.abort_reason}")
+                break
+
+            q_cmd = cs625_dls_ik_step(
+                q_live, out.target_tcp_pos, out.target_tcp_rot, max_dq_rad=max_dq_cycle, damping=0.04
+            )
+            # Check real joint limits & jump guard
+            far, worst = fas.too_far(q_prev.tolist(), q_cmd.tolist(), 0.015)
+            if far:
+                final_state = "JUMP_ABORT"
+                final_reason = f"dq={worst:.4f} rad > 0.015"
+                print(f"[real_admittance] JUMP_ABORT: {final_reason}")
+                break
+            lim_bad = None
+            for idx, jn in enumerate(JOINTS):
+                lo, hi = joint_limits[jn]
+                if not (lo <= float(q_cmd[idx]) <= hi):
+                    lim_bad = f"{jn}={math.degrees(q_cmd[idx]):+.1f} deg out of safe limits"
+                    break
+            if lim_bad:
+                final_state = "LIMIT_ABORT"
+                final_reason = lim_bad
+                print(f"[real_admittance] LIMIT_ABORT: {lim_bad}")
+                break
+
+            cmd_pub.publish(Float64MultiArray(data=[float(v) for v in q_cmd]))
+            q_prev = q_cmd
+
+            now_m = time.perf_counter()
+            if (now_m - t_pub) >= 0.04:
+                t_pub = now_m
+                payload = {
+                    "state": _hmi_state_name(out.state),
+                    "depth_mm": round(depth_mm, 2),
+                    "depth_target": 444.6,
+                    "theta_deg": round(abs(tilt_deg), 2),
+                    "theta_max_deg": round(max(1.5, 10.0 * (1.0 - min(1.0, depth_mm / 444.6))), 2),
+                    "off_x_mm": round(out.corr_xyz_mm[0], 2),
+                    "off_y_mm": round(out.corr_xyz_mm[1], 2),
+                    "rate_hz": float(args.rate_hz),
+                    "latency_ms": round(age_ms, 1),
+                    "protect_alive": True,
+                    "contact_class": out.contact_class,
+                    "controller_mode": args.controller,
+                    "damping_scales": [round(float(x), 2) for x in out.damping_scales_xyz_ry],
+                    "feed_scale": round(float(out.feed_scale), 2),
+                }
+                fc_pub.publish(RosString(data=json.dumps(payload, ensure_ascii=False)))
+
+            if out.state == ContactState.SEATED or out.done:
+                final_state = "SEATED"
+                final_reason = "ok"
+                break
+
+            next_tick += dt
+            rem = next_tick - time.perf_counter()
+            if rem > 0:
+                time.sleep(rem)
+            else:
+                next_tick = time.perf_counter()
+        else:
+            final_state = "TIMEOUT"
+            final_reason = f">{max_time_s:.0f}s"
+    finally:
+        restored, r_detail = fas.switch_controllers_safe(
+            node, ["arm_controller"], ["forward_position_controller"]
+        )
+        print(f"[real_admittance] 恢复 arm_controller: {'OK' if restored else 'FAIL'} ({r_detail})")
+        node.destroy_node()
+        rclpy.shutdown()
+
+    summary = (
+        f"controller={args.controller} state={final_state} depth={depth_mm:.1f}mm "
+        f"tilt={tilt_deg:+.2f}deg peak_fz={peak_fz:.1f}N reason={final_reason}"
+    )
+    print(summary)
+    return 0 if final_state == "SEATED" else 6
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Real-hardware 125 Hz Dual-Roller Admittance Insertion (B / C_RL)")
+    ap.add_argument("--controller", choices=("B", "C_RL"), default="B")
+    ap.add_argument("--policy", default="", help="Optional path to rl_passive_mlp_policy.npz for C_RL")
+    ap.add_argument("--sil", action="store_true", help="Offline SIL verification (zero motion)")
+    ap.add_argument("--execute", action="store_true", help="Required for live hardware motion")
+    ap.add_argument("--payload-profile", default="workpiece", choices=("empty", "workpiece"))
+    ap.add_argument("--max-joint-speed", type=float, default=0.05)
+    ap.add_argument("--feed-mm-s", type=float, default=4.0, help="Nominal insertion feed mm/s (<= 5.0 safe)")
+    ap.add_argument("--rate-hz", type=float, default=125.0)
+    ap.add_argument("--timeout-s", type=float, default=180.0)
+    ap.add_argument("--slot-origin", default="1.257020,0.150470,0.444630")
+    ap.add_argument("--slot-quat", default="0.0,0.0,0.0,1.0")
+    ap.add_argument("--pre-insert", default="1.0466,-0.0432,0.7423")
+    ap.add_argument("--straighten", default="1.1597,-0.0436,0.3096")
+    ap.add_argument("--straighten-quat", default="0.0,1.0,0.0,0.0")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.sil:
+        return run_sil(args.controller, policy_path=args.policy, feed_mm_s=args.feed_mm_s)
+    return run_real(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

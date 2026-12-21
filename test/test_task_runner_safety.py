@@ -158,3 +158,48 @@ def test_single_segment_default_and_force_split_flag():
     assert default_args.single_segment_within_safe is True
     split_args = mod.build_parser().parse_args(["traj.json", "--force-auto-split"])
     assert split_args.single_segment_within_safe is False
+
+
+def test_real_roller_admittance_sil_b_and_c_rl_and_refuse_without_execute():
+    """Verify both Controller B and Controller C_RL pass offline SIL and refuse motion without --execute."""
+    mod = load_module("real_roller_adm_test", SCRIPTS / "real_roller_admittance_insert.py")
+    assert mod.main(["--sil", "--controller", "B"]) == 0
+    assert mod.main(["--sil", "--controller", "C_RL"]) == 0
+    # Refuses real execution unless --execute is explicitly passed
+    assert mod.main(["--controller", "B"]) == 2
+
+
+def test_hmi_plan_replay_smoke(tmp_path):
+    """Verify saved MoveIt --plan-only trajectory replays smoothly in MuJoCoSimRuntime."""
+    import json
+    import time as _time
+    from cs625_hmi.sim_runtime import MuJoCoSimRuntime
+
+    plan_file = tmp_path / "plan.json"
+    q0 = [0.2, -1.7, -1.7, -1.1, 1.57, 1.57]
+    q1 = [0.3, -1.6, -1.75, -1.05, 1.57, 1.62]
+    plan_file.write_text(json.dumps({
+        "version": 1,
+        "scope": "load",
+        "world": "real",
+        "total_duration_s": 2.0,
+        "start_joints_rad": q0,
+        "segments": [
+            {"phase": "observe:workpiece_coarse_efficient", "carrying": False, "gripper_span_mm": 240.0,
+             "duration_s": 1.0, "points": [{"t": 0.0, "q": q0}, {"t": 1.0, "q": q1}]},
+            {"phase": "grip", "carrying": False, "carrying_after": True, "gripper_span_mm": 292.0,
+             "duration_s": 0.5, "points": [{"t": 0.0, "q": q1, "span_mm": 240.0}, {"t": 0.5, "q": q1, "span_mm": 292.0}]},
+        ],
+    }), encoding="utf-8")
+    rt = MuJoCoSimRuntime()
+    try:
+        res = rt.start_plan_replay(speed_mult=8.0, path=plan_file)
+        assert res["ok"] is True
+        deadline = _time.time() + 10.0
+        while rt.plan_replay_running and _time.time() < deadline:
+            _time.sleep(0.05)
+        assert rt.plan_replay_running is False
+        assert rt.plan_replay_info["limit_violations"] == 0
+        assert rt.plan_replay_info["progress_pct"] == 100.0
+    finally:
+        rt.close()

@@ -328,6 +328,9 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
         if getattr(args, "world", "real") == "real":
             max_js = min(max_js, 0.20)
         command += ["--max-joint-speed", f"{max_js:.4f}"]
+    force_ctrl = str(getattr(args, "force_controller", "B") or "B")
+    if force_ctrl:
+        command += ["--force-controller", force_ctrl]
     return command
 
 
@@ -376,6 +379,10 @@ def main() -> int:
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
                         help="用户自选单关节速度上限（rad/s，如 0.05/0.08/0.10/0.15/0.20）；"
                              "真机仅允许向下限速，最高仍受执行器 0.10（接触/负载）与 0.20（空载白名单）硬上限约束")
+    parser.add_argument("--force-controller", default="B",
+                        choices=("B", "C_RL", "legacy"),
+                        help="插装力控策略：B = 6-DOF 双滚轮轴解析分段导纳（默认）；"
+                             "C_RL = 308 参数无源变阻尼 RL 策略；legacy = 旧版单轴 30 mm 导纳")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -402,7 +409,7 @@ def main() -> int:
     ok, reasons, model = check_environment(merged, model_path)
 
     print(f"scope={args.scope} mode={args.mode} world={args.world} nbv_mode={args.nbv_mode} "
-          f"flow(s)={scope_steps(args.scope)}")
+          f"force_ctrl={args.force_controller} flow(s)={scope_steps(args.scope)}")
     if user_speed_cap > 0.0:
         print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，用户自选上限；非白名单段 ≤ min({user_speed_cap:.2f}, 0.10))")
     else:

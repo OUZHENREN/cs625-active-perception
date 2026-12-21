@@ -143,9 +143,60 @@ def _admittance_cfg() -> dict:
         return {}
 
 
-def _run_admittance_insert(depth_mm: float) -> tuple[bool, str]:
-    """把 insert 段交给力控：接触→按目标力增量下压→回退。返回 (ok, 摘要)。"""
+def _run_admittance_insert(
+    depth_mm: float,
+    *,
+    controller: str = "B",
+    chain: dict | None = None,
+    max_joint_speed: float = 0.05,
+) -> tuple[bool, str, bool]:
+    """把 insert 段交给力控。返回 (ok, 摘要, already_straightened)。
+
+    controller:
+      - "B" / "C_RL": 调用 125 Hz 双滚轮轴 6-DOF 导纳插入桥（real_roller_admittance_insert.py），
+        完成后直接处于 SEATED（已完成绕底轴 +10° 转正）。
+      - "legacy": 保留 2026-12-18 旧版单轴 30 mm 位置型导纳（force_control_admittance.py）。
+    """
     cfg = _admittance_cfg()
+    mode = str(controller or "B")
+    if mode in ("B", "C_RL"):
+        ch = chain or {}
+        pre_xyz = ch.get("pre_insert", ([1.0466, -0.0432, 0.7423], None))[0]
+        str_xyz, str_q = ch.get("straighten", ([1.1597, -0.0436, 0.3096], [0.0, 1.0, 0.0, 0.0]))
+        slot_origin = [1.257020, 0.150470, 0.444630]
+        slot_quat = [0.0, 0.0, 0.0, 1.0]
+        try:
+            import yaml as _yaml
+            _c = _yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+            if _c.get("slot_origin"):
+                slot_origin = [float(v) for v in _c["slot_origin"]]
+            meas_p = REPO / "runtime" / "measurements" / "slot_latest.json"
+            if meas_p.exists() and (time.time() - meas_p.stat().st_mtime) < 7200.0:
+                _m = json.loads(meas_p.read_text(encoding="utf-8"))
+                _pb = ((_m.get("per_group") or [{}])[0].get("pose_base") or {})
+                if _pb.get("translation") and _pb.get("quaternion"):
+                    slot_origin = [float(v) for v in _pb["translation"]]
+                    slot_quat = [float(v) for v in _pb["quaternion"]]
+        except Exception:  # noqa: BLE001
+            pass
+        cmd = [
+            sys.executable, "-u", str(SCRIPTS_DIR / "real_roller_admittance_insert.py"),
+            "--controller", mode,
+            "--execute",
+            "--payload-profile", str(cfg.get("payload_profile", "workpiece")),
+            "--max-joint-speed", f"{max(0.02, min(float(max_joint_speed or 0.05), 0.10)):.4f}",
+            "--slot-origin", ",".join(f"{float(v):.6f}" for v in slot_origin),
+            "--slot-quat", ",".join(f"{float(v):.6f}" for v in slot_quat),
+            "--pre-insert", ",".join(f"{float(v):.6f}" for v in pre_xyz),
+            "--straighten", ",".join(f"{float(v):.6f}" for v in str_xyz),
+            "--straighten-quat", ",".join(f"{float(v):.6f}" for v in str_q),
+        ]
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        tail = (run.stdout or "").strip().splitlines()
+        line = tail[-1] if tail else f"rc={run.returncode}"
+        seated = run.returncode == 0 and "state=SEATED" in line
+        return run.returncode == 0, line, seated
+
     target = float(cfg.get("target_n", 5.0))
     limit = float(cfg.get("max_depth_mm", 30.0))
     depth = max(1.0, min(limit, float(depth_mm)))
@@ -154,7 +205,7 @@ def _run_admittance_insert(depth_mm: float) -> tuple[bool, str]:
            "--payload-profile", str(cfg.get("payload_profile", "workpiece"))]
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
     tail = (run.stdout or "").strip().splitlines()
-    return run.returncode == 0, (tail[-1] if tail else f"rc={run.returncode}")
+    return run.returncode == 0, (tail[-1] if tail else f"rc={run.returncode}"), False
 
 
 def tilt_deg(quat) -> float:
@@ -806,6 +857,11 @@ class Runner(Node):
         self._load_joint_limits()
         self._fk_ready = self._fk.wait_for_service(timeout_sec=5.0)
         self.sim_q: list[float] | None = None
+        self.plan_trace: list[dict] = []
+        self._plan_phase: str = ""
+        self._plan_carrying: bool = False
+        self._plan_gripper_span_mm: float = 240.0
+        self._plan_start_q: list[float] | None = None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._grasp_event = self.create_publisher(String, "/cs625/grasp_state_event", 10)
         self._box_pose = self.create_publisher(PoseStamped, "/box_target_pose", latched)
@@ -1313,9 +1369,97 @@ class Runner(Node):
                 "plan-only: /compute_fk unavailable, falling back to the measured TCP")
         return self.tcp()
 
-    def advance_sim(self, points: list[dict]) -> None:
-        if points:
-            self.sim_q = [float(v) for v in points[-1]["q"]]
+    def advance_sim(self, points: list[dict], phase: str = "") -> None:
+        if not points:
+            return
+        self.sim_q = [float(v) for v in points[-1]["q"]]
+        if not self.plan_only:
+            return
+        kept: list[dict] = []
+        last_t = -1e9
+        last_q = None
+        n = len(points)
+        for idx, pt in enumerate(points):
+            t_val = float(pt.get("t", 0.0))
+            q_val = [round(float(v), 5) for v in pt["q"]]
+            if idx == 0 or idx == n - 1 or (t_val - last_t) >= 0.12 or (
+                last_q is not None and max(abs(a - b) for a, b in zip(q_val, last_q)) >= 0.02
+            ):
+                kept.append({"t": round(t_val, 3), "q": q_val})
+                last_t = t_val
+                last_q = q_val
+        dur = max(0.0, float(points[-1].get("t", 0.0)) - float(points[0].get("t", 0.0)))
+        self.plan_trace.append({
+            "phase": phase or self._plan_phase or "move",
+            "carrying": bool(self._plan_carrying),
+            "gripper_span_mm": round(float(self._plan_gripper_span_mm), 1),
+            "duration_s": round(dur, 3),
+            "points": kept,
+        })
+
+    def record_plan_gripper_transition(
+        self, phase: str, span_from_mm: float, span_to_mm: float, carrying_after: bool, duration_s: float = 0.8
+    ) -> None:
+        if not self.plan_only or not self.sim_q:
+            return
+        q_hold = [round(float(v), 5) for v in self.sim_q]
+        steps = 8
+        pts = []
+        for k in range(steps + 1):
+            u = k / steps
+            pts.append({
+                "t": round(u * duration_s, 3),
+                "q": q_hold,
+                "span_mm": round(span_from_mm + u * (span_to_mm - span_from_mm), 1),
+            })
+        self.plan_trace.append({
+            "phase": phase,
+            "carrying": bool(self._plan_carrying),
+            "carrying_after": bool(carrying_after),
+            "gripper_span_mm": round(float(span_to_mm), 1),
+            "duration_s": round(float(duration_s), 3),
+            "points": pts,
+        })
+        self._plan_gripper_span_mm = float(span_to_mm)
+        self._plan_carrying = bool(carrying_after)
+
+    def save_plan_trace(
+        self,
+        *,
+        scope: str,
+        world: str,
+        flow: str,
+        max_joint_speed: float = 0.0,
+        force_controller: str = "B",
+        workpiece_pose_world: dict | None = None,
+    ) -> pathlib.Path | None:
+        if not self.plan_only or not self.plan_trace:
+            return None
+        out = REPO / "runtime" / "last_plan_trajectory.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        total_s = round(sum(float(seg.get("duration_s", 0.0)) for seg in self.plan_trace), 2)
+        payload = {
+            "version": 1,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "scope": scope,
+            "world": world,
+            "flow": flow,
+            "max_joint_speed_cap": round(float(max_joint_speed or 0.0), 4),
+            "force_controller": force_controller,
+            "start_joints_rad": [round(float(v), 5) for v in (self._plan_start_q or self.sim_q or [])],
+            "workpiece_pose_world": workpiece_pose_world,
+            "total_duration_s": total_s,
+            "segment_count": len(self.plan_trace),
+            "segments": self.plan_trace,
+        }
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(out)
+        self.get_logger().info(
+            f"[plan-only] 已导出 3D 预演轨迹：{out.relative_to(REPO)} "
+            f"({len(self.plan_trace)} 段，理论时长 {total_s:.1f} s)"
+        )
+        return out
 
     def verify_stage(self, name: str, xyz, quat, cfg: Config) -> tuple[bool, str]:
         """Check the *measured* TCP against a phase target (verify_pose.py)."""
@@ -1914,7 +2058,8 @@ def run_observe_list(node, cfg: UnloadConfig, entries: list[tuple[str, str]],
             results.append({"phase": name, "ok": False, "detail": reason})
             continue
         if plan_only:
-            node.advance_sim(points)
+            node._plan_phase = name
+            node.advance_sim(points, phase=name)
             results.append({"phase": name, "ok": True,
                             "detail": f"plan-only points={len(points)} "
                                       f"dur={points[-1]['t']:.1f}s"})
@@ -2024,6 +2169,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         profile = profile_for(cfg.speeds, name, speed, cfg.time_scale,
                               chunks or cfg.max_chunks)
         if plan_only:
+            node._plan_phase = name
             legs = build_cartesian_legs(node.current_tcp(True), np.asarray(xyz, float),
                                         profile, (cfg.insert_tcp, cfg.axis))
             total, count = 0.0, 0
@@ -2033,7 +2179,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                                              avoid_collisions=not _no_collision_check(name))
                 if not points:
                     return step(name, False, "plan failed")
-                node.advance_sim(points)
+                node.advance_sim(points, phase=name)
                 total += points[-1]["t"]
                 count += len(points)
             return step(name, True, f"plan-only v={profile.velocity} points={count} "
@@ -2073,7 +2219,8 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                       if goal else None)
             if not points:
                 return step(name, False, "ik/plan failed")
-            node.advance_sim(points)
+            node._plan_phase = name
+            node.advance_sim(points, phase=name)
             return step(name, True, f"plan-only v={profile.velocity} "
                                     f"points={len(points)} dur={points[-1]['t']:.1f}s")
         for attempt in range(3):
@@ -2113,6 +2260,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         return record
     # D3 initialise the gripper, then grip
     if plan_only:
+        node.record_plan_gripper_transition("d3b_grip", 240.0, 292.0, carrying_after=True)
         step("d3a_gripper_init", True, "gripper phase skipped (plan-only)")
         step("d3b_grip", True, "gripper phase skipped (plan-only)")
     else:
@@ -2177,6 +2325,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         return record
     # D8 release — never release without explicit approval for this run.
     if plan_only:
+        node.record_plan_gripper_transition("d8_release", 292.0, 240.0, carrying_after=False)
         step("d8_release", True, "gripper phase skipped (plan-only)")
         step("d8b_init_before_retreat", True, "gripper phase skipped (plan-only)")
     else:
@@ -3061,6 +3210,8 @@ def main() -> int:
                         help="NBV 选位模式：station（默认已验证站位）或 fisher_local（站位邻域 D+E Fisher 优化+自动回退）")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
                         help="真机全局关节速度上限（rad/s），只允许向下限速（如 0.05/0.08/0.10）")
+    parser.add_argument("--force-controller", choices=("B", "C_RL", "legacy"), default="B",
+                        help="插装力控策略：B（双滚轮 6-DOF 解析导纳）/ C_RL（无源变阻尼 RL）/ legacy")
     args = parser.parse_args()
 
     global ALLOW_UNEVEN_CLEARANCE
@@ -3116,6 +3267,7 @@ def main() -> int:
                 node.get_logger().info(
                     f"plan-only: starting from measured joints {np.round(seed, 3).tolist()}")
             node.sim_q = list(seed)
+            node._plan_start_q = list(seed)
         phases = resolve_phase_list(ucfg)
         first = next((i for i, (_n, k) in enumerate(phases) if k != "observe"), len(phases))
         last = max((i for i, (_n, k) in enumerate(phases) if k != "observe"), default=-1)
@@ -3133,6 +3285,14 @@ def main() -> int:
             node.get_logger().info(f"parking observation: {[n for n, _ in trailing]}")
             record = record + run_observe_list(node, ucfg, trailing, args, args.plan_only)
         record = bracket + record
+        if args.plan_only:
+            node.save_plan_trace(
+                scope=getattr(ucfg, "scope", "") or "unload",
+                world=ucfg.world,
+                flow="unload",
+                max_joint_speed=node.max_joint_speed_cap,
+                force_controller=args.force_controller,
+            )
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
@@ -3397,6 +3557,7 @@ def main() -> int:
             node.get_logger().info(
                 f"plan-only: starting from measured joints {np.round(seed, 3).tolist()}")
         node.sim_q = list(seed)
+        node._plan_start_q = list(seed)
 
     phases = resolve_phase_list(cfg)
     if wanted:
@@ -3417,6 +3578,7 @@ def main() -> int:
         return 0
 
     start_positions = lambda: list(node.sim_q) if plan_only and node.sim_q else None  # noqa: E731
+    seated_by_admittance = False
 
     for index, (name, kind) in enumerate(phases):
         if wanted and name not in wanted:
@@ -3426,6 +3588,7 @@ def main() -> int:
             continue
         phase_started = time.time()
         current_phase = name          # deliver()/run_chunks 用它查"可提速白名单"
+        node._plan_phase = name
         exec_started[0] = None
         phase_timing["plan_secs"] = None
         phase_timing["exec_secs"] = None
@@ -3444,6 +3607,12 @@ def main() -> int:
           try:
             if kind == "special":
                 if plan_only:
+                    if name == "gripper_init":
+                        node.record_plan_gripper_transition(name, node._plan_gripper_span_mm, 240.0, carrying_after=False, duration_s=0.4)
+                    elif name == "grip":
+                        node.record_plan_gripper_transition(name, 240.0, 292.0, carrying_after=True, duration_s=0.9)
+                    elif name == "release":
+                        node.record_plan_gripper_transition(name, 292.0, 240.0, carrying_after=False, duration_s=0.9)
                     step(name, True, "gripper phase skipped (plan-only)")
                     continue
                 if name == "gripper_init":
@@ -3511,6 +3680,12 @@ def main() -> int:
                 if points:
                     mark_exec(name)
                 ok = deliver(points, profile)
+                if ok and plan_only:
+                    pts_pre_cart = node.plan_cartesian(pre, grasp_quat, velocity,
+                                                       start_positions(),
+                                                       avoid_collisions=False)
+                    if pts_pre_cart:
+                        node.advance_sim(pts_pre_cart, phase=name)
                 if ok and not plan_only:
                     ok = cartesian_move(pre, velocity, max(2.0, cfg.time_scale),
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
@@ -3541,6 +3716,12 @@ def main() -> int:
                 # 原来用 node.plan_joint(...)：150 mm 的"垂直下降"在关节空间里是弧线，
                 # TCP 会横摆几十毫米直接扫到工件（手册第 48 条）。半速下降（所有者认可）。
                 ok = True
+                if plan_only:
+                    pts_grasp_cart = node.plan_cartesian(grasp_xyz, grasp_quat, velocity,
+                                                         start_positions(),
+                                                         avoid_collisions=False)
+                    if pts_grasp_cart:
+                        node.advance_sim(pts_grasp_cart, phase=name)
                 if not plan_only:
                     mark_exec(name)
                     ok = cartesian_move(grasp_xyz, velocity, max(2.0, cfg.time_scale),
@@ -3810,13 +3991,23 @@ def main() -> int:
                         if adm.get("enabled"):
                             pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
                             depth_mm = float(np.linalg.norm(np.asarray(xyz, float) - pre)) * 1000.0
+                            f_ctrl = str(getattr(args, "force_controller", "B") or "B")
                             node.get_logger().info(
-                                f"[insert] 力控模式：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
-                                f"最大下压 {min(depth_mm, float(adm.get('max_depth_mm', 30.0))):.1f} mm")
-                            ok_adm, summary = _run_admittance_insert(depth_mm)
-                            step(name, ok_adm, f"admittance {summary}")
+                                f"[insert] 力控模式 ({f_ctrl})：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
+                                f"行程 {depth_mm:.1f} mm")
+                            ok_adm, summary, seated = _run_admittance_insert(
+                                depth_mm,
+                                controller=f_ctrl,
+                                chain=chain,
+                                max_joint_speed=(node.max_joint_speed_cap or 0.05),
+                            )
+                            seated_by_admittance = bool(ok_adm and seated)
+                            step(name, ok_adm, f"admittance({f_ctrl}) {summary}")
                             continue
                 elif name == "straighten":
+                    if seated_by_admittance and not plan_only:
+                        step(name, True, f"已由导纳力控 ({args.force_controller}) 绕底部双滚轮枢轴完成转正落座")
+                        continue
                     if "straighten" in chain:
                         xyz, quat = chain["straighten"]
                     else:
@@ -3901,6 +4092,27 @@ def main() -> int:
               if not last.get("ok") and last.get("detail"):
                   exit_meta["gate_reason"] = str(last["detail"])[:160]
           notify_recorder(name, "exit", meta=exit_meta or None)
+
+    if plan_only:
+        wp_pose_meta = None
+        try:
+            from scipy.spatial.transform import Rotation as _R
+            m_wp = measured_box_pose(str(getattr(cfg, "workpiece_measurement", "") or ""), None)
+            if m_wp is not None:
+                wp_pose_meta = {
+                    "translation": [round(float(v), 5) for v in m_wp[:3, 3]],
+                    "quaternion": [round(float(v), 6) for v in _R.from_matrix(m_wp[:3, :3]).as_quat()],
+                }
+        except Exception:  # noqa: BLE001
+            pass
+        node.save_plan_trace(
+            scope=getattr(cfg, "scope", "") or args.flow,
+            world=cfg.world,
+            flow=args.flow,
+            max_joint_speed=node.max_joint_speed_cap,
+            force_controller=args.force_controller,
+            workpiece_pose_world=wp_pose_meta,
+        )
 
     node.destroy_node()
     if rclpy.ok():

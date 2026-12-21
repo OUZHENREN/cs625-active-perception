@@ -178,10 +178,15 @@
   function updateViewportHud() {
     const camNames = { overview: "全局 3D", wrist: "腕部相机", overhead: "顶置相机" };
     const t = state.lastTelemetry;
-    const phase = t ? t.mission_phase : "IDLE";
-    const modeStr = state.source === "ros2" ? "ROS 2 真机" : "MuJoCo 仿真";
-    const obsStr = t && t.obstacle_visible ? " · 障碍在位" : "";
-    $("#viewportHud").textContent = `${modeStr} · ${phase} · ${camNames[state.cam] || state.cam}${obsStr}`;
+    const pr = t && t.plan_replay ? t.plan_replay : null;
+    if (pr && pr.running && state.cam === "overview") {
+      $("#viewportHud").textContent = `3D 预演动画 (${pr.speed_mult}×) · [${pr.phase_index}/${pr.phase_total}] ${pr.phase} · ${Number(pr.progress_pct || 0).toFixed(0)}% · 超限 ${pr.limit_violations || 0}`;
+    } else {
+      const phase = t ? t.mission_phase : "IDLE";
+      const modeStr = state.source === "ros2" ? "ROS 2 真机" : "MuJoCo 仿真";
+      const obsStr = t && t.obstacle_visible ? " · 障碍在位" : "";
+      $("#viewportHud").textContent = `${modeStr} · ${phase} · ${camNames[state.cam] || state.cam}${obsStr}`;
+    }
     const srcTag = state.source === "ros2" ? "真机 ROS 2" : "仿真";
     $("#miniWristTag").textContent = `腕部 PS800-E1 (${srcTag})`;
     $("#miniOverheadTag").textContent = `顶置 USB (${srcTag})`;
@@ -389,7 +394,10 @@
       if (!window.confirm("即将在真机执行效率主线，确认机械臂周围安全且已通过四项健康检查？")) return;
       confirmed = true;
     }
-    setFeedback($("#missionFeedback"), "正在提交任务...", false);
+    setFeedback($("#missionFeedback"), state.action === "plan-only" ? "正在 MoveIt 规划并准备 3D 预演动画..." : "正在提交任务...", false);
+    if (state.action === "plan-only") {
+      setViewportCamera("overview");
+    }
     const r = await apiJson("/api/mission/dry_run", {
       method: "POST",
       body: JSON.stringify({
@@ -397,12 +405,21 @@
         world: state.world,
         action: state.action,
         speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+        controller_mode: state.controllerMode,
+        replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
         phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
         confirmed,
       }),
     });
     if (r.ok && r.data.ok) {
-      setFeedback($("#missionFeedback"), state.action === "dry-run" ? "配置检查通过" : "已启动后台执行，请在终端查看输出");
+      setFeedback(
+        $("#missionFeedback"),
+        state.action === "dry-run"
+          ? "配置检查通过"
+          : state.action === "plan-only"
+            ? "MoveIt 规划中，完成后自动播放 3D 预演动画（不动真机）"
+            : `已启动后台执行（力控 ${state.controllerMode}），请在终端与遥测区实时监测`
+      );
     } else {
       setFeedback($("#missionFeedback"), r.data.error || r.data.message || "任务执行失败", true);
     }
@@ -452,6 +469,16 @@
   $("#btnFsStartDemo").addEventListener("click", startDemoAction);
   $("#btnStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
   $("#btnFsStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
+  $("#btnReplayPlan").addEventListener("click", async () => {
+    setViewportCamera("overview");
+    const spd = parseFloat($("#planReplaySpeedSel")?.value || "4");
+    const r = await apiJson("/api/plan/replay", { method: "POST", body: JSON.stringify({ speed_mult: spd }) });
+    setFeedback($("#missionFeedback"), r.ok ? `正在播放 3D MoveIt 预演动画（${spd}×，不动真机）` : (r.data.error || "重播失败"), !r.ok);
+  });
+  $("#btnStopPlanReplay").addEventListener("click", async () => {
+    await apiJson("/api/plan/stop", { method: "POST" });
+    setFeedback($("#missionFeedback"), "已停止预演动画，切回真机实时关节姿态");
+  });
   $("#btnHomeFtTare").addEventListener("click", async () => {
     const r = await apiJson("/api/ft/tare", { method: "POST" });
     setFeedback($("#missionFeedback"), r.ok ? "KWR75 已完成空载静止归零" : "归零失败", !r.ok);
@@ -942,9 +969,25 @@
     $("#railForceNorm").textContent = `${Number(t.force_norm_n).toFixed(1)} N`;
     $("#railGripper").textContent = `${state.gripperSpanMm.toFixed(1)} mm`;
 
-    // Mission header & demo status
-    $("#missionPhasePill").textContent = t.estop_active ? "急停 STOPPED" : (t.demo_running ? `演示中 · ${t.mission_phase}` : t.mission_phase);
-    $("#missionPhasePill").className = "pill " + (t.estop_active ? "pill-bad" : t.demo_running ? "pill-ok" : "pill-info");
+    // Mission header, demo & 3D plan replay status
+    const pr = t.plan_replay || {};
+    const prRunning = !!pr.running;
+    $("#missionPhasePill").textContent = t.estop_active
+      ? "急停 STOPPED"
+      : prRunning
+        ? `3D 预演 · ${pr.phase} (${Number(pr.progress_pct || 0).toFixed(0)}%)`
+        : t.demo_running
+          ? `演示中 · ${t.mission_phase}`
+          : t.mission_phase;
+    $("#missionPhasePill").className = "pill " + (t.estop_active ? "pill-bad" : (t.demo_running || prRunning) ? "pill-ok" : "pill-info");
+    if ($("#btnStopPlanReplay")) $("#btnStopPlanReplay").classList.toggle("hidden", !prRunning);
+    if ($("#btnReplayPlan")) $("#btnReplayPlan").disabled = !t.plan_available;
+    $$("#phaseChecklist .phase-row").forEach((row) => {
+      row.classList.toggle("running", prRunning && row.dataset.phaseKey === pr.phase);
+    });
+    if (pr.summary && (prRunning || !t.demo_last_result)) {
+      $("#demoSummaryLine").textContent = pr.summary;
+    }
     if (t.proc_running) {
       $("#procRunningPill").classList.remove("hidden");
       $("#procRunningPill").textContent = `运行中: ${t.proc_label}`;

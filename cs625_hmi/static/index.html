@@ -96,7 +96,7 @@
               <label>运行模式</label>
               <div class="seg-group" id="actionGroup">
                 <button class="seg-btn active" data-action="dry-run">配置检查</button>
-                <button class="seg-btn" data-action="plan-only">仅规划</button>
+                <button class="seg-btn" data-action="plan-only">3D 预演</button>
                 <button class="seg-btn" data-action="confirm">确认执行</button>
               </div>
             </div>
@@ -170,6 +170,14 @@
                 </div>
                 <button class="btn btn-primary" id="btnStartDemo">运行装入演示</button>
                 <button class="btn btn-danger-outline" id="btnStopDemo">停止</button>
+                <button class="btn" id="btnReplayPlan" title="将最近一次 MoveIt 预演轨迹在 3D 视口与 :8766 中动画重播（不动真机）">重播 3D 预演</button>
+                <select class="input-ctrl" id="planReplaySpeedSel" style="width:74px;" title="3D 预演播放倍速">
+                  <option value="1">1×</option>
+                  <option value="2">2×</option>
+                  <option value="4" selected>4×</option>
+                  <option value="8">8×</option>
+                </select>
+                <button class="btn btn-sm hidden" id="btnStopPlanReplay" title="停止预演动画并立刻切回真机实时关节姿态">回真机姿态</button>
                 <button class="btn" id="btnToggleObstacle">注入障碍</button>
                 <button class="btn" id="btnFullscreen3d" style="margin-left:auto;">全屏 3D</button>
                 <button class="btn" id="btnLaunchStudioTop" title="打开支持鼠标自由旋转缩放的 60 FPS 独立 WebGL 窗口">自由旋转窗 :8766</button>

@@ -107,7 +107,7 @@ class HMIController:
         self.log_event("INFO", f"CS625 统一控制台已启动（模式={self.source}，安全默认不触动真机）")
 
     def _on_ros_joints(self, q_rad: np.ndarray) -> None:
-        if self.source == "ros2":
+        if self.source == "ros2" and not self.sim.plan_replay_running:
             try:
                 self.sim.sync_from_ros_joints(q_rad, span_mm=self.sim.gripper_span_mm)
             except Exception:
@@ -130,7 +130,7 @@ class HMIController:
             self.log_event("INFO", "切换至 MuJoCo 仿真模式")
         return {"ok": True, "source": self.source, "ros_running": self.ros.running, "ros_error": self.ros.error}
 
-    def start_subprocess(self, label: str, cmd: list[str]) -> tuple[bool, str]:
+    def start_subprocess(self, label: str, cmd: list[str], on_complete=None) -> tuple[bool, str]:
         with self._proc_lock:
             if self._proc is not None and self._proc.poll() is None:
                 return False, f"已有命令正在运行：{self._proc_label}"
@@ -159,6 +159,11 @@ class HMIController:
                 code = proc.wait()
                 self.append_console(f"[完成] {label} (exit={code})")
                 self.log_event("INFO" if code == 0 else "WARN", f"命令结束：{label} (exit={code})")
+                if on_complete is not None:
+                    try:
+                        on_complete(code, label)
+                    except Exception as cb_exc:  # noqa: BLE001
+                        self.log_event("WARN", f"预演后处理回调异常：{cb_exc}")
 
             threading.Thread(target=_reader, daemon=True).start()
             return True, "started"
@@ -300,6 +305,8 @@ class HMIController:
             "obstacle_visible": self.sim.obstacle_visible,
             "demo_running": self.sim.demo_running,
             "demo_last_result": self.sim.demo_last_result,
+            "plan_replay": dict(self.sim.plan_replay_info),
+            "plan_available": self.sim.has_saved_plan(),
             "proc_running": proc_running,
             "proc_label": proc_label,
             "mission_phase": self.sim.active_phase,
@@ -412,9 +419,10 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ctrl.estop_active = True
         ctrl.hand_guide_armed = False
         ctrl.sim.stop_full_demo()
+        ctrl.sim.stop_plan_replay()
         ctrl.stop_subprocess()
         ctrl.sim.active_phase = "STOPPED"
-        ctrl.log_event("ALARM", "全局急停触发：已中止仿真演示、外部命令与拖拽使能")
+        ctrl.log_event("ALARM", "全局急停触发：已中止仿真演示、预演动画、外部命令与拖拽使能")
         return JSONResponse({"ok": True, "estop_active": True})
 
     async def api_reset_estop(_req: Request):
@@ -556,7 +564,19 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
 
     async def api_sim_stop_demo(_req: Request):
         ctrl.sim.stop_full_demo()
-        ctrl.log_event("WARN", "已请求停止仿真演示")
+        ctrl.sim.stop_plan_replay()
+        ctrl.log_event("WARN", "已请求停止仿真演示/3D 预演")
+        return JSONResponse({"ok": True})
+
+    async def api_plan_replay(req: Request):
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        spd = float(body.get("speed_mult", ctrl.sim.plan_replay_speed))
+        res = ctrl.sim.start_plan_replay(speed_mult=spd)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 404)
+
+    async def api_plan_stop(_req: Request):
+        ctrl.sim.stop_plan_replay()
+        ctrl.log_event("INFO", "已停止 3D 预演动画，恢复实时姿态显示")
         return JSONResponse({"ok": True})
 
     async def api_sim_obstacle(req: Request):
@@ -602,11 +622,16 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
 
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
         ctrl.speed_tier_rad_s = float(np.clip(speed_tier, 0.05, 0.70))
+        ctrl_mode = str(body.get("controller_mode", "B"))
+        if ctrl_mode not in ("B", "C_RL", "legacy"):
+            ctrl_mode = "B"
+        replay_speed = float(body.get("replay_speed_mult", ctrl.sim.plan_replay_speed))
         phases = body.get("phases")
         action_flag = "--dry-run" if action == "dry-run" else f"--{action}"
         cmd = [
             sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
-            "--scope", scope, "--mode", "efficient", "--world", world, action_flag,
+            "--scope", scope, "--mode", "efficient", "--world", world,
+            "--force-controller", ctrl_mode, action_flag,
         ]
         if world == "real":
             real_cap = float(np.clip(speed_tier, 0.05, 0.20))
@@ -621,7 +646,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             ok = res.returncode == 0
             for ln in (res.stdout or "").splitlines()[-40:]:
                 ctrl.append_console(ln)
-            ctrl.log_event("INFO" if ok else "WARN", f"配置检查 ({scope}/{world}): {'通过' if ok else '失败'}")
+            ctrl.log_event("INFO" if ok else "WARN", f"配置检查 ({scope}/{world}/{ctrl_mode}): {'通过' if ok else '失败'}")
             return JSONResponse({
                 "ok": ok,
                 "speed_tier_rad_s": ctrl.speed_tier_rad_s,
@@ -630,7 +655,14 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                 "stderr": res.stderr[-800:],
             })
 
-        ok, msg = ctrl.start_subprocess(f"效率主线 ({scope}/{world}/{action})", cmd)
+        on_done = (
+            (lambda rc, _lbl: ctrl.sim.start_plan_replay(speed_mult=replay_speed) if rc == 0 else None)
+            if action == "plan-only"
+            else None
+        )
+        ok, msg = ctrl.start_subprocess(
+            f"效率主线 ({scope}/{world}/{ctrl_mode}/{action})", cmd, on_complete=on_done
+        )
         return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
 
     async def api_task_stop(_req: Request):
@@ -715,6 +747,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/gripper/command", api_gripper_command, methods=["POST"]),
             Route("/api/sim/run_demo", api_sim_run_demo, methods=["POST"]),
             Route("/api/sim/stop_demo", api_sim_stop_demo, methods=["POST"]),
+            Route("/api/plan/replay", api_plan_replay, methods=["POST"]),
+            Route("/api/plan/stop", api_plan_stop, methods=["POST"]),
             Route("/api/sim/obstacle", api_sim_obstacle, methods=["POST"]),
             Route("/api/studio/start", api_studio_start, methods=["POST"]),
             Route("/api/studio/stop", api_studio_stop, methods=["POST"]),
