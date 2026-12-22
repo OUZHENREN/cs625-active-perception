@@ -407,6 +407,7 @@
         speed_tier_rad_s: parseFloat($("#speedTierSel").value),
         nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
         max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
+        reuse_slot_pose: Boolean($("#chkReuseSlotPose")?.checked),
         controller_mode: state.controllerMode,
         replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
         phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
@@ -1071,20 +1072,42 @@
     fill.style.width = `${sumPct.toFixed(1)}%`;
     fill.className = "bar-fill " + (sumPct >= 90 ? "bad" : sumPct >= 70 ? "warn" : "ok");
 
-    // Home Tab Compact KWR75 6D FT Key Indicators + Full-Screen HUD
+    // Home Tab Compact KWR75 6D FT Key Indicators + Full-Screen HUD (strict offline grey-out in ROS 2 mode!)
+    const ftOnline = !isRos || Boolean(g.ft_connected);
     const wHome = t.wrench_n_nm || [0, 0, 0, 0, 0, 0];
-    $("#homeFtFx strong").textContent = Number(wHome[0]).toFixed(1);
-    $("#homeFtFy strong").textContent = Number(wHome[1]).toFixed(1);
-    $("#homeFtFz strong").textContent = Number(wHome[2]).toFixed(1);
-    $("#homeFtMy strong").textContent = Number(wHome[4]).toFixed(2);
-    $("#homeFtFnorm strong").textContent = Number(t.force_norm_n || 0).toFixed(1);
-    $("#homeFtMnorm strong").textContent = Number(t.torque_norm_nm || 0).toFixed(2);
-    $("#homeFtFz").className = "ft-mini " + (Math.abs(wHome[2]) > 40 ? "bad" : Math.abs(wHome[2]) > 25 ? "warn" : "");
-    $("#homeFtMy").className = "ft-mini " + (Math.abs(wHome[4]) > 8 ? "bad" : Math.abs(wHome[4]) > 4 ? "warn" : "");
-    $("#homeFtTarePill").textContent = t.ft_tared ? "已归零" : "未归零";
-    $("#homeFtTarePill").className = "pill " + (t.ft_tared ? "pill-ok" : "pill-warn");
+    if (ftOnline) {
+      $("#homeFtFx strong").textContent = Number(wHome[0]).toFixed(1);
+      $("#homeFtFy strong").textContent = Number(wHome[1]).toFixed(1);
+      $("#homeFtFz strong").textContent = Number(wHome[2]).toFixed(1);
+      $("#homeFtMy strong").textContent = Number(wHome[4]).toFixed(2);
+      $("#homeFtFnorm strong").textContent = Number(t.force_norm_n || 0).toFixed(1);
+      $("#homeFtMnorm strong").textContent = Number(t.torque_norm_nm || 0).toFixed(2);
+      $("#homeFtFx").className = "ft-mini";
+      $("#homeFtFy").className = "ft-mini";
+      $("#homeFtFz").className = "ft-mini " + (Math.abs(wHome[2]) > 40 ? "bad" : Math.abs(wHome[2]) > 25 ? "warn" : "");
+      $("#homeFtMy").className = "ft-mini " + (Math.abs(wHome[4]) > 8 ? "bad" : Math.abs(wHome[4]) > 4 ? "warn" : "");
+      $("#homeFtFnorm").className = "ft-mini";
+      $("#homeFtMnorm").className = "ft-mini";
+      $("#homeFtTarePill").textContent = t.ft_tared ? "已归零" : "未归零";
+      $("#homeFtTarePill").className = "pill " + (t.ft_tared ? "pill-ok" : "pill-warn");
+    } else {
+      ["#homeFtFx", "#homeFtFy", "#homeFtFz", "#homeFtMy", "#homeFtFnorm", "#homeFtMnorm"].forEach((sel) => {
+        const el = $(sel);
+        if (el) {
+          el.className = "ft-mini offline";
+          const stEl = el.querySelector("strong");
+          if (stEl) stEl.textContent = "--";
+        }
+      });
+      $("#homeFtTarePill").textContent = "传感器离线";
+      $("#homeFtTarePill").className = "pill pill-bad";
+    }
+    if ($("#railForceNorm")) {
+      $("#railForceNorm").textContent = ftOnline ? `${Number(t.force_norm_n || 0).toFixed(1)} N` : "--";
+    }
     if ($("#fsHudBottom")) {
-      $("#fsHudBottom").textContent = `阶段 ${t.mission_phase} · ${state.carrying ? "带件" : "空载"} ${pMass.toFixed(2)} kg · Σ|Δτ|=${sumTau.toFixed(1)}/${sumLim.toFixed(0)} N·m · Fz=${Number(wHome[2]).toFixed(1)} N · My=${Number(wHome[4]).toFixed(2)} N·m · 夹爪=${state.gripperSpanMm.toFixed(1)} mm`;
+      const ftHud = ftOnline ? `Fz=${Number(wHome[2]).toFixed(1)} N · My=${Number(wHome[4]).toFixed(2)} N·m` : "FT 离线";
+      $("#fsHudBottom").textContent = `阶段 ${t.mission_phase} · ${state.carrying ? "带件" : "空载"} ${pMass.toFixed(2)} kg · Σ|Δτ|=${sumTau.toFixed(1)}/${sumLim.toFixed(0)} N·m · ${ftHud} · 夹爪=${state.gripperSpanMm.toFixed(1)} mm`;
     }
 
     const effs = t.joint_efforts_nm || [0, 0, 0, 0, 0, 0];
@@ -1135,13 +1158,24 @@
 
     const pcts = t.ft_pct_fs || [0, 0, 0, 0, 0, 0];
     const kgs = t.wrench_kg || [0, 0, 0];
+    const ftBanner = $("#ftOfflineBanner");
+    const ftGrid = $("#ftKpiGrid");
+    if (ftBanner) ftBanner.classList.toggle("hidden", ftOnline);
+    if (ftGrid) ftGrid.classList.toggle("offline", !ftOnline);
     ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].forEach((k, i) => {
-      $(`#val${k}`).textContent = Number(w[i]).toFixed(i < 3 ? 2 : 3);
-      $(`#pct${k}`).textContent = `${pcts[i]}%`;
-      if (i < 3) $(`#kg${k}`).textContent = `${Number(kgs[i]).toFixed(2)} kg`;
+      if (ftOnline) {
+        $(`#val${k}`).textContent = Number(w[i]).toFixed(i < 3 ? 2 : 3);
+        $(`#pct${k}`).textContent = `${pcts[i]}%`;
+        if (i < 3) $(`#kg${k}`).textContent = `${Number(kgs[i]).toFixed(2)} kg`;
+      } else {
+        $(`#val${k}`).textContent = "--";
+        $(`#pct${k}`).textContent = "--";
+        if (i < 3) $(`#kg${k}`).textContent = "离线";
+      }
     });
 
-    if (!state.ftPaused) {
+    // Pause oscilloscope when offline so no fake flat-line waveform is drawn!
+    if (!state.ftPaused && ftOnline) {
       state.ftHist.push(w);
       if (state.ftHist.length > 140) state.ftHist.shift();
       drawOscilloscope("#canvasForce", state.ftHist, [0, 1, 2], ["#38bdf8", "#22c55e", "#f59e0b"], 25);
@@ -1149,9 +1183,15 @@
     }
 
     const diag = t.ft_diag || {};
-    $("#ftDiagLine").textContent = `采样率 ${diag.rate_hz ?? "--"} Hz | 累计帧 ${diag.frames ?? 0} | 错帧 ${diag.bad ?? 0} | 重同步 ${diag.resyncs ?? 0} | 录制 ${t.ft_record_count ?? 0} 行`;
+    $("#ftDiagLine").textContent = ftOnline
+      ? `采样率 ${diag.rate_hz ?? "--"} Hz | 累计帧 ${diag.frames ?? 0} | 错帧 ${diag.bad ?? 0} | 重同步 ${diag.resyncs ?? 0} | 录制 ${t.ft_record_count ?? 0} 行`
+      : `KWR75 传感器离线（无实时数据） | 录制 ${t.ft_record_count ?? 0} 行`;
     const st = t.ft_stats || {};
-    if (Array.isArray(st.min)) {
+    if (!ftOnline) {
+      $("#ftStatsBody").innerHTML = FT_NAMES.map(
+        (nm) => `<tr class="muted"><td>${nm}</td><td class="mono">--</td><td class="mono">--</td><td class="mono">--</td><td class="mono">--</td><td class="mono">--</td></tr>`
+      ).join("");
+    } else if (Array.isArray(st.min)) {
       $("#ftStatsBody").innerHTML = FT_NAMES.map(
         (nm, i) => `
         <tr>

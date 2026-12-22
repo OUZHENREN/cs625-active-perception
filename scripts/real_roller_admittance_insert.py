@@ -28,6 +28,7 @@ import time
 from typing import Any
 
 import numpy as np
+import yaml
 from scipy.spatial.transform import Rotation as R
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -54,12 +55,23 @@ ARCHIVED_POLICY_PATHS = (
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
 )
 CALIB_TRACE_DIR = REPO_ROOT / "runtime" / "calibration"
-KWR75_ABS_MOMENT_HARD_NM = 22.0
-KWR75_DELTA_MOMENT_GUARD_NM = 10.0
-KWR75_DELTA_FORCE_GUARD_N = 38.0
+COMMON_YAML_PATH = REPO_ROOT / "config" / "tasks" / "common.yaml"
+KWR75_ABS_MOMENT_HARD_NM = 17.5
+KWR75_DELTA_MOMENT_GUARD_NM = 13.5
+KWR75_DELTA_FORCE_GUARD_N = 55.0
 WRIST_CURRENT_ABS_LIMIT = 10.5
 TCP_TO_PIVOT_M = np.array([-0.0155, 0.0, 0.2760], dtype=float)
 JOINTS = fas.JOINTS
+
+
+def load_insert_admittance_config(common_path: pathlib.Path = COMMON_YAML_PATH) -> dict[str, Any]:
+    """Load single-source-of-truth `insert_admittance` section from config/tasks/common.yaml."""
+    try:
+        raw = yaml.safe_load(common_path.read_text(encoding="utf-8")) or {}
+        adm = raw.get("insert_admittance")
+        return dict(adm) if isinstance(adm, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 # ---------------------------------------------------------------------------
@@ -176,20 +188,65 @@ def build_controller(
     pre_insert_tcp_pos: np.ndarray,
     straighten_tcp_pos: np.ndarray,
     straighten_tcp_rot: np.ndarray,
-    nominal_feed_m_s: float = 0.003,
-    air_feed_m_s: float = 0.005,
-    straighten_duration_s: float = 12.0,
+    nominal_feed_m_s: float | None = None,
+    air_feed_m_s: float | None = None,
+    slot_cruise_feed_m_s: float | None = None,
+    straighten_duration_s: float | None = None,
+    entry_tilt_deg: float | None = None,
+    use_spline: bool = True,
     policy_path: str = "",
+    common_cfg: dict[str, Any] | None = None,
 ) -> tuple[PivotAdmittanceController, str]:
-    """Instantiate verified Controller B or Controller C_RL (with passive MLP policy)."""
+    """Instantiate verified Controller B or Controller C_RL driven 100% by common.yaml:insert_admittance."""
+    adm = dict(common_cfg) if common_cfg is not None else load_insert_admittance_config()
     mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
+
+    eff_tilt = float(adm.get("entry_tilt_deg", -9.5)) if entry_tilt_deg is None else float(entry_tilt_deg)
+    eff_slot_feed = float(adm.get("slot_feed_mm_s", 2.8)) / 1000.0 if nominal_feed_m_s is None else float(nominal_feed_m_s)
+    eff_air_feed = float(adm.get("air_feed_mm_s", 12.0)) / 1000.0 if air_feed_m_s is None else float(air_feed_m_s)
+    eff_cruise_feed = float(adm.get("slot_cruise_feed_mm_s", 8.0)) / 1000.0 if slot_cruise_feed_m_s is None else float(slot_cruise_feed_m_s)
+    eff_str_dur = float(adm.get("straighten_duration_s", 12.0)) if straighten_duration_s is None else float(straighten_duration_s)
+
+    b_xyz_raw = adm.get("B_xyz") or [2200.0, 2200.0, 600.0]
+    k_xyz_raw = adm.get("K_xyz") or [20.0, 20.0, 0.0]
+    knots_raw = adm.get("nominal_spline_knots") or []
+    spline_knots: tuple[tuple[float, float, float, float], ...] = ()
+    if use_spline and isinstance(knots_raw, list) and len(knots_raw) >= 2:
+        spline_knots = tuple(
+            (float(row[0]), float(row[1]), float(row[2]), float(row[3]))
+            for row in knots_raw
+            if isinstance(row, (list, tuple)) and len(row) >= 4
+        )
+
     params = PivotAdmittanceParams(
-        nominal_feed_m_s=float(np.clip(nominal_feed_m_s, 0.001, 0.005)),
-        air_feed_m_s=float(np.clip(air_feed_m_s, 0.0, 0.008)) if air_feed_m_s > 0.0 else 0.0,
-        straighten_duration_s=float(np.clip(straighten_duration_s, 6.0, 30.0)),
+        entry_tilt_deg=float(np.clip(eff_tilt, -14.0, -6.0)),
+        nominal_feed_m_s=float(np.clip(eff_slot_feed, 0.001, 0.006)),
+        air_lead_depth_m=float(adm.get("air_lead_depth_mm", 100.0)) / 1000.0,
+        air_feed_m_s=float(np.clip(eff_air_feed, 0.0, 0.015)) if eff_air_feed > 0.0 else 0.0,
+        slot_cruise_feed_m_s=float(np.clip(eff_cruise_feed, 0.0, 0.010)) if eff_cruise_feed > 0.0 else 0.0,
+        contact_slow_force_n=float(adm.get("contact_slow_force_n", 5.0)),
+        contact_slow_moment_nm=float(adm.get("contact_slow_moment_nm", 1.5)),
+        deep_slow_depth_m=float(adm.get("deep_slow_depth_mm", 370.0)) / 1000.0,
+        nominal_spline_knots=spline_knots,
+        straighten_duration_s=float(np.clip(eff_str_dur, 6.0, 30.0)),
+        B_xyz=(float(b_xyz_raw[0]), float(b_xyz_raw[1]), float(b_xyz_raw[2])),
+        K_xyz=(float(k_xyz_raw[0]), float(k_xyz_raw[1]), 0.0),  # K_z = 0 strictly preserved!
+        k_lat_zero=False,
+        B_rx=float(adm.get("B_rx", 260.0)),
+        K_rx=float(adm.get("K_rx", 35.0)),
+        B_ry=float(adm.get("B_ry", 75.0)),
+        K_ry=float(adm.get("K_ry", 4.0)),
+        B_rz=float(adm.get("B_rz", 220.0)),
+        K_rz=float(adm.get("K_rz", 30.0)),
+        deadband_f_n=float(adm.get("deadband_f_n", 2.0)),
+        deadband_m_nm=float(adm.get("deadband_m_nm", 0.35)),
+        soft_relief_fx_n=float(adm.get("soft_relief_fx_n", 12.0)),
+        soft_relief_dm_nm=float(adm.get("soft_relief_dm_nm", 3.5)),
+        soft_relief_m_raw_nm=float(adm.get("soft_relief_m_raw_nm", 16.0)),
     )
     policy_fn = None
-    label = "B (6-DOF Dual-Roller Analytical Admittance)"
+    spline_tag = f"spline={len(spline_knots)}pts" if spline_knots else "linear"
+    label = f"B (6-DOF Dual-Roller Analytical Admittance, {spline_tag})"
     if mode == "C_RL":
         p_path = resolve_policy_path(policy_path)
         policy = load_trained_rl_policy(p_path)
@@ -198,7 +255,7 @@ def build_controller(
         policy.reset()
         policy_fn = policy
         sha = _policy_sha256_short(p_path)
-        label = f"C_RL (Passive {policy.param_dim}-param MLP @ {p_path} sha256={sha})"
+        label = f"C_RL (Passive {policy.param_dim}-param MLP @ {p_path} sha256={sha}, {spline_tag})"
 
     ctrl = PivotAdmittanceController(
         slot_origin_pos=slot_origin_pos,
@@ -226,10 +283,13 @@ def _hmi_state_name(st: ContactState) -> str:
     }.get(st, str(st.value))
 
 
-def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 3.0,
-            air_feed_mm_s: float = 5.0, max_depth_mm: float = 0.0,
-            max_joint_speed: float = 0.10) -> int:
-    """Offline zero-hardware SIL check with realistic 50%-slider first-order servo lag & true FK depth closure."""
+def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None = None,
+            air_feed_mm_s: float | None = None, cruise_feed_mm_s: float | None = None,
+            max_depth_mm: float = 0.0, max_joint_speed: float = 0.10,
+            entry_tilt_deg: float | None = None, use_spline: bool = True,
+            servo_tau_s: float = 0.22) -> int:
+    """Offline zero-hardware SIL check with realistic 0.22 s first-order servo lag & true FK depth closure."""
+    adm = load_insert_admittance_config()
     slot_pos = np.array([1.257020, 0.150470, 0.444630], dtype=float)
     slot_rot = np.eye(3, dtype=float)
     str_pos = np.array([1.1597, -0.0436, 0.3096], dtype=float)
@@ -241,8 +301,11 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 3.0,
         pre_insert_tcp_pos=np.array([1.033, -0.0436, 0.747], dtype=float),
         straighten_tcp_pos=str_pos,
         straighten_tcp_rot=str_rot,
+        entry_tilt_deg=entry_tilt_deg,
+        use_spline=use_spline,
+        common_cfg=adm,
     )
-    pre_pos, pre_rot = ctrl_probe._compose_tcp_from_pivot(0.0, -10.0, np.zeros(3))
+    pre_pos, pre_rot = ctrl_probe._compose_tcp_from_pivot(0.0, ctrl_probe.p.entry_tilt_deg, np.zeros(3))
 
     ctrl, label = build_controller(
         controller_mode=controller_mode,
@@ -251,9 +314,13 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 3.0,
         pre_insert_tcp_pos=pre_pos,
         straighten_tcp_pos=str_pos,
         straighten_tcp_rot=str_rot,
-        nominal_feed_m_s=feed_mm_s / 1000.0,
-        air_feed_m_s=air_feed_mm_s / 1000.0,
+        nominal_feed_m_s=(feed_mm_s / 1000.0) if feed_mm_s is not None else None,
+        air_feed_m_s=(air_feed_mm_s / 1000.0) if air_feed_mm_s is not None else None,
+        slot_cruise_feed_m_s=(cruise_feed_mm_s / 1000.0) if cruise_feed_mm_s is not None else None,
+        entry_tilt_deg=entry_tilt_deg,
+        use_spline=use_spline,
         policy_path=policy_path,
+        common_cfg=adm,
     )
     q_live = np.radians([10.0, -78.0, -92.0, -90.0, 90.0, 10.0])
     for _ in range(120):
@@ -264,15 +331,17 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 3.0,
     q_cmd = q_live.copy()
 
     dt = 0.008
-    max_dq_cycle = min(float(max_joint_speed) * dt, 0.005)
-    # Realistic Elite CS625 50% speed-slider first-order servo tracking filter (~60 ms effective time constant)
-    servo_alpha = dt / (0.060 + dt)
+    in_slot_cap = float(adm.get("in_slot_max_joint_speed_rad_s", 0.035))
+    max_dq_cycle = min(float(max_joint_speed) * dt, in_slot_cap * dt)
+    servo_alpha = dt / (max(float(servo_tau_s), dt) + dt)
     states: list[str] = []
     out = None
     partial_reached = False
     actual_depth_mm = 0.0
     max_lag_mm = 0.0
-    for _ in range(30000):
+    sim_steps = 0
+    for step_i in range(36000):
+        sim_steps = step_i + 1
         fk_live = cs625_fk(q_live)
         fk_cmd = cs625_fk(q_cmd)
         actual_depth_mm = max(0.0, (z_start_tcp - float(fk_live["T_tcp"][2, 3])) * 1000.0)
@@ -303,8 +372,8 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 3.0,
     st_text = "PARTIAL_OK" if partial_reached else (out.state.value if out else "NONE")
     print(
         f"  result : state={st_text} actual_depth={actual_depth_mm:.1f} mm (cmd={out.depth_m*1000:.1f} mm, "
-        f"start_err={start_err_mm:.2f} mm, max_lag={max_lag_mm:.2f} mm) "
-        f"tilt={out.tilt_deg:+.2f} deg alpha={tuple(round(x, 2) for x in out.damping_scales_xyz_ry)} "
+        f"start_err={start_err_mm:.2f} mm, max_lag={max_lag_mm:.2f} mm, t={sim_steps*dt:.1f} s) "
+        f"tilt={out.tilt_deg:+.2f} deg alpha4={tuple(round(x, 2) for x in out.damping_scales_xy_z_ry_rxz)} "
         f"beta={out.feed_scale:.2f}"
     )
     if partial_reached:
@@ -325,6 +394,7 @@ def run_real(args) -> int:
         print("REFUSED: 真机流式导纳插入必须显式传入 --execute")
         return 2
 
+    adm = load_insert_admittance_config()
     slot_pos = np.array([float(v) for v in args.slot_origin.split(",")], dtype=float)
     slot_rot = R.from_quat([float(v) for v in args.slot_quat.split(",")]).as_matrix()
     pre_pos = np.array([float(v) for v in args.pre_insert.split(",")], dtype=float)
@@ -338,19 +408,27 @@ def run_real(args) -> int:
         pre_insert_tcp_pos=pre_pos,
         straighten_tcp_pos=str_pos,
         straighten_tcp_rot=str_rot,
-        nominal_feed_m_s=float(args.feed_mm_s) / 1000.0,
-        air_feed_m_s=float(args.air_feed_mm_s) / 1000.0,
-        straighten_duration_s=float(args.straighten_duration_s),
+        nominal_feed_m_s=(float(args.feed_mm_s) / 1000.0) if args.feed_mm_s is not None else None,
+        air_feed_m_s=(float(args.air_feed_mm_s) / 1000.0) if args.air_feed_mm_s is not None else None,
+        slot_cruise_feed_m_s=(float(args.cruise_feed_mm_s) / 1000.0) if args.cruise_feed_mm_s is not None else None,
+        straighten_duration_s=float(args.straighten_duration_s) if args.straighten_duration_s is not None else None,
+        entry_tilt_deg=float(args.entry_tilt_deg) if args.entry_tilt_deg is not None else None,
+        use_spline=not bool(args.no_spline),
         policy_path=args.policy,
+        common_cfg=adm,
     )
+    hard_m_raw = float(adm.get("hard_m_raw_nm", KWR75_ABS_MOMENT_HARD_NM))
+    hard_dm = float(adm.get("hard_delta_m_nm", KWR75_DELTA_MOMENT_GUARD_NM))
+    hard_df = float(adm.get("hard_delta_f_n", KWR75_DELTA_FORCE_GUARD_N))
+    in_slot_cap = float(adm.get("in_slot_max_joint_speed_rad_s", 0.035))
     joint_limits = {name: (lo, hi) for name, lo, hi in load_joint_limits_rad()}
     safety = fas.SafetyLimits(
         sum_tau_nm=45.0 if args.payload_profile == "workpiece" else 25.0,
-        max_force_n=KWR75_DELTA_FORCE_GUARD_N,
-        max_moment_nm=KWR75_DELTA_MOMENT_GUARD_NM,
+        max_force_n=hard_df,
+        max_moment_nm=hard_dm,
         wrench_stale_ms=80.0,
         max_depth_mm=465.0,
-        max_off_mm=15.0,
+        max_off_mm=18.0,
     )
 
     sig_stop = {"flag": False, "signum": 0}
@@ -409,12 +487,16 @@ def run_real(args) -> int:
             tare_samples.append(latest["w"].copy())
     w_tare = np.mean(tare_samples, axis=0) if tare_samples else latest["w"].copy()
     R_tare_ft = cs625_fk(latest["q"])["T_ft"][:3, :3].copy()
-    # Differential gravity rotation compensation (cancels ~27.7 N / ~6.9 Nm shift during -10->0 deg tilt!)
-    mass_below_ft = 16.259 if args.payload_profile == "workpiece" else 6.353
-    cog_sensor_m = (
-        np.array([-0.023, 0.001, 0.209], dtype=float)
+    # Differential gravity rotation compensation using 1,948-frame real least-squares CoG from common.yaml!
+    mass_below_ft = (
+        float(adm.get("mass_below_ft_workpiece_kg", 15.747))
         if args.payload_profile == "workpiece"
-        else np.array([0.0035, 0.0017, 0.0685], dtype=float)
+        else float(adm.get("mass_below_ft_empty_kg", 6.353))
+    )
+    cog_sensor_m = (
+        np.array(adm.get("cog_sensor_workpiece_m", [-0.050, -0.006, 0.083]), dtype=float)
+        if args.payload_profile == "workpiece"
+        else np.array(adm.get("cog_sensor_empty_m", [0.0035, 0.0017, 0.0685]), dtype=float)
     )
     g_world = np.array([0.0, 0.0, -9.80665], dtype=float)
 
@@ -427,19 +509,29 @@ def run_real(args) -> int:
     fk_init = cs625_fk(latest["q"])
     tcp_start = fk_init["T_tcp"][:3, 3].copy()
     z_start_tcp = float(tcp_start[2])
-    nom_p0, _ = ctrl._compose_tcp_from_pivot(0.0, -10.0, np.zeros(3))
+    nom_p0, _ = ctrl._compose_tcp_from_pivot(0.0, ctrl.p.entry_tilt_deg, np.zeros(3))
     start_offset_mm = float(np.linalg.norm(tcp_start - nom_p0) * 1000.0)
     print(
-        f"[real_admittance] 启动 {label} | max_joint_speed={args.max_joint_speed:.3f} rad/s | "
-        f"air_feed={args.air_feed_mm_s:.1f} mm/s | slot_feed={args.feed_mm_s:.1f} mm/s | "
-        f"str={args.straighten_duration_s:.1f} s | start_err={start_offset_mm:.2f} mm"
+        f"[real_admittance] 启动 {label} | tilt={ctrl.p.entry_tilt_deg:.1f} deg | max_joint_speed={args.max_joint_speed:.3f} rad/s | "
+        f"feeds(air/cruise/slot)={ctrl.p.air_feed_m_s*1000:.1f}/{ctrl.p.slot_cruise_feed_m_s*1000:.1f}/{ctrl.p.nominal_feed_m_s*1000:.1f} mm/s | "
+        f"str={ctrl.p.straighten_duration_s:.1f} s | start_err={start_offset_mm:.2f} mm"
     )
-    print(f"[real_admittance] 悬垂基线 tare={np.round(w_tare, 2).tolist()} (m={mass_below_ft:.3f} kg 微分重力补偿在线)")
-    if start_offset_mm > 35.0:
-        print(f"ABORT: 实测起点与全程 -10° 预插入参考线相差 {start_offset_mm:.1f} mm (> 35 mm)，拒绝动臂")
+    print(
+        f"[real_admittance] 悬垂基线 tare={np.round(w_tare, 2).tolist()} "
+        f"(m={mass_below_ft:.3f} kg, cog={np.round(cog_sensor_m, 3).tolist()} m 实辨识微分重力补偿在线)"
+    )
+    if start_offset_mm > 5.0:
+        print(f"ABORT: 实测起点与预插入参考线相差 {start_offset_mm:.1f} mm (> 5 mm)，禁止瞬移起动")
         node.destroy_node()
         rclpy.shutdown()
         return 4
+
+    # 切入 forward_position_controller 前，先向其命令话题预写入当前实时关节角，
+    # 覆盖上一次运行残留的旧指令，彻底消除切换瞬间的 RT SERVER 速度跳变告警。
+    q_seed = [float(v) for v in latest["q"]]
+    for _ in range(3):
+        cmd_pub.publish(Float64MultiArray(data=q_seed))
+        rclpy.spin_once(node, timeout_sec=0.02)
 
     ok_sw, sw_detail = fas.switch_controllers_safe(
         node, ["forward_position_controller"], ["arm_controller"]
@@ -451,7 +543,8 @@ def run_real(args) -> int:
         return 3
 
     dt = 1.0 / float(args.rate_hz)
-    max_dq_cycle = min(float(args.max_joint_speed) * dt, 0.005)
+    # 插槽内部与槽口附近强制慢速硬顶（来自 common.yaml:in_slot_max_joint_speed_rad_s），物理杜绝任何快跳/瞬移
+    max_dq_cycle = min(float(args.max_joint_speed) * dt, in_slot_cap * dt)
     max_depth_mm = float(getattr(args, "max_depth_mm", 0.0) or 0.0)
     final_state = "ABORT"
     final_reason = ""
@@ -467,6 +560,7 @@ def run_real(args) -> int:
     ft_guard_breach = 0
     lag_stall_since: float | None = None
     last_progress_depth_mm = 0.0
+    contact_pause_feed = False
     try:
         q_cmd_int = latest["q"].copy()
         q_prev = q_cmd_int.copy()
@@ -489,7 +583,7 @@ def run_real(args) -> int:
             lag_mm = float(np.linalg.norm(fk_cmd["T_tcp"][:3, 3] - fk["T_tcp"][:3, 3]) * 1000.0)
             max_lag_mm = max(max_lag_mm, lag_mm)
             joint_lag_rad = float(np.max(np.abs(q_cmd_int - q_live)))
-            pause_feed = (lag_mm > 5.0) or (joint_lag_rad > 0.025)
+            pause_feed = (lag_mm > 2.5) or (joint_lag_rad > 0.015)
             if actual_depth_mm > last_progress_depth_mm + 0.5:
                 last_progress_depth_mm = actual_depth_mm
                 lag_stall_since = None
@@ -509,18 +603,25 @@ def run_real(args) -> int:
             raw_m_norm = float(np.linalg.norm(raw_w[3:]))
             peak_m_raw = max(peak_m_raw, raw_m_norm)
             ext_w = (raw_w - w_tare) - (_grav_wrench_sensor(R_world_ft) - w_grav_tare)
+            # 侧向轻触即时卸荷暂停下插（>12 N 停进给先让 X/Ry 慢速让位，<8 N 自动恢复下插）
+            lat_f_n = math.hypot(float(ext_w[0]), float(ext_w[1]))
+            if lat_f_n > 12.0:
+                contact_pause_feed = True
+            elif lat_f_n < 8.0:
+                contact_pause_feed = False
+            pause_feed = pause_feed or contact_pause_feed
             age_ms = (time.time() - latest["w_t"]) * 1000.0
             f_mag = float(np.linalg.norm(ext_w[:3]))
             m_mag = float(np.linalg.norm(ext_w[3:]))
             peak_fz = max(peak_fz, abs(float(ext_w[2])))
 
-            if raw_m_norm > KWR75_ABS_MOMENT_HARD_NM:
+            if raw_m_norm > hard_m_raw:
                 m_raw_breach += 1
             else:
                 m_raw_breach = 0
             if m_raw_breach >= 3:
                 final_state = "PROTECT_ABORT"
-                final_reason = f"KWR75 |M_raw|={raw_m_norm:.2f}Nm > {KWR75_ABS_MOMENT_HARD_NM:.1f}Nm (3 frames)"
+                final_reason = f"KWR75 |M_raw|={raw_m_norm:.2f}Nm > {hard_m_raw:.1f}Nm (3 frames)"
                 print(f"[real_admittance] PROTECT_ABORT: {final_reason}")
                 break
 
@@ -712,10 +813,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--execute", action="store_true", help="Required for live hardware motion")
     ap.add_argument("--payload-profile", default="workpiece", choices=("empty", "workpiece"))
     ap.add_argument("--max-joint-speed", type=float, default=0.10)
-    ap.add_argument("--air-feed-mm-s", type=float, default=5.0, help="Free-air top-100mm feed mm/s (default 5.0)")
-    ap.add_argument("--feed-mm-s", type=float, default=3.0, help="In-slot insertion feed mm/s (<= 5.0 safe, default 3.0)")
+    ap.add_argument("--air-feed-mm-s", type=float, default=None, help="Free-air top-100mm feed mm/s (default from common.yaml)")
+    ap.add_argument("--cruise-feed-mm-s", type=float, default=None, help="Zero-resistance in-slot cruise feed mm/s (default from common.yaml)")
+    ap.add_argument("--feed-mm-s", type=float, default=None, help="Contact/deep-slot feed mm/s (default from common.yaml)")
+    ap.add_argument("--entry-tilt-deg", type=float, default=None, help="Entry tilt angle deg (default from common.yaml)")
+    ap.add_argument("--no-spline", action="store_true", help="Disable nominal_spline_knots and use straight entry_tilt_deg line")
     ap.add_argument("--max-depth-mm", type=float, default=0.0, help="Optional partial test stop depth (true FK mm; e.g. 220; 0=full 444.6 mm)")
-    ap.add_argument("--straighten-duration-s", type=float, default=12.0, help="Straighten 10 deg duration s (default 12s = 0.83 deg/s)")
+    ap.add_argument("--straighten-duration-s", type=float, default=None, help="Straighten duration s (default from common.yaml)")
     ap.add_argument("--rate-hz", type=float, default=125.0)
     ap.add_argument("--timeout-s", type=float, default=260.0)
     ap.add_argument("--slot-origin", default="1.257020,0.150470,0.444630")
@@ -734,8 +838,11 @@ def main(argv: list[str] | None = None) -> int:
             policy_path=args.policy,
             feed_mm_s=args.feed_mm_s,
             air_feed_mm_s=args.air_feed_mm_s,
+            cruise_feed_mm_s=args.cruise_feed_mm_s,
             max_depth_mm=args.max_depth_mm,
             max_joint_speed=args.max_joint_speed,
+            entry_tilt_deg=args.entry_tilt_deg,
+            use_spline=not bool(args.no_spline),
         )
     return run_real(args)
 

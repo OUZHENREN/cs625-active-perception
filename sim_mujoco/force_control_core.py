@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import numpy as np
+from scipy.interpolate import PchipInterpolator
 from scipy.spatial.transform import Rotation as R
 
 
@@ -153,31 +154,40 @@ class PivotAdmittanceParams:
     nominal_feed_m_s: float = 0.030       # smooth 30 mm/s sim feed (15 s for 444.6 mm!)
     air_lead_depth_m: float = 0.100       # free-air lead-in above slot mouth (0..100 mm)
     air_feed_m_s: float = 0.0             # optional faster free-air feed (0.0 = use nominal_feed_m_s)
+    slot_cruise_feed_m_s: float = 0.0     # optional zero-resistance in-slot cruise feed (0.0 = disabled)
+    contact_slow_force_n: float = 5.0     # throttle cruise -> nominal_feed_m_s when |F| >= this
+    contact_slow_moment_nm: float = 1.5   # throttle cruise -> nominal_feed_m_s when |M_ext| >= this
+    deep_slow_depth_m: float = 0.370      # force nominal_feed_m_s at depth >= 370 mm
+    max_feed_accel_m_s2: float = 0.025    # smooth feed acceleration ramp (prevents speed-step jerk)
+    # Optional slot_frame C2 monotone spline knots: ((depth_mm, dx_mm, dy_mm, tilt_deg), ...)
+    # Empty tuple () = straight inclined baseline along entry_tilt_deg.
+    nominal_spline_knots: tuple[tuple[float, float, float, float], ...] = ()
     straighten_duration_s: float = 2.20   # sim default 2.2 s; real hardware overrides to >= 12.0 s (0.83 deg/s)
-    # 6-DOF admittance parameters (K_z = 0 strictly preserved!)
+    # 6-DOF admittance parameters (24-core real-lag optimized B; K_z = 0 strictly preserved!)
     M_xyz: tuple[float, float, float] = (8.0, 8.0, 10.0)
-    B_xyz: tuple[float, float, float] = (450.0, 380.0, 500.0)
-    K_xyz: tuple[float, float, float] = (120.0, 100.0, 0.0)   # K_z = 0!
+    B_xyz: tuple[float, float, float] = (663.9, 494.5, 726.9)
+    K_xyz: tuple[float, float, float] = (19.5, 19.5, 0.0)     # K_z = 0!
     k_lat_zero: bool = False              # Ablation switch: set K_x = K_y = 0
     M_rx: float = 3.0
-    B_rx: float = 160.0
-    K_rx: float = 35.0
-    max_corr_rx_deg: float = 1.2          # +-1.2 deg critically-damped roll leveling (Nyquist-safe under 40-60 ms delay!)
+    B_rx: float = 210.6
+    K_rx: float = 36.3
+    max_corr_rx_deg: float = 1.2          # +-1.2 deg critically-damped roll leveling (lag-safe under 0.25 s delay!)
     M_ry: float = 0.45
-    B_ry: float = 18.0
-    K_ry: float = 12.0
+    B_ry: float = 34.9
+    K_ry: float = 7.2
     M_rz: float = 2.0
-    B_rz: float = 90.0
-    K_rz: float = 25.0
-    max_corr_rz_deg: float = 1.5          # +-1.5 deg critically-damped yaw alignment so dual rollers stay symmetric!
+    B_rz: float = 242.9
+    K_rz: float = 20.4
     # Safety & compliance bounds
     desired_fz_n: float = 6.0             # gentle downward seating contact bias (N)
     deadband_f_n: float = 1.8
     deadband_m_nm: float = 0.25
-    max_corr_x_m: float = 0.0085          # +8.5 mm max +X compliance (absorbs +-5.5 mm slot calibration X error all the way down!)
-    max_corr_x_neg_m: float = 0.0110      # -11.0 mm max -X away from vertical back wall during tilted descent
-    max_corr_y_m: float = 0.0080          # +-8.0 mm lateral Y compliance clamp
+    max_corr_x_m: float = 0.0140          # +14.0 mm max +X compliance (absorbs +-5.5 mm + slot pitch bottom shift!)
+    max_corr_x_neg_m: float = 0.0180      # -18.0 mm max -X away from vertical back wall during tilted descent
+    max_corr_y_m: float = 0.0085          # +-8.5 mm lateral Y compliance clamp
     max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
+    max_corr_rz_deg: float = 1.8          # +-1.8 deg critically-damped yaw alignment so dual rollers stay symmetric!
+    bottom_search_feed_m_s: float = 0.0055  # gentle tactile floor search speed (>= 425 mm, lag-safe on rigid Al!)
     # Calibrated KWR75D soft relief thresholds (below 18 N·m linear rating / 22 N·m hard guard):
     soft_relief_fx_n: float = 24.0        # pause entry feed when lateral wall/roller |Fx| > 24 N
     soft_relief_dm_nm: float = 6.5        # pause entry feed when |dM_ext| > 6.5 N·m
@@ -210,6 +220,7 @@ class AdmittanceStepOutput:
     corr_ry_deg: float
     damping_scale: float
     damping_scales_xyz_ry: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    damping_scales_xy_z_ry_rxz: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     feed_scale: float = 1.0
     discovered_bottom_depth_m: float = 0.0
     contact_class: str = "FREE"           # Decoupled real-time physical contact class: FREE | WALL_CONTACT | BOTTOM_CONTACT | JAM_ABORT
@@ -274,8 +285,9 @@ class PivotAdmittanceController:
         self.v_rz = 0.0
         self.tilt_deg = self.p.entry_tilt_deg
         self.last_damping_scale = 1.0
-        self.last_alpha_vec = np.ones(3, dtype=float)   # (alpha_xy, alpha_z, alpha_ry)
+        self.last_alpha_vec = np.ones(4, dtype=float)   # (alpha_xy, alpha_z, alpha_ry, alpha_rxz)
         self.last_feed_scale = 1.0
+        self._smooth_base_feed = float(self.p.air_feed_m_s if self.p.air_feed_m_s > 0.0 else self.p.nominal_feed_m_s)
         self._overforce_count = 0
         self._bottom_hold_steps = 0
         self._y_relief_dir = 0.0
@@ -284,13 +296,40 @@ class PivotAdmittanceController:
         self._straighten_progress = 0.0
         self._bottom_settle_steps = 0
 
-    def nominal_tilt_deg(self, depth_m: float) -> float:
-        """True -10 deg inclined baseline insertion (matches common.yaml pre_insert -> insert & Manual §23 ⑤):
+        # Build monotone cubic PCHIP spline interpolators if nominal_spline_knots are provided
+        self._spline_d_min = 0.0
+        self._spline_d_max = 0.0
+        self._spline_dx: PchipInterpolator | None = None
+        self._spline_dy: PchipInterpolator | None = None
+        self._spline_tilt: PchipInterpolator | None = None
+        if self.p.nominal_spline_knots and len(self.p.nominal_spline_knots) >= 2:
+            arr = np.asarray(self.p.nominal_spline_knots, dtype=float)
+            order = np.argsort(arr[:, 0])
+            arr = arr[order]
+            d_mm = arr[:, 0]
+            if np.all(np.diff(d_mm) > 0.0):
+                self._spline_d_min = float(d_mm[0])
+                self._spline_d_max = float(d_mm[-1])
+                self._spline_dx = PchipInterpolator(d_mm, arr[:, 1])
+                self._spline_dy = PchipInterpolator(d_mm, arr[:, 2])
+                self._spline_tilt = PchipInterpolator(d_mm, arr[:, 3])
+                self.tilt_deg = float(self._spline_tilt(self._spline_d_min))
 
-        Workpiece descends along the -10.0 deg tilted baseline all the way to the bottom floor,
-        preserving a full +10.0 deg pure rotation around the locked bottom pivot during STRAIGHTEN!
-        """
-        return float(self.p.entry_tilt_deg)
+    def eval_nominal_spline(self, depth_m: float) -> tuple[float, float, float]:
+        """Return (nom_dx_m, nom_dy_m, nom_tilt_deg) in slot_frame at insertion depth_m."""
+        if self._spline_dx is None or self._spline_dy is None or self._spline_tilt is None:
+            return 0.0, 0.0, float(self.p.entry_tilt_deg)
+        d_mm = float(np.clip(depth_m * 1000.0, self._spline_d_min, self._spline_d_max))
+        return (
+            float(self._spline_dx(d_mm)) / 1000.0,
+            float(self._spline_dy(d_mm)) / 1000.0,
+            float(self._spline_tilt(d_mm)),
+        )
+
+    def nominal_tilt_deg(self, depth_m: float) -> float:
+        """Nominal insertion tilt along spline (or constant entry_tilt_deg when no spline knots)."""
+        _, _, nom_tilt = self.eval_nominal_spline(depth_m)
+        return float(nom_tilt)
 
     def max_rotational_play_deg(self, depth_m: float) -> float:
         """Owner craft rule #2 (Manual §23 ②): compliant angular play narrows with depth down to +-1.5 deg at bottom."""
@@ -315,8 +354,9 @@ class PivotAdmittanceController:
         # For depth > stroke_m (deeper unknown floor floor_dz < 0), continue straight down along slot -Z
         # without pushing +X further into the back wall!
         rem_x = -max(0.0, rem_z) * math.tan(math.radians(abs(self.p.entry_tilt_deg)))
+        nom_dx_m, nom_dy_m, _ = self.eval_nominal_spline(depth_m)
         T_base = self.T_straighten.copy()
-        slot_shift = np.array([rem_x + corr_slot_xyz[0], corr_slot_xyz[1], rem_z + corr_slot_xyz[2]])
+        slot_shift = np.array([rem_x + nom_dx_m + corr_slot_xyz[0], nom_dy_m + corr_slot_xyz[1], rem_z + corr_slot_xyz[2]])
         T_base[:3, 3] = self.str_tcp_pos + self.slot_rot @ slot_shift
 
         # Conjugate rotation around workpiece bottom-roller pivot (-46, 0, 375.5) mm -> roller axle stays stationary!
@@ -389,7 +429,7 @@ class PivotAdmittanceController:
         # 2. Optional Ch. 5.5 passive variable-damping RL policy (strictly preserves M > 0, K_z = 0, passivity!)
         beta_feed = 1.0
         if self.admittance_policy_fn is not None:
-            obs_18 = np.concatenate([
+            obs_22 = np.concatenate([
                 f_slot / 40.0,
                 m_slot / 15.0,
                 [self.depth_m / max(self.p.stroke_m, 1e-4), math.radians(self.tilt_deg), self.last_damping_scale, vision_confidence],
@@ -397,19 +437,26 @@ class PivotAdmittanceController:
                 [self.e_ry],
                 self.v_xyz * 10.0,
                 [self.v_ry],
+                [self.e_rx, self.e_rz, self.v_rx, self.v_rz],
             ])
-            raw_act = self.admittance_policy_fn(obs_18, dt)
+            raw_act = self.admittance_policy_fn(obs_22, dt)
             a_xy = float(np.clip(raw_act[0], 0.35, 3.00))
             a_z = float(np.clip(raw_act[1], 0.35, 3.00))
             a_ry = float(np.clip(raw_act[2], 0.35, 3.00))
-            beta_feed = float(np.clip(raw_act[3], 0.35, 1.35))
+            if len(raw_act) >= 5:
+                a_rxz = float(np.clip(raw_act[3], 0.35, 3.00))
+                beta_feed = float(np.clip(raw_act[4], 0.35, 1.35))
+            else:
+                a_rxz = a_ry
+                beta_feed = float(np.clip(raw_act[3], 0.35, 1.35))
             # Enforce Kronander & Billard (2016) passivity rate limit |d(alpha)/dt| <= 4.0 / s
             max_da = 4.0 * dt
             a_xy = float(np.clip(a_xy, self.last_alpha_vec[0] - max_da, self.last_alpha_vec[0] + max_da))
             a_z = float(np.clip(a_z, self.last_alpha_vec[1] - max_da, self.last_alpha_vec[1] + max_da))
             a_ry = float(np.clip(a_ry, self.last_alpha_vec[2] - max_da, self.last_alpha_vec[2] + max_da))
-            self.last_alpha_vec[:] = [a_xy, a_z, a_ry]
-            alpha_b = float((a_xy + a_z + a_ry) / 3.0)
+            a_rxz = float(np.clip(a_rxz, self.last_alpha_vec[3] - max_da, self.last_alpha_vec[3] + max_da))
+            self.last_alpha_vec[:] = [a_xy, a_z, a_ry, a_rxz]
+            alpha_b = float((a_xy + a_z + a_ry + a_rxz) / 4.0)
         elif self.damping_scale_fn is not None:
             obs = np.concatenate([
                 f_slot / 40.0,
@@ -419,13 +466,14 @@ class PivotAdmittanceController:
                 [self.e_ry],
                 self.v_xyz * 10.0,
                 [self.v_ry],
+                [self.e_rx, self.e_rz, self.v_rx, self.v_rz],
             ])
             alpha_b = float(np.clip(self.damping_scale_fn(obs), 0.35, 3.00))
-            a_xy = a_z = a_ry = alpha_b
-            self.last_alpha_vec[:] = [a_xy, a_z, a_ry]
+            a_xy = a_z = a_ry = a_rxz = alpha_b
+            self.last_alpha_vec[:] = [a_xy, a_z, a_ry, a_rxz]
         else:
             alpha_b = 1.0
-            a_xy = a_z = a_ry = 1.0
+            a_xy = a_z = a_ry = a_rxz = 1.0
             self.last_alpha_vec[:] = 1.0
         self.last_damping_scale = alpha_b
         self.last_feed_scale = beta_feed
@@ -477,7 +525,7 @@ class PivotAdmittanceController:
         #   - Rz (yaw around vertical axis): keeps left/right rollers symmetric fore/aft (locked during STRAIGHTEN!).
         rx_damp_mult = 1.6 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 1.0
         rx_v_cap = 0.05 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 0.12
-        B_rx = self.p.B_rx * a_ry * rx_damp_mult
+        B_rx = self.p.B_rx * a_rxz * rx_damp_mult
         m_net_rx = blend * mx - self.p.K_rx * self.e_rx
         self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -rx_v_cap, rx_v_cap))
         max_rx_rad = math.radians(self.p.max_corr_rx_deg)
@@ -492,7 +540,7 @@ class PivotAdmittanceController:
         if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
             self.v_rz = 0.0
         else:
-            B_rz = self.p.B_rz * a_ry
+            B_rz = self.p.B_rz * a_rxz
             m_net_rz = blend * mz - self.p.K_rz * self.e_rz
             self.v_rz = float(np.clip((self.v_rz + (m_net_rz / self.p.M_rz) * dt) / (1.0 + (B_rz / self.p.M_rz) * dt), -0.25, 0.25))
             max_rz_rad = math.radians(self.p.max_corr_rz_deg)
@@ -546,31 +594,52 @@ class PivotAdmittanceController:
                 if (
                     self.p.air_feed_m_s > 0.0
                     and self.depth_m < self.p.air_lead_depth_m
-                    and f_mag < 3.0
-                    and ext_m_mag < 1.5
+                    and f_mag < 4.0
+                    and ext_m_mag < self.p.contact_slow_moment_nm
                 ):
-                    base_feed = self.p.air_feed_m_s * min(beta_feed, 1.0)
+                    target_base_feed = self.p.air_feed_m_s * min(beta_feed, 1.0)
+                elif (
+                    self.p.slot_cruise_feed_m_s > 0.0
+                    and self.depth_m < self.p.deep_slow_depth_m
+                    and f_mag < self.p.contact_slow_force_n
+                    and ext_m_mag < self.p.contact_slow_moment_nm
+                ):
+                    target_base_feed = self.p.slot_cruise_feed_m_s * min(beta_feed, 1.15)
                 else:
-                    base_feed = self.p.nominal_feed_m_s * beta_feed
-                if self.depth_m >= self.p.bottom_depth_min_m:
-                    base_feed = min(base_feed, 0.0095 * min(beta_feed, 1.15))
-                elif self.depth_m >= self.p.bottom_depth_min_m - 0.010:
-                    base_feed = min(base_feed, 0.016 * min(beta_feed, 1.15))
+                    target_base_feed = self.p.nominal_feed_m_s * beta_feed
+                # Smooth acceleration ramp on speedup, fast deceleration on contact!
+                if self.p.air_feed_m_s > 0.0 or self.p.slot_cruise_feed_m_s > 0.0:
+                    if target_base_feed < self._smooth_base_feed:
+                        # Decelerate rapidly (3x accel) upon contact or entering deep zone
+                        max_dec = max(0.06, 3.0 * self.p.max_feed_accel_m_s2) * dt
+                        self._smooth_base_feed = max(target_base_feed, self._smooth_base_feed - max_dec)
+                    else:
+                        max_inc = max(0.01, self.p.max_feed_accel_m_s2) * dt
+                        self._smooth_base_feed = min(target_base_feed, self._smooth_base_feed + max_inc)
+                    base_feed = self._smooth_base_feed
+                else:
+                    base_feed = target_base_feed
+                if self.depth_m >= self.p.bottom_depth_min_m - 0.007:
+                    base_feed = min(base_feed, float(self.p.bottom_search_feed_m_s) * min(beta_feed, 1.15))
+                elif self.depth_m >= self.p.bottom_depth_min_m - 0.020:
+                    base_feed = min(base_feed, max(0.010, 2.0 * float(self.p.bottom_search_feed_m_s)) * min(beta_feed, 1.15))
                 # Higher axial damping alpha_z makes feed respond more cautiously to upward force
                 denom = max(12.0, 22.0 / max(a_z, 0.5))
                 feed = 0.0 if pause_feed else base_feed * max(0.05, 1.0 - f_res / denom)
-                # Entry/roller-guide soft relief: when side-limiting-long-edge touches slot top roller
-                # (|Fx| > 12 N or |dM| > 6.5 Nm or |M_raw| > 17 Nm), pause downward feed or gently back off
-                # so roller-axle pitch (Ry) and lateral X compliance align smoothly without building high moment!
+                # Entry/roller-guide soft relief: when side-limiting-long-edge or entry chamfer touches
+                # (|Fx| > 10 N, |Fz| > 12 N, |dM| > 6.5 Nm, or |M_raw| > 17.5 Nm), throttle/pause/back off
+                # smoothly so roller-axle pitch (Ry) and lateral X/Y compliance center without high impulse!
                 raw_m_high = raw_moment_norm_nm is not None and float(raw_moment_norm_nm) > self.p.soft_relief_m_raw_nm
                 if self.depth_m < self.p.bottom_depth_min_m:
+                    if f_mag > 6.0:
+                        feed *= max(0.22, 1.0 - (f_mag - 6.0) / 18.0)
                     if abs(float(f_slot[0])) > 30.0 or ext_m_mag > self.p.soft_relief_dm_nm + 2.0 or (raw_m_high and ext_m_mag > 4.5):
                         feed = -0.0025
                     elif abs(float(f_slot[0])) > self.p.soft_relief_fx_n or ext_m_mag > self.p.soft_relief_dm_nm:
                         feed = 0.0
                     elif abs(float(f_slot[0])) > 10.0:
                         feed *= max(0.30, 1.0 - (abs(float(f_slot[0])) - 10.0) / 18.0)
-                # Compliant backoff if strong jamming spikes before bottom zone
+                # Compliant backoff if strong upward wall jamming occurs before bottom zone
                 if fz_up_signed > 20.0 and self.depth_m < self.p.bottom_depth_min_m:
                     feed = -0.006
                 self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.max_search_depth_m))
@@ -578,10 +647,12 @@ class PivotAdmittanceController:
             # Anti-early-straighten interlock: keep tilt <= -6.5 deg until depth >= bottom_depth_min_m (432 mm)
             # so mod_mid_lug clears slot_upper_roller before any straightening rotation begins!
             max_allowed_tilt = -6.5 if self.depth_m < self.p.bottom_depth_min_m else +1.5
+            nom_tilt = self.nominal_tilt_deg(self.depth_m)
+            min_allowed_tilt = max(-14.5, min(self.p.entry_tilt_deg, nom_tilt) - 2.5)
             self.tilt_deg = float(
                 np.clip(
-                    self.nominal_tilt_deg(self.depth_m) + math.degrees(self.e_ry),
-                    self.p.entry_tilt_deg - 2.0,
+                    nom_tilt + math.degrees(self.e_ry),
+                    min_allowed_tilt,
                     max_allowed_tilt,
                 )
             )
@@ -694,6 +765,7 @@ class PivotAdmittanceController:
             corr_ry_deg=round(math.degrees(self.e_ry), 3),
             damping_scale=round(alpha_b, 3),
             damping_scales_xyz_ry=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3)),
+            damping_scales_xy_z_ry_rxz=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3), round(a_rxz, 3)),
             feed_scale=round(beta_feed, 3),
             discovered_bottom_depth_m=round(self.discovered_bottom_depth_m, 5),
             contact_class=contact_class,

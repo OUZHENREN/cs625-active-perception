@@ -474,7 +474,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                             if k not in ("trials", "nominal_trials", "free_trials")
                         }
                         # Trim bulky per-trial arrays inside nested RL report dicts for fast browser payload
-                        for sub_k in ("standard_rigid_al_n30", "harsh_ood_unknown_floor_n30", "wide_calib_error_n30"):
+                        for sub_k in (
+                            "standard_rigid_al_n30",
+                            "harsh_ood_unknown_floor_n30",
+                            "wide_calib_error_n30",
+                            "real_hardware_lag_n30",
+                        ):
                             if isinstance(data.get(sub_k), dict):
                                 data[sub_k] = {
                                     sk: sv for sk, sv in data[sub_k].items() if not sk.startswith("trials_")
@@ -818,6 +823,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             nbv_mode = "fisher_active"
         ctrl.nbv_mode = nbv_mode
         max_depth_mm = float(body.get("max_depth_mm", 0.0) or 0.0)
+        reuse_slot_pose = bool(body.get("reuse_slot_pose", False))
         replay_speed = float(body.get("replay_speed_mult", ctrl.sim.plan_replay_speed))
         phases = body.get("phases")
         action_flag = "--dry-run" if action == "dry-run" else f"--{action}"
@@ -829,6 +835,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ]
         if max_depth_mm > 0.0:
             cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
+        if reuse_slot_pose:
+            cmd.append("--reuse-slot-pose")
         if world == "real":
             real_cap = float(np.clip(speed_tier, 0.05, 0.20))
             if speed_tier > 0.20 + 1e-6:

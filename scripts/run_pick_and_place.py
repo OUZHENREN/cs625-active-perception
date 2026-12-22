@@ -185,24 +185,30 @@ def _build_admittance_cmd(
             if _c.get("slot_origin"):
                 slot_origin = [float(v) for v in _c["slot_origin"]]
             meas_p = REPO / "runtime" / "measurements" / "slot_latest.json"
-            if meas_p.exists() and (time.time() - meas_p.stat().st_mtime) < 7200.0:
+            ttl_sec = float(cfg.get("slot_latest_max_age_min", 480.0) or 480.0) * 60.0
+            if meas_p.exists() and (time.time() - meas_p.stat().st_mtime) < ttl_sec:
                 _m = json.loads(meas_p.read_text(encoding="utf-8"))
-                _pb = ((_m.get("per_group") or [{}])[0].get("pose_base") or {})
+                _tpl = _m.get("pose_base_template") or {}
+                _pb = _tpl if (_tpl.get("translation") and _tpl.get("quaternion")) else ((_m.get("per_group") or [{}])[0].get("pose_base") or {})
                 if _pb.get("translation") and _pb.get("quaternion"):
                     slot_origin = [float(v) for v in _pb["translation"]]
                     slot_quat = [float(v) for v in _pb["quaternion"]]
         except Exception:  # noqa: BLE001
             pass
 
-        air_feed = float(cfg.get("air_feed_mm_s", 5.0) or 5.0)
-        slot_feed = float(cfg.get("slot_feed_mm_s", 3.0) or 3.0)
+        air_feed = float(cfg.get("air_feed_mm_s", 12.0) or 12.0)
+        cruise_feed = float(cfg.get("slot_cruise_feed_mm_s", 8.0) or 8.0)
+        slot_feed = float(cfg.get("slot_feed_mm_s", 2.8) or 2.8)
+        entry_tilt = float(cfg.get("entry_tilt_deg", -9.5) or -9.5)
         cmd = [
             sys.executable, "-u", str(SCRIPTS_DIR / "real_roller_admittance_insert.py"),
             f"--controller={mode}",
             f"--payload-profile={cfg.get('payload_profile', 'workpiece')}",
             f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.10), 0.10)):.4f}",
             f"--air-feed-mm-s={air_feed:.2f}",
+            f"--cruise-feed-mm-s={cruise_feed:.2f}",
             f"--feed-mm-s={slot_feed:.2f}",
+            f"--entry-tilt-deg={entry_tilt:.2f}",
             "--slot-origin=" + ",".join(f"{float(v):.6f}" for v in slot_origin),
             "--slot-quat=" + ",".join(f"{float(v):.6f}" for v in slot_quat),
             "--pre-insert=" + ",".join(f"{float(v):.6f}" for v in pre_xyz),
@@ -872,7 +878,8 @@ class Runner(Node):
         super().__init__("pick_and_place_runner")
         # 2026-12-18：续跑（从 lift 开始）时工件已在爪上，但本进程的 _PAYLOAD 从 "empty"
         # 起步，chunk 执行器就会用 25 N·m 的上限 → 抬升必被 EFFORT_LIMIT 拦下。
-        # 所以启动时按控制器**实际负载**初始化一次（≥10 kg 视为带件）。
+        # 所以启动时按控制器实际负载初始化；若上次异常中止遗留了 workpiece 档但 KWR75 实测空载 (<90 N)，
+        # 在新 load 启动时自动复原为 empty 档，避免前段运动使用错误负载模型。
         try:
             from set_payload import dashboard_payload
             _mass = float(str(dashboard_payload()).split(":")[-1])
@@ -1193,15 +1200,27 @@ class Runner(Node):
         return {"ok": True, "init": 5, "position_mm": position * 1000.0, "sim": True}
 
     def ensure_gripper_initialized(self) -> bool:
-        """Always run the gripper calibration before a real run.
+        """Ensure HIBTOT gripper is initialized and retracted to 0 mm (240 mm span).
 
-        The old version skipped init when the bridge reported ``init == 5`` to
-        save ~10 s.  That flag survives an E-stop / power event and does not prove
-        the jaws are referenced.  On 2026-10-26 the skip path was taken, the grip
-        ran on an unverified opening, and the arm then drove into the workpiece.
-        Ten seconds of calibration per run is cheap insurance, so it always runs.
+        When the live bridge already reports `init == 5`, idle/ready state `(0, 2, None)`,
+        and `position_mm <= 2.0` (verified closed & referenced), skip redundant 22 s
+        re-calibration. Otherwise perform full calibration (`init` + wait `init == 5`).
         """
         status = self.gripper("status")
+        pos = status.get("position_mm")
+        if pos is None:
+            pos = status.get("position")
+        st = status.get("state")
+        if (
+            status.get("init") == 5
+            and pos is not None
+            and float(pos) <= 2.0
+            and st in (0, 2, None)
+        ):
+            self.get_logger().info(
+                f"[gripper] 已归零就绪 (init=5, pos={float(pos):.2f} mm <= 2.0 mm)，跳过 22 s 重复校准"
+            )
+            return True
         if status.get("init") != 5:
             self.get_logger().info(
                 f"gripper init flag {status.get('init')} != 5; calibrating")
@@ -3138,11 +3157,44 @@ def _retract_along_tool_x(pose, distance: float):
 LATEST_SLOT = REPO / "runtime" / "measurements" / "slot_latest.json"
 
 
-def latest_slot_pose(max_age_min: float = 120.0):
+def _configured_slot_max_age_min() -> float:
+    """Single source of truth for slot_latest.json TTL from common.yaml:insert_admittance."""
+    try:
+        raw = yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+        adm = raw.get("insert_admittance") or {}
+        return float(adm.get("slot_latest_max_age_min", 480.0) or 480.0)
+    except Exception:  # noqa: BLE001
+        return 480.0
+
+
+def _peek_kwr75_force_norm(node, timeout_sec: float = 0.4) -> float | None:
+    """Read a live /ft_sensor/wrench sample (if publishing) and return |F| in N."""
+    try:
+        from geometry_msgs.msg import WrenchStamped
+        holder: dict[str, float] = {}
+
+        def _cb(msg: WrenchStamped) -> None:
+            f = msg.wrench.force
+            holder["fn"] = math.sqrt(float(f.x) ** 2 + float(f.y) ** 2 + float(f.z) ** 2)
+
+        sub = node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _cb, qos_profile_sensor_data)
+        deadline = time.time() + timeout_sec
+        try:
+            while "fn" not in holder and time.time() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.05)
+        finally:
+            node.destroy_subscription(sub)
+        return holder.get("fn")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def latest_slot_pose(max_age_min: float | None = None):
     """读最新的插槽精测结果；不新鲜/不 OK 就返回 (None, None, 原因)。
 
     2026-12-18 所有者：**历史示教位姿不可信，一律以最新实测为准**。
     """
+    ttl_min = _configured_slot_max_age_min() if max_age_min is None else float(max_age_min)
     try:
         import datetime as _dt
         data = json.loads(LATEST_SLOT.read_text(encoding="utf-8"))
@@ -3151,8 +3203,8 @@ def latest_slot_pose(max_age_min: float = 120.0):
         age_min = (_dt.datetime.now() - when).total_seconds() / 60.0
         if data.get("verdict") != "OK":
             return None, None, f"最近一次判定 {data.get('verdict')}"
-        if age_min > max_age_min:
-            return None, None, f"最近一次测量已 {age_min:.0f} min（>{max_age_min:.0f} min）"
+        if age_min > ttl_min:
+            return None, None, f"最近一次测量已 {age_min:.0f} min（>{ttl_min:.0f} min）"
         tpl = data.get("pose_base_template") or {}
         xyz = [float(v) for v in tpl.get("translation", [])]
         quat = [float(v) for v in tpl.get("quaternion", [])]
@@ -3218,17 +3270,21 @@ def reference_insert_chain() -> dict:
         import sys as _sys
         _sys.path.insert(0, str(REPO / "scripts" / "teaching"))
         import pose_math as _pm
+        _adm_cfg = (_common or {}).get("insert_admittance") or {}
+        _entry_tilt_deg = float(_adm_cfg.get("entry_tilt_deg", SLOT_TILT_DEG) or SLOT_TILT_DEG)
         flat, tilted, _pre_legacy = _pm.insert_from_slot(
             slot_xyz, slot_quat,
-            tilt_deg=SLOT_TILT_DEG, extra_height_m=0.0)
-        # 2026-12-22 真机首测后对齐全程 -10° 导槽延伸线：
-        # 沿 tilted(-10°) 工具 -Z 轴反推 0.4446/cos(10°) = 0.45146 m，消除旧版 +100 mm 竖直折点造成的
-        # 起点 -21.5 mm X 跳变与槽口偏进 +13.8 mm 顶撞上滚轮风险；可选叠加传感器 +X（世界 -X）安全偏置。
-        _adm_cfg = (_common or {}).get("insert_admittance") or {}
+            tilt_deg=_entry_tilt_deg, extra_height_m=0.0)
         _entry_x_off = float(_adm_cfg.get("entry_sensor_x_offset_m", 0.0) or 0.0)
-        _stroke_along_axis = 0.4446 / math.cos(math.radians(abs(SLOT_TILT_DEG)))
+        if abs(_entry_x_off) > 1e-9:
+            # 沿槽系 -X（朝向机械臂，即传感器 +X）整体平移 flat / tilted / pre，保证全程延伸线零起跳
+            _T_flat = _pm.to_matrix(flat[0], flat[1])
+            flat = _pm.to_pose(_pm.translation(_T_flat, _entry_x_off, 0.0, 0.0))
+            _T_tilt_shift = _pm.to_matrix(tilted[0], tilted[1])
+            tilted = _pm.to_pose(_pm.translation(_T_tilt_shift, _entry_x_off, 0.0, 0.0))
+        _stroke_along_axis = 0.4446 / math.cos(math.radians(abs(_entry_tilt_deg)))
         _T_tilted = _pm.to_matrix(tilted[0], tilted[1])
-        pre = _pm.to_pose(_pm.translation(_T_tilted, _entry_x_off, 0.0, -_stroke_along_axis))
+        pre = _pm.to_pose(_pm.translation(_T_tilted, 0.0, 0.0, -_stroke_along_axis))
     except Exception as error:  # noqa: BLE001 - 推导失败回落常量，但要说清楚
         print(f"[insert] 参考位姿推导失败（{error}），回落 config 常量")
         return {}
@@ -3884,8 +3940,15 @@ def main() -> int:
             elif name == "pre_grasp":
                 if cfg.world == "real" and not plan_only:
                     ensure_environment_collision()
+                    if _PAYLOAD["profile"] == "workpiece":
+                        fn_live = _peek_kwr75_force_norm(node)
+                        if fn_live is not None and fn_live < 90.0:
+                            node.get_logger().warn(
+                                f"[payload] pre_grasp 检测到残留带件档但 KWR75 |F|={fn_live:.1f} N (<90 N 空载)，自动重置为 empty"
+                            )
+                            switch_payload("empty")
                 # 抓取点先算出来：压垂直 + 沿工具 x 回退（与示教流程一致），
-                # 预抓取点取"正上方 150 mm"，而不是配置里那个横向 120 mm 的旧位姿。
+                # 预抓取点取"正上方 150 mm + 10 mm 保护座避让"。
                 grasp_xyz, grasp_quat, pre, note = grip_targets()
                 profile = profile_for(cfg.speeds, name, cfg.velocity_scale,
                                       cfg.time_scale, 6)
@@ -3894,14 +3957,11 @@ def main() -> int:
                 here = current_tcp()
                 distance = (float(np.linalg.norm(staging_point - here))
                             if here is not None else 1.0)
-                _cap_pg = min(profile.velocity, 0.02)
-                if profile.velocity > _cap_pg + 1e-9:
-                    node.get_logger().warn(
-                        f"[speed] pre_grasp config {profile.velocity:.3f} → 实际 {_cap_pg:.3f}（安全上限 0.02）")
-                velocity = proximity_velocity(distance, _cap_pg)
-                # 2026-11-24（三次碰撞后）：关节空间只走到"预抓取位正上方 radius"，
-                # 这一段的高处离工件 >cartesian_radius_m，弧线扫不到工件；
-                # 最后 radius 米改用笛卡尔直线（move_tcp_linear，点云间隙闸在线）。
+                _cap_pg_joint = min(max(profile.velocity, 0.04), 0.05)
+                _cap_pg_cart = min(profile.velocity, 0.04)
+                velocity = proximity_velocity(distance, _cap_pg_joint)
+                # 2026-11-24（三次碰撞后）：关节空间走到"预抓取位正上方 radius"（空载白名单提速），
+                # 最后 radius 米改用笛卡尔直线（move_tcp_linear，点云间隙闸在线，v<=0.04）。
                 goal = node.ik(staging_point, grasp_quat, seed=start_positions())
                 points = (node.plan_joint(goal, velocity, start_positions())
                           if goal else None)
@@ -3909,18 +3969,18 @@ def main() -> int:
                     mark_exec(name)
                 ok = deliver(points, profile)
                 if ok and plan_only:
-                    pts_pre_cart = node.plan_cartesian(pre, grasp_quat, velocity,
+                    pts_pre_cart = node.plan_cartesian(pre, grasp_quat, _cap_pg_cart,
                                                        start_positions(),
                                                        avoid_collisions=False)
                     if pts_pre_cart:
                         node.advance_sim(pts_pre_cart, phase=name)
                 if ok and not plan_only:
-                    ok = cartesian_move(pre, velocity, max(2.0, cfg.time_scale),
+                    ok = cartesian_move(pre, _cap_pg_cart, max(1.0, cfg.time_scale),
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
                                         sim_flags=cfg.sim_exec_flags,
                                         plan_only=plan_only,
-                                        max_joint_speed=(node.max_joint_speed_cap if cfg.world == "real" else 0.0))
-                step(name, ok, f"v={velocity:.3f} ts={profile.time_scale}"
+                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.10) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
+                step(name, ok, f"v={velocity:.3f}/{_cap_pg_cart:.3f} ts={profile.time_scale}"
                                f" 关节到上方{radius*1000:.0f}mm + 笛卡尔{radius*1000:.0f}mm"
                                f" {detail(goal, points)}")
                 if ok:
@@ -3932,14 +3992,12 @@ def main() -> int:
                                       cfg.time_scale, 4)
                 here = current_tcp()
                 distance = float(np.linalg.norm(grasp_xyz - here)) if here is not None else 1.0
-                _cap_g = min(profile.velocity, 0.01)
+                _cap_g = min(profile.velocity, 0.03)
                 if profile.velocity > _cap_g + 1e-9:
                     node.get_logger().warn(
-                        f"[speed] grasp config {profile.velocity:.3f} → 实际 {_cap_g:.3f}（安全上限 0.01）")
+                        f"[speed] grasp config {profile.velocity:.3f} → 实际 {_cap_g:.3f}（安全上限 0.03）")
                 velocity = proximity_velocity(distance, _cap_g)
-                # 2026-11-24（三次碰撞后）：最后这段必须是笛卡尔直线 + 点云间隙闸。
-                # 原来用 node.plan_joint(...)：150 mm 的"垂直下降"在关节空间里是弧线，
-                # TCP 会横摆几十毫米直接扫到工件（手册第 48 条）。半速下降（所有者认可）。
+                # 2026-11-24（三次碰撞后）：最后 150 mm 垂直进入必须是笛卡尔直线 + 点云间隙闸（+10 mm 保护座偏置）。
                 ok = True
                 if plan_only:
                     pts_grasp_cart = node.plan_cartesian(grasp_xyz, grasp_quat, velocity,
@@ -3949,13 +4007,13 @@ def main() -> int:
                         node.advance_sim(pts_grasp_cart, phase=name)
                 if not plan_only:
                     mark_exec(name)
-                    ok = cartesian_move(grasp_xyz, velocity, max(2.0, cfg.time_scale),
+                    ok = cartesian_move(grasp_xyz, velocity, max(1.0, cfg.time_scale),
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
                                         sim_flags=cfg.sim_exec_flags,
                                         plan_only=plan_only,
-                                        max_joint_speed=(node.max_joint_speed_cap if cfg.world == "real" else 0.0))
+                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.10) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
                 step(name, ok, f"v={velocity:.3f} 笛卡尔下降 "
-                               f"{distance*1000:.0f}mm (半速, 间隙闸在线)"
+                               f"{distance*1000:.0f}mm (间隙闸在线)"
                                + ("" if not plan_only else " [plan-only 未执行]"))
                 if ok:
                     ok = verify(name, grasp_xyz, grasp_quat)

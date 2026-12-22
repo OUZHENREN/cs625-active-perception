@@ -146,6 +146,21 @@ def effective_for_step(scope: str, mode: str, merged: dict, step: str) -> tuple[
         if names and kept and len(kept) != len(names):
             data["phases"] = kept
             print(f"[env] 跳过环境模型重建 model:*：{len(names)} → {len(kept)} 相")
+    if bool(data.get("reuse_slot_pose", False)):
+        slot_p = RUNTIME / "measurements" / "slot_latest.json"
+        if slot_p.is_file():
+            try:
+                sd = json.loads(slot_p.read_text(encoding="utf-8"))
+                st_str = str(sd.get("stamp", ""))
+                age_min = (datetime.now() - datetime.strptime(st_str, "%Y%m%d_%H%M%S")).total_seconds() / 60.0
+                if sd.get("verdict") == "OK" and age_min <= 240.0:
+                    names = list(data.get("phases") or [])
+                    kept = [n for n in names if str(n) not in ("observe:slot_fine", "observe:slot_coarse")]
+                    if names and kept and len(kept) != len(names):
+                        data["phases"] = kept
+                        print(f"[slot] 复用新鲜插槽精测 ({st_str}, {age_min:.0f} min 前)，跳过重复 observe:slot_*：{len(names)} → {len(kept)} 相")
+            except Exception:  # noqa: BLE001
+                pass
     return write_effective(f"{scope}_{mode}_{step}", "", data), data
 
 
@@ -388,6 +403,8 @@ def main() -> int:
                              "C_RL = 308 参数无源变阻尼 RL 策略；legacy = 旧版单轴 30 mm 导纳")
     parser.add_argument("--max-depth-mm", type=float, default=0.0,
                         help="力控插入最大测试深度（mm，0=完整 444.6 mm；如 220 用于首测入口过滚轮段）")
+    parser.add_argument("--reuse-slot-pose", action="store_true",
+                        help="当 runtime/measurements/slot_latest.json 为 OK 且 <4 h 时跳过重复 observe:slot_fine（默认关闭，每次重测）")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -402,6 +419,7 @@ def main() -> int:
     merged = merge_configs(merged, mode_cfg)
     merged["world"] = args.world
     merged["nbv_mode"] = args.nbv_mode
+    merged["reuse_slot_pose"] = bool(getattr(args, "reuse_slot_pose", False))
     user_speed_cap = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
     if user_speed_cap > 0.0:
         if args.world == "real" and user_speed_cap > 0.20:

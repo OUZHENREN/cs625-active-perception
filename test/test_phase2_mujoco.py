@@ -85,7 +85,7 @@ def test_pivot_admittance_kz_zero_and_damping_hook():
     out = ctrl.step(np.zeros(6), np.eye(3), 0.02)
     assert not out.aborted
     assert out.damping_scale == 1.5
-    assert called == [18]
+    assert called == [22]
 
 
 def test_motor_guard_collision_and_payload_sag_under_half_mm():
@@ -139,25 +139,25 @@ def test_motor_guard_collision_and_payload_sag_under_half_mm():
 def test_passive_mlp_policy_identity_bounds_and_rate_limit():
     from sim_mujoco.rl_variable_damping import PassiveMLPAdmittancePolicy
 
-    # Zero-initialized policy outputs exact [1, 1, 1, 1] (= analytical baseline B)
+    # Zero-initialized policy outputs exact [1, 1, 1, 1, 1] (= analytical baseline B)
     p0 = PassiveMLPAdmittancePolicy()
-    assert p0.param_dim == 308
-    out0 = p0(np.ones(18), dt=0.02)
-    assert out0 == (1.0, 1.0, 1.0, 1.0)
+    assert p0.param_dim == 373
+    out0 = p0(np.ones(22), dt=0.02)
+    assert out0 == (1.0, 1.0, 1.0, 1.0, 1.0)
 
     # Large random weights still strictly respect passivity bounds [0.35, 3.00] & |d(alpha)/dt| <= 4.0/s
     rng = np.random.default_rng(42)
     p_rand = PassiveMLPAdmittancePolicy(rng.normal(0.0, 5.0, size=p0.param_dim))
     p_rand.reset()
-    prev = (1.0, 1.0, 1.0)
+    prev = (1.0, 1.0, 1.0, 1.0)
     for k in range(50):
-        obs = rng.normal(0.0, 3.0, size=18)
-        a_xy, a_z, a_ry, beta = p_rand(obs, dt=0.02)
-        for a, pa in zip((a_xy, a_z, a_ry), prev):
+        obs = rng.normal(0.0, 3.0, size=22)
+        a_xy, a_z, a_ry, a_rxz, beta = p_rand(obs, dt=0.02)
+        for a, pa in zip((a_xy, a_z, a_ry, a_rxz), prev):
             assert PassiveMLPAdmittancePolicy.ALPHA_MIN <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
             assert abs(a - pa) / 0.02 <= PassiveMLPAdmittancePolicy.MAX_RATE_PER_S + 1e-6
         assert PassiveMLPAdmittancePolicy.BETA_MIN <= beta <= PassiveMLPAdmittancePolicy.BETA_MAX
-        prev = (a_xy, a_z, a_ry)
+        prev = (a_xy, a_z, a_ry, a_rxz)
 
 
 def test_four_mechanism_roller_lug_wedge_and_manual72_lock():

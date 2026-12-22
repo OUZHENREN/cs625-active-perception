@@ -30,9 +30,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -275,7 +279,6 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
             item["upright"], _, _ = _is_upright_workpiece(item["matrix"], T_base_cam, bbox_min, bbox_max)
     attempts.sort(key=lambda item: (1 if item.get("upright", True) else 0, item["handle"], item["overall"]), reverse=True)
     best = attempts[0]
-    second = attempts[1]["handle"] if len(attempts) > 1 else 0.0
     valid = bool(best["handle"] >= required_handle)
     best_r = R.from_matrix(np.array(best["matrix"][:3, :3], dtype=float, copy=True))
     distinct_scores = [
@@ -284,6 +287,9 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
             np.array(item["matrix"][:3, :3], dtype=float, copy=True))).magnitude()) > 45.0
     ]
     distinct_second = max(distinct_scores) if distinct_scores else None
+    margin_ref = distinct_second if distinct_second is not None else (
+        attempts[1]["handle"] if len(attempts) > 1 else 0.0
+    )
     ambiguous = bool(use_feature and (
         (not valid) or (distinct_second is not None and (best["handle"] - distinct_second) < 0.10)
     ))
@@ -291,7 +297,7 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
         "matrix": best["matrix"],
         "chosen": f"start{best['start']}/{best['variant']}",
         "handle_score": round(best["handle"], 3),
-        "handle_margin": round(best["handle"] - second, 3),
+        "handle_margin": round(best["handle"] - margin_ref, 3),
         "overall": round(best["overall"], 3),
         "valid": valid,
         "ambiguous": ambiguous,
@@ -684,6 +690,33 @@ def reject_with_pose(points: np.ndarray, transformation: np.ndarray,
     return points[distance < threshold_m]
 
 
+def keep_main_cluster(points: np.ndarray, voxel_m: float = 0.008,
+                      eps_m: float = 0.025, min_pts: int = 30) -> np.ndarray:
+    """剔除结构光飞点与零星杂散噪点：体素 DBSCAN 保留最大连通主体簇，再映射回原分辨率点云。"""
+    if len(points) < MIN_POINTS * 2:
+        return points
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(points)
+    pcd_d = pcd.voxel_down_sample(voxel_m)
+    if len(pcd_d.points) < min_pts * 2:
+        return points
+    labels = np.asarray(pcd_d.cluster_dbscan(eps=eps_m, min_points=min_pts))
+    valid_labels = labels[labels >= 0]
+    if len(valid_labels) == 0:
+        return points
+    vals, cnts = np.unique(valid_labels, return_counts=True)
+    main_lbl = int(vals[int(np.argmax(cnts))])
+    main_vox = np.asarray(pcd_d.points)[labels == main_lbl]
+    from scipy.spatial import cKDTree
+    dist, _ = cKDTree(main_vox).query(points, k=1)
+    kept = points[dist <= eps_m]
+    if len(kept) < MIN_POINTS or len(kept) < int(0.45 * len(points)):
+        return points
+    if len(kept) < len(points):
+        print(f"   [denoise] 主连通簇去飞点：{len(points)} → {len(kept)} 点（剔除 {len(points) - len(kept)} 飞点）")
+    return kept
+
+
 def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                   cad_points: np.ndarray | None = None,
                   depth_window: tuple[float, float] | None = None,
@@ -712,6 +745,8 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
         points = height_crop(points, T_base_cam)       # 再把"躺在桌面上的薄件"裁掉
     if T_base_cam is not None and focus is not None:
         points = focus_crop(points, T_base_cam, focus[0], focus[1])
+    if prior_pose_base is None and T_base_cam is not None:
+        points = keep_main_cluster(points)
     if len(points) < MIN_POINTS:
         return {"group": directory.name, "error": f"工件区域太小（{len(points)} 点）"}
     if progress:
@@ -850,13 +885,37 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                 free /= np.linalg.norm(free)
                 free_obj = np.asarray(refined[:3, :3]).T @ free
                 axis = int(np.argmax(np.abs(free_obj)))
-                result["unconstrained_axis_obj"] = axis
-                result["view_quality"] = {
-                    "planes": len(planes), "weakest_inliers": None,
-                    "unconstrained_axis": axis, "verdict": "NEED_ANOTHER_VIEW",
-                }
-                result["position_note"] = (f"只有两个可见面：沿对象轴 {axis} 的位置由模型先验给出，"
-                                           f"无观测约束（该轴不要当精确值用）")
+                sym = result.get("symmetry_check") or {}
+                upright_ok = False
+                if use_feature and T_base_cam is not None and template is not None:
+                    upright_ok, _, _ = _is_upright_workpiece(refined, T_base_cam, template[0], template[1])
+                constrained_fallback = bool(
+                    use_feature
+                    and upright_ok
+                    and float(sym.get("handle_score", 0.0)) >= 0.75
+                    and float(sym.get("handle_margin", 0.0)) >= 0.35
+                    and float(evaluation.fitness) >= 0.90
+                )
+                if constrained_fallback:
+                    result["unconstrained_axis_obj"] = None
+                    result["constrained_by_table_and_handle"] = True
+                    result["fallback_axis_constrained"] = axis
+                    result["view_quality"] = {
+                        "planes": len(planes), "weakest_inliers": None,
+                        "unconstrained_axis": None, "verdict": "OK_2PLANE_CONSTRAINED",
+                    }
+                    result["position_note"] = (
+                        f"双平面+桌面高度+扶手强特征联合约束（覆盖率 {evaluation.fitness:.3f}，"
+                        f"扶手分 {sym.get('handle_score', 0.0):.3f}，已补齐轴 {axis}）"
+                    )
+                else:
+                    result["unconstrained_axis_obj"] = axis
+                    result["view_quality"] = {
+                        "planes": len(planes), "weakest_inliers": None,
+                        "unconstrained_axis": axis, "verdict": "NEED_ANOTHER_VIEW",
+                    }
+                    result["position_note"] = (f"只有两个可见面：沿对象轴 {axis} 的位置由模型先验给出，"
+                                               f"无观测约束（该轴不要当精确值用）")
         else:
             result["position_note"] = "可见面不足，位置全部依赖模型先验"
         result["pose_valid"] = bool(evaluation.fitness >= POSE_MIN_COVERAGE)
@@ -896,6 +955,11 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
             matrix, yaw_fix = refine_rotation_with_planes(
                 solved["matrix"], chosen, template[0], template[1])
             result["plane_rotation_fix_deg"] = round(yaw_fix, 2)
+            # 与两平面路径保持一致：按已收敛位姿剔除 20 mm 以外的结构光飞点/杂点，并做一次精 ICP 收口
+            kept_3p = reject_with_pose(points, matrix, cad_points, threshold_m=0.020)
+            if len(kept_3p) >= MIN_POINTS:
+                matrix = multiscale_icp(cad_points, kept_3p, matrix)
+                points = kept_3p
             result["symmetry_check"] = {
                 "chosen": solved["chosen"],
                 "handle_score": solved["handle_score"],
@@ -1027,9 +1091,133 @@ def _prepared_cloud(points: np.ndarray, voxel: float) -> o3d.geometry.PointCloud
     return cloud
 
 
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_CPP_ICP_LIB_PATH = _REPO_ROOT / "install" / "cs625_target_perception" / "lib" / "libfast_cad_icp_capi.so"
+_CPP_ICP_LIB = None
+_CPP_ICP_LIB_TRIED = False
+_CPP_CAD_HANDLES: dict[tuple[int, str, float], int] = {}
+_CPP_OBS_HANDLES: dict[tuple[int, str, float], int] = {}
+
+
+def _load_cpp_icp_lib():
+    global _CPP_ICP_LIB, _CPP_ICP_LIB_TRIED
+    if _CPP_ICP_LIB_TRIED:
+        return _CPP_ICP_LIB
+    _CPP_ICP_LIB_TRIED = True
+    if not _CPP_ICP_LIB_PATH.is_file():
+        return None
+    try:
+        import ctypes
+        lib = ctypes.CDLL(str(_CPP_ICP_LIB_PATH))
+        c_dbl_p = ctypes.POINTER(ctypes.c_double)
+        lib.cs625_icp_create_cad.argtypes = [c_dbl_p, ctypes.c_int, ctypes.c_double]
+        lib.cs625_icp_create_cad.restype = ctypes.c_void_p
+        lib.cs625_icp_destroy_cad.argtypes = [ctypes.c_void_p]
+        lib.cs625_icp_destroy_cad.restype = None
+        lib.cs625_icp_prepare_obs.argtypes = [c_dbl_p, ctypes.c_int, ctypes.c_double, ctypes.c_int]
+        lib.cs625_icp_prepare_obs.restype = ctypes.c_void_p
+        lib.cs625_icp_destroy_obs.argtypes = [ctypes.c_void_p]
+        lib.cs625_icp_destroy_obs.restype = None
+        lib.cs625_icp_run_multiscale.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, c_dbl_p, c_dbl_p, ctypes.c_int,
+            c_dbl_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.cs625_icp_run_multiscale.restype = ctypes.c_int
+        _CPP_ICP_LIB = lib
+    except Exception:  # noqa: BLE001
+        _CPP_ICP_LIB = None
+    return _CPP_ICP_LIB
+
+
+def _cloud_cache_key(points: np.ndarray, voxel: float) -> tuple[int, str, float]:
+    arr = np.ascontiguousarray(np.asarray(points, dtype=np.float64)[:, :3])
+    n = len(arr)
+    sample = arr[:: max(1, n // 64)].tobytes()
+    return (n, hashlib.blake2b(sample, digest_size=8).hexdigest(), round(float(voxel), 5))
+
+
+def _try_cpp_cad_icp(
+    template_points: np.ndarray,
+    observed_points: np.ndarray,
+    init: np.ndarray,
+    scales=(0.03, 0.015, 0.008),
+) -> np.ndarray | None:
+    """In-process C++17 Eigen point-to-plane CAD ICP via libfast_cad_icp_capi.so (cached KD-tree, ~2 ms/call)."""
+    if os.environ.get("CS625_ICP_BACKEND", "auto").strip().lower() == "open3d":
+        return None
+    lib = _load_cpp_icp_lib()
+    if lib is None:
+        return None
+    try:
+        import ctypes
+        max_corr = float(max(scales)) if scales else 0.03
+        cad_voxel = 0.005 if max_corr >= 0.01 else 0.004
+        obs_voxel = 0.004
+
+        cad_arr = np.ascontiguousarray(np.asarray(template_points, dtype=np.float64)[:, :3])
+        cad_key = _cloud_cache_key(cad_arr, cad_voxel)
+        cad_h = _CPP_CAD_HANDLES.get(cad_key)
+        if not cad_h:
+            if len(_CPP_CAD_HANDLES) >= 8:
+                for old_h in _CPP_CAD_HANDLES.values():
+                    lib.cs625_icp_destroy_cad(ctypes.c_void_p(old_h))
+                _CPP_CAD_HANDLES.clear()
+            cad_h = lib.cs625_icp_create_cad(
+                cad_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                int(len(cad_arr)),
+                ctypes.c_double(cad_voxel),
+            )
+            if not cad_h:
+                return None
+            _CPP_CAD_HANDLES[cad_key] = cad_h
+
+        obs_arr = np.ascontiguousarray(np.asarray(observed_points, dtype=np.float64)[:, :3])
+        obs_key = _cloud_cache_key(obs_arr, obs_voxel)
+        obs_h = _CPP_OBS_HANDLES.get(obs_key)
+        if not obs_h:
+            if len(_CPP_OBS_HANDLES) >= 8:
+                for old_h in _CPP_OBS_HANDLES.values():
+                    lib.cs625_icp_destroy_obs(ctypes.c_void_p(old_h))
+                _CPP_OBS_HANDLES.clear()
+            obs_h = lib.cs625_icp_prepare_obs(
+                obs_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                int(len(obs_arr)),
+                ctypes.c_double(obs_voxel),
+                ctypes.c_int(1),
+            )
+            if not obs_h:
+                return None
+            _CPP_OBS_HANDLES[obs_key] = obs_h
+
+        T_in = np.ascontiguousarray(np.asarray(init, dtype=np.float64).reshape(4, 4))
+        T_out = np.empty((4, 4), dtype=np.float64)
+        sc_arr = np.ascontiguousarray(np.asarray(scales, dtype=np.float64))
+        inliers = ctypes.c_int(0)
+        rmse = ctypes.c_double(0.0)
+        ok = lib.cs625_icp_run_multiscale(
+            ctypes.c_void_p(cad_h),
+            ctypes.c_void_p(obs_h),
+            T_in.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            sc_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            int(len(sc_arr)),
+            T_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(inliers),
+            ctypes.byref(rmse),
+        )
+        if ok and inliers.value >= 30 and np.all(np.isfinite(T_out)):
+            if float(np.linalg.norm(T_out[:3, 3] - T_in[:3, 3])) <= 0.35:
+                return T_out
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def multiscale_icp(template_points: np.ndarray, observed_points: np.ndarray,
                    init: np.ndarray, scales=(0.03, 0.015, 0.008)) -> np.ndarray:
-    """从粗到细的 ICP：每级用更小的对应距离继续收敛，避免停在近立方体的浅局部极小。"""
+    """从粗到细的 ICP：优先调用进程内 C++17 `libfast_cad_icp_capi.so`（缓存 KD-Tree，~2 ms/次），失败时回退 Open3D。"""
+    cpp_res = _try_cpp_cad_icp(template_points, observed_points, init, scales=scales)
+    if cpp_res is not None:
+        return cpp_res
     transformation = init.copy()
     observed = _prepared_cloud(observed_points, 0.004)
     template = o3d.geometry.PointCloud()

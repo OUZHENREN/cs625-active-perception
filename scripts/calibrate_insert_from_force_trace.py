@@ -127,11 +127,77 @@ def propose_common_yaml_updates(common: dict[str, Any], analysis: dict[str, Any]
     }
 
 
+DEFAULT_SPLINE_BINS_MM = (0.0, 165.0, 200.0, 225.0, 250.0, 300.0, 350.0, 375.0, 400.0, 445.0)
+
+
+def extract_spline_knots_from_traces(
+    traces: list[dict[str, Any]],
+    *,
+    bins_mm: tuple[float, ...] = DEFAULT_SPLINE_BINS_MM,
+    entry_tilt_deg: float = -9.5,
+    max_force_n: float = 12.0,
+) -> dict[str, Any]:
+    """Extract depth-binned zero-resistance (depth_mm, dx_mm, dy_mm, tilt_deg) C2 spline knots in slot_frame.
+
+    Anchors depth <= 165 mm at (0, 0, entry_tilt_deg) so live pre_insert stays 100% exact (0.00 mm jump),
+    and aggregates low-resistance samples (|F| <= max_force_n, non-aborted states) via per-trace median.
+    """
+    knots: list[list[float]] = []
+    bin_stats: list[dict[str, Any]] = []
+    for d_bin in bins_mm:
+        if d_bin <= 165.0:
+            knots.append([round(float(d_bin), 1), 0.0, 0.0, round(float(entry_tilt_deg), 2)])
+            bin_stats.append({"depth_mm": d_bin, "traces": len(traces), "spread_x_mm": 0.0, "source": "anchored_pre_insert"})
+            continue
+        xs, ys, ts = [], [], []
+        for tr in traces:
+            near = []
+            for s in tr.get("samples") or []:
+                st = str(s.get("state", ""))
+                if st in ("JAM_ABORT", "STRAIGHTEN", "SEATED"):
+                    continue
+                d = float(s.get("depth_mm", 0.0))
+                if abs(d - d_bin) > 10.0:
+                    continue
+                ef = s.get("ext_f_n") or [0.0, 0.0, 0.0]
+                if float(np.linalg.norm(ef)) > max_force_n:
+                    continue
+                near.append(s)
+            if near:
+                xs.append(float(np.median([float(s.get("corr_x_mm", 0.0)) for s in near])))
+                ys.append(float(np.median([float(s.get("corr_y_mm", 0.0)) for s in near])))
+                ts.append(float(np.median([float(s.get("tilt_deg", entry_tilt_deg)) for s in near])))
+        if xs:
+            mx = round(float(np.median(xs)), 2)
+            my = round(float(np.median(ys)), 2)
+            mt = round(float(np.clip(np.median(ts), -13.5, -8.5)), 2)
+            sp = round(float(max(xs) - min(xs)), 2) if len(xs) > 1 else 0.0
+            knots.append([round(float(d_bin), 1), mx, my, mt])
+            bin_stats.append({"depth_mm": d_bin, "traces": len(xs), "spread_x_mm": sp, "source": "measured"})
+        else:
+            # Smooth bottom-pocket blend when traces did not yet reach 445 mm
+            prev = knots[-1] if knots else [0.0, 0.0, 0.0, entry_tilt_deg]
+            if d_bin >= 440.0:
+                knots.append([round(float(d_bin), 1), 0.0, round(prev[2] * 0.5, 2), round(max(-11.5, prev[3]), 2)])
+            else:
+                knots.append([round(float(d_bin), 1), prev[1], prev[2], prev[3]])
+            bin_stats.append({"depth_mm": d_bin, "traces": 0, "spread_x_mm": 0.0, "source": "cad_pocket_blend"})
+
+    max_dx = max(abs(k[1]) for k in knots) if knots else 0.0
+    max_dy = max(abs(k[2]) for k in knots) if knots else 0.0
+    return {
+        "knots": knots,
+        "bin_stats": bin_stats,
+        "sanity_within_caps": bool(max_dx <= 10.0 and max_dy <= 6.0),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Back-calibrate nominal insertion poses from compliant force traces.")
+    ap = argparse.ArgumentParser(description="Back-calibrate nominal insertion poses & C2 spline from compliant force traces.")
     ap.add_argument("traces", nargs="*", help="Compliant insert JSON file(s); defaults to latest in runtime/calibration/")
     ap.add_argument("--common", default=str(COMMON_YAML))
-    ap.add_argument("--apply", action="store_true", help="Back up common.yaml and write refined poses")
+    ap.add_argument("--update-spline", action="store_true", help="Extract slot_frame C2 nominal_spline_knots from low-resistance traces")
+    ap.add_argument("--apply", action="store_true", help="Back up common.yaml and write refined poses or spline knots")
     ap.add_argument("--force", action="store_true", help="Allow applying deltas > 12 mm / 4 deg")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -140,15 +206,39 @@ def main(argv: list[str] | None = None) -> int:
     if not paths:
         if CALIB_DIR.is_dir():
             cands = sorted(CALIB_DIR.glob("compliant_insert_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-            paths = cands[:3]
+            paths = cands[:4]
     if not paths:
         print("未找到柔顺插装轨迹文件（runtime/calibration/compliant_insert_*.json）")
         return 2
 
     traces = [json.loads(p.read_text(encoding="utf-8")) for p in paths if p.is_file()]
-    analysis = analyze_compliant_traces(traces)
     common_p = pathlib.Path(args.common)
     common = yaml.safe_load(common_p.read_text(encoding="utf-8")) or {}
+
+    if args.update_spline:
+        entry_tilt = float((common.get("insert_admittance") or {}).get("entry_tilt_deg", -9.5))
+        sp = extract_spline_knots_from_traces(traces, entry_tilt_deg=entry_tilt)
+        if args.json:
+            print(json.dumps(sp, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== 非线性 C2 标称样条提取（{len(traces)} 条轨迹，锚定 pre_insert tilt={entry_tilt:.1f}°）===")
+            for k, st in zip(sp["knots"], sp["bin_stats"]):
+                print(f"  d={k[0]:5.1f} mm: dx={k[1]:+6.2f} mm, dy={k[2]:+5.2f} mm, tilt={k[3]:+6.2f}° "
+                      f"(n={st['traces']}, spread_x={st['spread_x_mm']:.2f} mm, {st['source']})")
+            print(f"  安全幅值校核: {'PASS' if sp['sanity_within_caps'] else 'EXCEEDS_CAP'}")
+        if args.apply:
+            if not sp["sanity_within_caps"] and not args.force:
+                print("REFUSED: 样条节点偏移超安全上限（dx<=10mm, dy<=6mm），请复核或加 --force")
+                return 3
+            CALIB_DIR.mkdir(parents=True, exist_ok=True)
+            bak = CALIB_DIR / f"common_backup_{time.strftime('%Y%m%d_%H%M%S')}.yaml"
+            shutil.copy2(common_p, bak)
+            common.setdefault("insert_admittance", {})["nominal_spline_knots"] = sp["knots"]
+            common_p.write_text(yaml.safe_dump(common, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            print(f"已备份至 {bak} 并更新 insert_admittance.nominal_spline_knots")
+        return 0
+
+    analysis = analyze_compliant_traces(traces)
     diff = propose_common_yaml_updates(common, analysis)
 
     if args.json:

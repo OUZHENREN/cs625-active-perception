@@ -35,6 +35,7 @@ JOINT_ORDER = (
 )
 
 TOPIC_STALE_SEC = 2.5
+FT_STALE_SEC = 1.2
 
 
 def make_offline_status_jpeg(title: str, subtitle: str, width: int = 640, height: int = 360) -> bytes:
@@ -161,7 +162,7 @@ class Ros2TelemetryBridge:
     def inferred_carrying(self, now: float | None = None) -> bool | None:
         t_now = time.time() if now is None else float(now)
         with self._lock:
-            ft_fresh = self.has_ft and (t_now - self.last_ft_ts) < TOPIC_STALE_SEC
+            ft_fresh = self.has_ft and (t_now - self.last_ft_ts) < FT_STALE_SEC
             if ft_fresh and self._ft_inferred_carrying is not None:
                 return bool(self._ft_inferred_carrying)
             if self.grasp_event_carrying is not None and (t_now - self.last_grasp_event_ts) < 600.0:
@@ -402,7 +403,7 @@ class Ros2TelemetryBridge:
         now = time.time()
         with self._lock:
             js_fresh = self.has_joint_states and (now - self.last_js_ts) < TOPIC_STALE_SEC
-            ft_fresh = self.has_ft and (now - self.last_ft_ts) < TOPIC_STALE_SEC
+            ft_fresh = self.has_ft and (now - self.last_ft_ts) < FT_STALE_SEC
             fc_fresh = self.force_state is not None and (now - self.last_fc_ts) < 5.0
             color_fresh = self.last_color_ts > 0.0 and (now - self.last_color_ts) < 3.0
             depth_fresh = self.last_depth_ts > 0.0 and (now - self.last_depth_ts) < 3.0

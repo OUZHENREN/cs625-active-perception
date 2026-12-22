@@ -105,7 +105,7 @@ def publish_stage(node, stage: str, payload: dict) -> None:
 def row_is_credible(row: dict, coarse_stage: bool) -> bool:
     """一组测量是否可信。
 
-    精观测：位姿有效 + 对称解可用 + **没有"缺一轴"**（2026-11-19）。
+    精观测：位姿有效 + 对称解可用 + 没有"缺一轴"（或已由双平面+桌面+扶手联合约束补齐）。
     粗观测：只看覆盖率（扶手判据在粗观测不适用）。
     """
     check = row.get("symmetry_check") or {}
@@ -114,6 +114,36 @@ def row_is_credible(row: dict, coarse_stage: bool) -> bool:
     if row.get("unconstrained_axis_obj") is not None:
         return False
     return bool(row.get("pose_valid", True)) and bool(check.get("valid", True))
+
+
+def row_passes_early_stop(row: dict, preset: str, coarse_stage: bool) -> tuple[bool, str]:
+    """判定单组测量是否达到高置信早停条件（达标即可跳过剩余组，不浪费后续拍图时间）。"""
+    if "pose_base" not in row:
+        return False, "no_pose"
+    if not row_is_credible(row, coarse_stage):
+        return False, row_degenerate_reason(row)
+    cov = float(row.get("pose_fitness") or 0.0)
+    check = row.get("symmetry_check") or {}
+    if check.get("ambiguous"):
+        return False, "flip_ambiguous"
+    if check.get("prior_rejected"):
+        return False, "prior_rejected"
+    if coarse_stage:
+        if cov >= 0.85:
+            return True, f"coarse_high_conf(cov={cov:.3f})"
+        return False, f"coarse_cov={cov:.3f}<0.85"
+    if preset == "workpiece":
+        h_score = float(check.get("handle_score") or 0.0)
+        h_margin = float(check.get("handle_margin") or 0.0)
+        if cov >= 0.95 and h_score >= 0.80 and h_margin >= 0.45:
+            return True, f"workpiece_high_conf(cov={cov:.3f},handle={h_score:.3f},margin={h_margin:.3f})"
+        return False, f"cov={cov:.3f},handle={h_score:.3f},margin={h_margin:.3f}"
+    # slot fine
+    rmse = row.get("pose_rmse_mm")
+    rmse_ok = (rmse is None) or (float(rmse) <= 4.0)
+    if cov >= 0.93 and rmse_ok:
+        return True, f"slot_high_conf(cov={cov:.3f},rmse={rmse})"
+    return False, f"slot_cov={cov:.3f},rmse={rmse}"
 
 
 def aggregate_template_pose(credible_rows: list[dict]) -> dict:
@@ -273,6 +303,12 @@ def main() -> int:
     parser.add_argument("--object-pose", default=None,
                         help="工件的上一帧测量结果（取景检查用）；插槽不需要")
     parser.add_argument("--cad-points", type=int, default=40000)
+    parser.add_argument("--early-stop", dest="early_stop", action="store_true", default=True,
+                        help="按组流式采集：首组/前组满足高置信判据即早停跳过剩余组（默认开启；--groups 为最大上限）")
+    parser.add_argument("--no-early-stop", dest="early_stop", action="store_false",
+                        help="禁用早停，完整采集全部 --groups 组（用于论文组间重复性统计实验）")
+    parser.add_argument("--offline-dataset", default=None,
+                        help="离线复算已有 runtime/vision_dataset/<stamp> 目录（不连相机；配合 --T-base-cam 或元信息）")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -309,24 +345,33 @@ def main() -> int:
                 return 2
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    dataset = REPO / "runtime" / "vision_dataset" / f"measure_{stamp}"
-    capture = subprocess.run(
-        [sys.executable, "-u", str(REPO / "scripts" / "vision_capture.py"),
-         "--groups", str(args.groups), "--frames", str(args.frames), "--tag", "m",
-         "--out", str(dataset)], capture_output=True, text=True, timeout=600)
-    if "产物" not in (capture.stdout or ""):
-        print("采集失败：\n" + (capture.stdout or "")[-800:], file=sys.stderr)
-        return 2
-    print(f"采集完成：{dataset}")
-
     template_path = pathlib.Path(template_arg).expanduser()
     bbox = cp.load_template_bbox(template_path)
     import open3d as o3d
     mesh = o3d.io.read_triangle_mesh(str(template_path))
     cad = cp.sample_mesh(mesh, args.cad_points, seed=7)
-    base_cam = cp._read_base_camera()
-    # 2026-11-25：同一批数据既用于位姿测量，也用于环境建模（所有者决定 A）
-    write_env_metadata(dataset, base_cam)
+
+    offline_dirs: list[pathlib.Path] | None = None
+    base_cam = None
+    if args.offline_dataset:
+        dataset = pathlib.Path(args.offline_dataset)
+        offline_dirs = sorted(p for p in dataset.glob("g*") if p.is_dir())
+        if not offline_dirs:
+            print(f"离线数据集 {dataset} 中没有 g* 目录", file=sys.stderr)
+            return 2
+        # Recover T_base_cam from metadata.jsonl + hand-eye if available
+        meta_j = offline_dirs[0] / "metadata.jsonl"
+        if meta_j.is_file():
+            try:
+                m_row = json.loads(meta_j.read_text(encoding="utf-8").splitlines()[0])
+                T_b_tcp = np.asarray(m_row["tcp_matrix"], dtype=float).reshape(4, 4)
+                he = json.loads(HAND_EYE_PATH.read_text(encoding="utf-8"))
+                base_cam = T_b_tcp @ np.asarray(he["T_tcp_cam"], dtype=float)
+            except Exception:  # noqa: BLE001
+                base_cam = None
+    else:
+        dataset = REPO / "runtime" / "vision_dataset" / f"measure_{stamp}"
+        base_cam = cp._read_base_camera()
     if base_cam is None:
         print("读不到 TCP，无法换算到 base 系", file=sys.stderr)
         return 2
@@ -422,18 +467,18 @@ def main() -> int:
 
     results = []
     table_heights: list[float] = []
-    for index, directory in enumerate(sorted(dataset.glob("g*"))):
+    early_stopped = False
+    early_stop_reason = ""
+
+    def _process_one_group(directory: pathlib.Path) -> dict:
         prior = None if not table_heights else float(np.median(table_heights))
         row = cp.analyse_group(directory, bbox, cad, depth_window, base_cam,
                                table_prior=prior,
-                                        focus=focus, use_feature=use_feature,
+                               focus=focus, use_feature=use_feature,
                                prior_pose_base=prior_pose_base,
                                progress=progress)
-        # 记录采集时的相机位：没有它，事后无法在离线数据上复算（机械臂一动就不可复现）
         if base_cam is not None:
             row["T_base_cam"] = [[round(float(v), 6) for v in line] for line in base_cam]
-        # 精观测：在 D2 位姿上再做一次细配准（D3）。
-        # 实测组间分散 3.44 mm → 0.08 mm（同一批数据），是达到 1.0 mm/0.5° 门的关键。
         if (not coarse_stage) and args.refine and "pose_base" in row:
             row = refine_pose_base(row, directory, cad, bbox, base_cam,
                                    depth_window=depth_window)
@@ -445,8 +490,6 @@ def main() -> int:
                 (_sst.Rotation.from_quat(row["pose_base"]["quaternion"]) * prior_pose[1].inv())
                 .magnitude()))
             row["prior_delta"] = {"mm": round(delta_mm, 1), "deg": round(delta_deg, 1)}
-            # 2026-12-22：coarse 阶段本职就是发现大范围移动后的新位姿，不再用旧先验 40 mm/15° 拒收并白拍两遍；
-            # 仅 fine 阶段保留相对当次粗测先验的一致性护栏。
             if (not coarse_stage) and (delta_mm > args.prior_tol_mm or delta_deg > args.prior_tol_deg):
                 row["symmetry_check"] = dict(row.get("symmetry_check") or {},
                                              valid=False, prior_rejected=True)
@@ -456,21 +499,72 @@ def main() -> int:
         if height is not None:
             table_heights.append(float(height))
             row["table_height_m"] = round(float(height), 4)
-        results.append(row)
+        return row
+
+    if offline_dirs is not None:
+        max_n = min(len(offline_dirs), max(1, int(args.groups)))
+        for directory in offline_dirs[:max_n]:
+            row = _process_one_group(directory)
+            results.append(row)
+            if args.early_stop:
+                ok_es, es_reason = row_passes_early_stop(row, args.preset, coarse_stage)
+                if ok_es:
+                    early_stopped = True
+                    early_stop_reason = es_reason
+                    print(f"[early-stop] 第 {len(results)}/{max_n} 组已达高置信门槛 ({es_reason})，跳过剩余组")
+                    break
+    elif args.early_stop:
+        import vision_capture as vc
+        shared_cap = vc._open_shared_capture()
+        try:
+            for g_idx in range(max(1, int(args.groups))):
+                directory, cap_m = vc.capture_single_group(
+                    dataset, g_idx, int(args.frames), tag="m", timeout=90.0, shared=shared_cap
+                )
+                if directory is None:
+                    print(f"[capture] 第 {g_idx + 1}/{args.groups} 组未收到深度或内参，停止采集", file=sys.stderr)
+                    break
+                print(f"[capture] g{g_idx:02d}_m 有效 {(cap_m or {}).get('valid_ratio', 0)*100:.1f}% "
+                      f"重复性 {(cap_m or {}).get('repeatability_mm')} mm", flush=True)
+                row = _process_one_group(directory)
+                results.append(row)
+                ok_es, es_reason = row_passes_early_stop(row, args.preset, coarse_stage)
+                if ok_es:
+                    early_stopped = True
+                    early_stop_reason = es_reason
+                    print(f"[early-stop] 第 {len(results)}/{args.groups} 组已达高置信门槛 ({es_reason})，提前结束测量", flush=True)
+                    break
+                if g_idx + 1 < int(args.groups):
+                    time.sleep(0.5)
+        finally:
+            vc._close_shared_capture(shared_cap)
+        if not results:
+            print("采集失败：未获得任何有效深度组", file=sys.stderr)
+            return 2
+        print(f"采集完成：{dataset}（实采 {len(results)}/{args.groups} 组，early_stopped={early_stopped}）")
+        write_env_metadata(dataset, base_cam)
+    else:
+        capture = subprocess.run(
+            [sys.executable, "-u", str(REPO / "scripts" / "vision_capture.py"),
+             "--groups", str(args.groups), "--frames", str(args.frames), "--tag", "m",
+             "--out", str(dataset)], capture_output=True, text=True, timeout=600)
+        if "产物" not in (capture.stdout or ""):
+            print("采集失败：\n" + (capture.stdout or "")[-800:], file=sys.stderr)
+            return 2
+        print(f"采集完成：{dataset}")
+        write_env_metadata(dataset, base_cam)
+        for directory in sorted(dataset.glob("g*")):
+            if directory.is_dir():
+                results.append(_process_one_group(directory))
+
     good = [row for row in results if "pose_base" in row]
     if not good:
         print("所有组都没出位姿", file=sys.stderr)
         return 2
 
-    # 只统计"可信组"：位姿有效 + 对称解未判不可用。
-    # 退化组（例如只有两个可见面）的解本身是错的，若把它算进重复性，
-    # 会把一次本来合格的测量判成不合格（实测：3 组正解 0.1°，1 组退化把重复性拉到 3.9°）。
     credible_rows = [row for row in good if row_is_credible(row, coarse_stage)]
     dropped = len(good) - len(credible_rows)
-    # 粗观测两组即可；精观测优先三组，但【两组若能高度一致（≤1 mm / ≤0.5°）】也接受——
-    # 2026-11-13 实测：某些视角下会出现一组异常解，剩下两组差 0.1 mm / 0.039°，
-    # 这时因为"三组"这条数量要求把整批拒掉是不合理的（所有者指出）。
-    min_credible = 2
+    min_credible = 1 if (early_stopped or coarse_stage) else 2
     if len(credible_rows) < min_credible and prior_pose is not None and args.auto_release:
         # 冷启动：先验可能已经过时（工件被大幅移动），自动退回【无先验】重跑一次
         print("带先验失败（可能是工件已被移动）→ 自动退回无先验重试", file=sys.stderr)
@@ -502,7 +596,10 @@ def main() -> int:
             pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             pathlib.Path(args.out).write_text(json.dumps({
                 "stamp": stamp, "dataset": str(dataset), "stage": args.stage,
-                "groups": len(results), "verdict": "REFUSE",
+                "groups": len(results),
+        "groups_max": int(args.groups),
+        "early_stopped": bool(early_stopped),
+        "early_stop_reason": early_stop_reason, "verdict": "REFUSE",
                 "reasons": [summary_reason],
                 "coverage_median": round(float(np.median(
                     [r.get("pose_fitness", 0.0) for r in good])), 4) if good else 0.0,
@@ -512,19 +609,25 @@ def main() -> int:
 
     # 组间聚类：同一批里偶尔有一组落偏（实测 −45° 时 3 组里 1 组偏 4.3 mm，
     # 另外两组只差 0.3 mm）。取"最大的紧密簇"作为本批结果，偏出的组记为离群，
-    # 这比"最大两两差"稳健，也不会因为一组坏数据把整批判死。
+    # 若早停已由某组高置信触发且簇大小打平，优先取无翻转歧义且覆盖率最高的高置信簇。
     centres_all = np.array([row["pose_base"]["centre_mm"] for row in credible_rows])
-    cluster_ids = []
-    for index in range(len(centres_all)):
+    cluster_scores = []
+    for index, row in enumerate(credible_rows):
         close = np.linalg.norm(centres_all - centres_all[index], axis=1) <= args.cluster_tol_mm
-        cluster_ids.append(int(close.sum()))
-    best_cluster = int(np.argmax(cluster_ids))
+        no_ambig = 0 if (row.get("symmetry_check") or {}).get("ambiguous") else 1
+        fit_sc = float(row.get("pose_fitness") or 0.0)
+        cluster_scores.append((int(close.sum()), no_ambig, fit_sc))
+    best_cluster = int(max(range(len(cluster_scores)), key=lambda i: cluster_scores[i]))
     keep = np.linalg.norm(centres_all - centres_all[best_cluster], axis=1) <= args.cluster_tol_mm
     outliers = [row["group"] for row, kept in zip(credible_rows, keep) if not kept]
     if outliers:
         print(f"离群组（>{args.cluster_tol_mm:.0f} mm，已剔除）：{outliers}")
     credible_rows = [row for row, kept in zip(credible_rows, keep) if kept]
-    need_cluster = 1 if coarse_stage else 2
+    if early_stopped and len(credible_rows) > 1:
+        clean_rows = [r for r in credible_rows if not (r.get("symmetry_check") or {}).get("ambiguous")]
+        if clean_rows:
+            credible_rows = clean_rows
+    need_cluster = 1 if (coarse_stage or early_stopped) else 2
     if len(credible_rows) < need_cluster:
         print(f"紧密簇不足 {need_cluster} 组，无法给出一致位姿", file=sys.stderr)
         return 2
@@ -543,9 +646,8 @@ def main() -> int:
 
     verdict = "OK"
     reasons = []
-    # 2026-12-15 所有者：粗观测只是给精观测提供先验，不要卡在细节上 → 1 组即可；
-    # 精观测仍要求全部组出位姿（扶手间隙每侧只有 2 mm，必须严格）。
-    need_groups = 1 if coarse_stage else args.groups
+    # 2026-12-22 所有者：--groups 改为最大重试上限，首组高置信早停时只需 1 组即合格。
+    need_groups = 1 if (coarse_stage or early_stopped) else args.groups
     if len(good) < need_groups:
         verdict = "REFUSE"
         reasons.append(f"只有 {len(good)}/{need_groups} 组出位姿")
@@ -578,7 +680,7 @@ def main() -> int:
         # 0.90–0.95：放行但标记"低覆盖"，提醒下游别把它当 1 mm 级证据链最强的那一档
         low_coverage = True
         reasons.append(f"低覆盖：{coverage:.3f} < {MIN_COVERAGE}（可接受但证据偏弱）")
-    if ambiguous:
+    if ambiguous and not coarse_stage:
         verdict = "REFUSE"
         reasons.append(f"{ambiguous} 组存在翻转歧义")
     if translation_spread > max_translation:
@@ -606,6 +708,9 @@ def main() -> int:
         "stamp": stamp,
         "dataset": str(dataset),
         "groups": len(results),
+        "groups_max": int(args.groups),
+        "early_stopped": bool(early_stopped),
+        "early_stop_reason": early_stop_reason,
         # ⚠ 这是**模板包围盒中心**在世界系的位置，不是模板原点。
         # 下游若需要 slot_origin（模板原点在顶面角点），必须用下面 pose_base_template，
         # 不要用"中心 − 模板中心"反算——两种中心定义差 28.8/47.7 mm（2026-11-26 实测）。

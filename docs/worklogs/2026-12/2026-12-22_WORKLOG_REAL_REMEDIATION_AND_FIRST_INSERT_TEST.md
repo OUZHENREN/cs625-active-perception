@@ -1,6 +1,6 @@
 # 工作日志：真机首轮柔顺试插、故障深查与全链路七模块深度整改
 
-> 类型：WORKLOG｜日期：2026-12-22｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`）｜硬件：上午完成真机首轮 `220 mm` 入口试插实测（12:59–13:51），下午关闭全部真机驱动后离线完成七模块整改、C++17 重编与全量回归测试
+> 类型：WORKLOG｜日期：2026-12-22｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`）｜硬件：上午完成首轮 `220 mm` 入口试插实测（12:59–13:51），下午完成第二次真机实验推进至 `407 mm`（15:48–19:00），晚间关驱动后离线完成六模块重构、24 核实滞后 `B` 优化与 3 种子 `C_RL_v3` 训练、OpenMP C++17 ICP 与无站位全局 NBV 升级及全量回归测试
 
 ## 09:00 阶段 1：真机 125 Hz 力控闭环、C++17 平滑执行器与经验黄金锥主动 NBV 上线
 
@@ -56,9 +56,41 @@
    - 升级 `scripts/calibrate_overhead_usb.py` 支持双相机棋盘格 6-DOF `SE(3)` 外参 + 桌面/中平面/顶面三层单应性导出与 `0° / 30° / 46.8°` 倾斜自检：实测 `46.8°` 倾角下传统桌面单应性视差 **`269.1 mm`**，经中平面初值 + 3D 竖直盒投影凸包 IoU 拟合降至 **`2.86 mm / 1.50°`（IoU 0.984）**；
    - 升级 C++17 `src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp`（背景差分前景 + 3D 竖直盒两遍 IoU 拟合 + 发布 `/overhead_usb/image_raw` 与 `/overhead_usb/corridor_obstacle`），重编 `cs625_motion_adapter` 与 `cs625_sensor_adapter` 均零错误通过（`test_admittance_cpp p50=0.121 µs`、`test_kwr75_protocol_cpp 1.64 ms`）。
 
+## 15:48 阶段 4：第二次真机全流程实测推进至 `407 mm`（15:48–19:00）
+
+- **现场实测成果（新增归档 13 次真机实验至 `~/cs625_experiment_archive`）**：
+  - 宽范围大偏角移件下验证了粗测 → 黄金锥主动 NBV → 精测 → 抓取 → 四段圆角连贯抬升转运 → 125 Hz 柔顺插装全链条，真机实插深度由上午 `97 mm` 一举推进至 **`407 mm`（零硬碰、全程 `|M_raw| ≤ 17.5 N·m`）**；
+  - 采集到 4 次独立低阻力真机实插轨迹（`165708 / 170404 / 171638 / 183142`），发现在 `225 mm` 上滚轮区 4 次轨迹自发走出高度一致的非线性绕让（`dx ≈ -4.20 mm`、`tilt ≈ -11.35°`，4 次间散布仅 `0.04–0.30 mm`）；
+  - 实采 `1,948` 帧 `0° / -9.5° / -14.0°` 多姿态真机力矩，定位出原理论重力质心在 `-14°` 处存在 `-1.55 N·m` 偏置，同时暴露出最后两次调软 `B_rz=20` 在真机 `0.25 s` 伺服滞后 + `32 Hz` KWR75 刷新下引发 `Mz↔Rz` 乒乓振荡、旧基线插槽对比误停、腕部测量未早停以及真机力传感离线时 Web HMI 仍显示残影曲线等问题。
+
+## 19:30 阶段 5：晚间六模块重构、24 核实滞后 `B` + `C_RL_v3` 训练、OpenMP C++17 ICP 与全局 NBV 升级（零真机运动）
+
+关闭全部真机驱动后，基于下午 13 次真机日志与 4 次低阻轨迹完成六模块彻底重构（剔除临时补丁、回归 `common.yaml` 单一配置源）：
+
+1. **实滞后 MuJoCo 孪生、真机重力辨识与非线性 $C^2$ 样条**：
+   - 将 `1,948` 帧最小二乘辨识质心（`15.747 kg, [-0.050, -0.006, 0.083] m`，`-14°` 残差由 `-1.55` 降至 `+0.16 N·m`）、4 次真机轨提取的 10 节点 $C^2$ PCHIP `slot_frame` 样条（`s=0` 严格锚定实时 `pre_insert`、`225 mm` 顺滑绕让 `-4.20 mm/-11.35°`）、接触感知三档进给（`12 / 8 / 2.8 mm/s`）与统一 `480 min` 插槽有效窗收口至 `config/tasks/common.yaml:insert_admittance`，并同步至 `sim_mujoco/force_control_core.py`、`src/cs625_motion_adapter/include/cs625_motion_adapter/admittance_math.hpp` 与重构后的 `scripts/real_roller_admittance_insert.py`；
+   - 在 `sim_mujoco/rl_variable_damping.py` 注入 `0.18–0.28 s` 一阶伺服滞后 + `32–100 Hz` KWR75 ZOH + `±0.6°` 抓偏复现了下午 `soft_Brz20` 的 `Mz↔Rz` 乒乓（`1/6` 落座、`flips=4`、`Mraw max 82.91 N·m`）；
+   - Windows 串口桥 `/mnt/c/Users/Public/kwr75_stream.ps1` 节流间隔 `20→8 ms`（约 `80–125 Hz`，保留 `500 ms` 断流告警，`sha256=79cecd60f3396badb69c4741bc958d14567a97e9e37578e21447f1696b83ce8f`）；新增一键沿插入轨迹原路退槽工具 `scripts/retreat_from_insert_trace.py`（SIL 回放 `185924` `274.6→0.0 mm` 终态误差 `0.73 mm`）及 `scripts/calibrate_insert_from_force_trace.py --update-spline`。
+2. **24 核实滞后 `B` 参数优化与 3 种子 `17→16→5` `C_RL_v3` 训练（论文第 5.5 节归档至 `docs/evidence/thesis_mujoco_benchmarks_20261222/`）**：
+   - 24 核 14 代 `B` 优化找到实滞后过阻尼解：`B_xyz=(663.9, 494.5, 726.9)`、`K_xyz=(19.5, 19.5, 0.0)`、`B_rx=210.6`、`B_ry=34.9`、`B_rz=242.9`、`K_rx=36.3`、`K_ry=7.2`、`K_rz=20.4`（综合回报 `-98.93 → -79.32`，`flips=0`）；
+   - 24 核 3 种子（`6,912` 训练回合，`44.1 min`）训练升级版 `17→16→5`（373 参数，新增 `Rx/Rz` 独立阻尼轴 `alpha_rxz`）无源变阻尼策略 `C_RL_v3`（`sha256=4556a16d4bb7`），验证集回报由优化 `B` 的 `+12.33` 升至 `+21.26`（成功率 `100%`）；4 组独立 `N=30` 配对 CRN 评测结果如下（全量 `passivity_verified=True`）：
+     - 标准刚性铝：`B 30/30 (Mraw 13.26 N·m)` vs `C_RL_v3 30/30 (Mraw 12.99 N·m, max 15.86)`；
+     - 恶劣未知槽底 `±4 mm`：`B 29/30 (Fz 21.75 N, Mraw 14.50)` vs `C_RL_v3 29/30 (Fz 21.55 N, Mraw 14.11)`；
+     - 宽标定误差 `±5.5 mm/±2.5°`：`B 30/30 (Fx 15.13 N, Mraw 15.50)` vs `C_RL_v3 30/30 (Fx 14.48 N, Mraw 15.07)`；
+     - 真机滞后 `0.18–0.28 s / 32–100 Hz / ±0.6° Rx-Rz`：`B 29/30 (Fz 26.85 N, Fx 13.24 N, Mz 2.049 N·m, flips=0, Mraw max 18.39)` vs **`C_RL_v3 29/30 (Fz 23.87 N [-11.1%], Fx 11.10 N [-16.2%], Mz 1.839 N·m [-10.2%], flips=0, Mraw max 16.56 N·m 全程低于 17.5 N·m 保护线)`**；
+   - 真机脚本 `real_roller_admittance_insert.py --sil` 挂接新 10 节点样条与 `C_RL_v3`（`sha256=4556a16d4bb7`）在 `0.22 s` 伺服滞后下均 `SEATED`（`start_err=0.00 mm, max_lag=2.60–2.68 mm`）。
+3. **无站位全局拉丝铝 NBV、OpenMP C++17 ICP、流式早停与插槽滚动留存**：
+   - `sim_mujoco/nbv_perception.py` 与 `scripts/nbv_from_reference.py` 升级为全上半球拉丝铝主动 Fisher NBV（含互补 View-2 接口，不再依赖预教站位邻域），在 `±200 mm / ±45°` 125 点网格达到 **`125/125 (100.0%)`** 可达率（均时 `0.89 s`，View-2 抽测 `13/13`）；
+   - 新增进程内 OpenMP C++17 动态库 `libfast_cad_icp_capi.so`（`source=CAD→target=obs` + LM 信赖域阻尼 + `k=24` PCA 法向）并接入 `scripts/coarse_pose.py`（修复同解重复起点导致的 `handle_margin=0` 误判），在 `scripts/measure_object.py` 与 `scripts/vision_capture.py` 上线 `--early-stop` 流式高置信早停，在 `scripts/check_slot_reference.py` 上线 `--rolling-log` 物理工作区校验 + `slot_pose_history.jsonl` 滚动留存（不再因旧基线停机）；
+   - 离线回放下午 7 组真机实拍数据集（含远距粗测 `130059`、4 组工件精测、插槽精测 `160930`）：**7/7 全部 `OK` 且 7/7 触发早停**（工件精测 `1/3` 组仅 `7.4–9.4 s`，插槽精测 `1/2` 组仅 `3.87 s`），与 Open3D 位姿中位差 `0.00–0.51 mm`（插槽 `0.00 mm`）。
+4. **效率四杠杆、运维稳健性与 Web HMI 离线态防误导**：
+   - 落地 `pre_grasp`/`grasp` 提速、`gripper_init` 已就绪免重归零（省 `~22 s`）、`pre_grasp` 残留带件负载自动复位、`--reuse-slot-pose` 可选复用开关（默认关闭）、`start_real_stack.sh` 相机 3 次 ping 重试与 `ft_health_check.py --wait-s 10` 轻推倒计时；
+   - `cs625_hmi` 将 FT 超时收紧至 `1.2 s`，真机传感离线时 KPI 置 `--` 灰显、暂停伪水平示波并显示红色离线横幅，并在界面加入“复用本次插槽精测”与“沿插入轨迹安全退槽”快捷入口。
+5. **C++17 重编与全量验证**：
+   - 重编 `cs625_motion_adapter` 与 `cs625_target_perception`（保持 12 个 ROS 2 功能包），`test_admittance_cpp`（`p50=0.125 µs`）、`test_kwr75_protocol_cpp`（`2.89 ms/100k`）、`test_fast_cad_icp_cpp`（`4.46 ms`）、全部 `pytest` 单元/回归测试、`check_docs.py`、`contract_checks.py` 与 `--dry-run` 全部通过。
+
 ## 下一次真机验证顺序（尚未在物理硬件上复验）
 
-1. 开工拉起驱动与体检：`bash scripts/start_real_stack.sh` → `python3 scripts/ft_health_check.py --interactive-push`（确认两段式轻推回零通过、无冻结告警）；
-2. 入口 `220 mm` 真机实测：`B` → `C_RL`（`0.10 rad/s`，核对实际 FK 深度真正达到 `220 mm`、工件通过上滚轮无卡滞、`Σ|τ|` 峰值与 `|M_raw|` 裕度）；
-3. 入口验证通过后再跑全深 `444.6 mm` 落座转正，并用 `scripts/calibrate_insert_from_force_trace.py` 导出 20 Hz 反向标定结果；
-4. 大范围移件（`±150..200 mm / ±30..45°`）验证远件粗测 + 两阶段黄金锥 NBV；USB 相机到货后用 `calibrate_overhead_usb.py --mode dual-cam-board` 一次标定接入。
+1. 开工拉起驱动与体检：`bash scripts/start_real_stack.sh` → `python3 scripts/ft_health_check.py --interactive-push --wait-s 10`（确认 `~80–125 Hz` 刷新、两段轻推回零通过，同时在 Web HMI 确认离线灰显与上线实时切换正常）；
+2. 空载全流程验证新感知与效率链路：观察 `--early-stop`（工件 1–2 组 / 插槽 1 组早停）、`--rolling-log` 滚动留存、无站位全局拉丝铝 NBV 及 `gripper_init` 跳过与提速后的抓取转运节拍；
+3. 带件 `444.6 mm` 完整插装实测：先跑优化 `B` + 10 节点 $C^2$ 样条（若中途异常即刻用 `retreat_from_insert_trace.py --execute` 安全原路退槽），确认 `407→445 mm` 过底与纯转正落座后，再切换 `C_RL_v3`（`sha256=4556a16d4bb7`）做同工况实机对比并留档论文数据。

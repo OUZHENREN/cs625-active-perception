@@ -214,6 +214,21 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/gripper_delayed_close.py", "--delay", "20", "--width", "0", "--unlock"],
         "hint": "倒计时 20 s 后闭合至 0 mm（用于单人取出卡滞工件）",
     },
+    "retreat_from_insert_trace": {
+        "label": "沿插入轨迹安全退槽",
+        "group": "quick",
+        "moves_robot": True,
+        "confirm_needed": True,
+        "cmd": [sys.executable, "scripts/retreat_from_insert_trace.py", "--execute"],
+        "hint": "读取最近一次插装柔顺轨迹逆向平滑退回 pre_insert（含 16.5 N·m / 35 N 实时保护）",
+    },
+    "update_insert_spline_preview": {
+        "label": "力控样条反向标定预览",
+        "group": "maint",
+        "moves_robot": False,
+        "cmd": [sys.executable, "scripts/calibrate_insert_from_force_trace.py", "--update-spline"],
+        "hint": "从实测零阻力轨迹提取 slot_frame 非线性样条节点（只读预览，不改配置）",
+    },
     "ft_latency_dry": {
         "label": "力控延迟探针（干跑）",
         "group": "maint",

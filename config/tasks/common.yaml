@@ -859,20 +859,64 @@ insert_guard:
   force_guard_fz_n: 15.0     # |ΔFz| 上限（N，世界系近似下压方向）
   force_guard_hold: 2        # 连续确认采样数
 
-# 插入段力控（2026-12-18 所有者决定：纯位置控制成功率极低）
-# 由 run_pick_and_place 的 insert 阶段调用 scripts/force_control_admittance.py：
-# 先找接触、再按目标轴向力增量下压；每一步 20 µm、每步重新规划。
+# 插入段力控（唯一权威配置源：Python 真机/仿真 + C++17 导纳核心 + 反向标定共用）
 insert_admittance:
   enabled: true
-  target_n: 5.0          # 目标 ΔFz（相对自由悬垂基线）
-  max_depth_mm: 30.0     # 旧版单轴回退下压量上限
+  target_n: 5.0                  # 目标 ΔFz（相对自由悬垂基线）
+  max_depth_mm: 30.0             # 旧版单轴回退下压量上限
   deadband_n: 0.3
   payload_profile: workpiece
-  # 2026-12-22 真机首测后口径：pre_insert 直接对齐全程 -10° 导槽延伸线（451.5 mm / ΔZ=444.6 mm），
-  # 消除旧版 +100 mm 竖直折点在槽口偏进 +13.8 mm 顶撞上滚轮的问题；正值沿传感器 +X（世界 -X）再额外远离上滚轮。
+  # 实时插槽测量有效窗（统一 run_pick_and_place / real_roller_admittance_insert，避免 120 min 静默回退跳变）
+  slot_latest_max_age_min: 480.0
+  # 2026-12-22 1,948 帧真机多姿态（0°/-9.5°/-14.0°）最小二乘辨识重力质心（-14° 残差由 -1.55 降至 +0.16 N·m）
+  mass_below_ft_workpiece_kg: 15.747
+  cog_sensor_workpiece_m: [-0.050, -0.006, 0.083]
+  mass_below_ft_empty_kg: 6.353
+  cog_sensor_empty_m: [0.0035, 0.0017, 0.0685]
+  # 入口固定基准倾角（s=0 锚定实时 slot_origin 派生的 pre_insert，起动误差 0.00 mm）
+  entry_tilt_deg: -9.5
   entry_sensor_x_offset_m: 0.0
-  air_feed_mm_s: 5.0     # 前 100 mm 无接触空程进给 (mm/s)
-  slot_feed_mm_s: 3.0    # 入槽滚轮段标称进给 (mm/s)
+  # 接触感知自适应三档进给（无阻力巡航提速，遇阻或深段 >=370 mm 立即平滑降至慢速柔顺）
+  air_lead_depth_mm: 100.0
+  air_feed_mm_s: 12.0            # 0-100 mm 无接触空程进给 (mm/s)
+  slot_cruise_feed_mm_s: 8.0     # 100-370 mm 槽内零阻力巡航进给 (|F|<5 N & |M|<1.5 N·m)
+  slot_feed_mm_s: 2.8            # 接触区或 >=370 mm 深段慢速进给 (mm/s)
+  contact_slow_force_n: 5.0
+  contact_slow_moment_nm: 1.5
+  deep_slow_depth_mm: 370.0
+  straighten_duration_s: 12.0    # 槽底绕双滚轮轴纯转正时长 (s)
+  # 真机 6-DOF 导纳参数（同步 24 核实滞后 MuJoCo 优化 B 旋转/刚度解，保留实机惯量平动过阻尼裕度）
+  B_xyz: [2000.0, 2000.0, 726.9]
+  K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
+  B_rx: 210.6
+  K_rx: 36.3
+  B_ry: 60.0
+  K_ry: 7.2
+  B_rz: 242.9
+  K_rz: 20.4
+  deadband_f_n: 2.0
+  deadband_m_nm: 0.35
+  soft_relief_fx_n: 12.0
+  soft_relief_dm_nm: 3.5
+  soft_relief_m_raw_nm: 16.0
+  hard_m_raw_nm: 17.5
+  hard_delta_m_nm: 13.5
+  hard_delta_f_n: 55.0
+  in_slot_max_joint_speed_rad_s: 0.035
+  # 2026-12-22 4 次独立真机零阻力轨迹（0.04-0.29 mm 重复性）提取的 slot_frame 非线性 C2 标称样条：
+  # 每节点为 [depth_mm, dx_mm, dy_mm, tilt_deg]（相对实时 pre_insert 的 -9.5° 基准线），
+  # 0-165 mm 保持 0 偏移（锚定固定 pre_insert），225 mm 绕让上滚轮 -4.20 mm/-11.35°，400-445 mm 平滑汇入槽底袋。
+  nominal_spline_knots:
+    - [0.0, 0.00, 0.00, -9.50]
+    - [165.0, 0.00, 0.00, -9.50]
+    - [200.0, -2.21, 0.21, -9.90]
+    - [225.0, -4.20, 0.28, -11.35]
+    - [250.0, -3.43, 0.25, -11.55]
+    - [300.0, -2.00, 0.45, -11.55]
+    - [350.0, -0.61, 0.40, -11.45]
+    - [375.0, -0.19, 0.31, -11.35]
+    - [400.0, 0.08, 0.30, -11.25]
+    - [445.0, 0.00, 0.15, -11.00]
 
 # 力控判据的唯一阈值表（2026-12-18）。所有状态的目标/通过/回退/ABORT 都从这里读，
 # 代码里不许再散落魔法数字。比例判据一律带噪声地板（传感器 40 min 漂 1.5 N）。

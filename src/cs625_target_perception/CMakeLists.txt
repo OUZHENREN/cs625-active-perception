@@ -11,6 +11,7 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(OpenMP)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(cs625_ap_interfaces REQUIRED)
@@ -47,11 +48,25 @@ target_include_directories(fast_cad_icp_cli PUBLIC
 )
 target_link_libraries(fast_cad_icp_cli Eigen3::Eigen)
 
+# C++17 in-process shared library (ctypes ABI) with OpenMP + cached obs KD-tree (~5 ms/call)
+add_library(fast_cad_icp_capi SHARED src/fast_cad_icp_capi.cpp)
+target_include_directories(fast_cad_icp_capi PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(fast_cad_icp_capi Eigen3::Eigen)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(fast_cad_icp_capi OpenMP::OpenMP_CXX)
+endif()
+
 install(TARGETS
   fast_cad_icp_node
   test_fast_cad_icp_cpp
   fast_cad_icp_cli
   DESTINATION lib/${PROJECT_NAME}
+)
+install(TARGETS
+  fast_cad_icp_capi
+  LIBRARY DESTINATION lib
 )
 install(DIRECTORY include/ DESTINATION include)
 

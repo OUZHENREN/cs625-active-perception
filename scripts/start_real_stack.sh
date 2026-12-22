@@ -296,8 +296,16 @@ if [ "$WITH_CAMERA" = "1" ]; then
       echo "[开工] CS625_CAMERA_IP 未设置（写进 ~/.cs625_local.env）；无法启动相机"
       exit 5
     fi
-    if ! ping -c1 -W2 "$CAMERA_IP" >/dev/null 2>&1; then
-      echo "[开工] 相机不可达：$CAMERA_IP"
+    CAM_PING_OK=0
+    for _try in 1 2 3; do
+      if ping -c1 -W2 "$CAMERA_IP" >/dev/null 2>&1; then
+        CAM_PING_OK=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$CAM_PING_OK" != "1" ]; then
+      echo "[开工] 相机不可达（重试 3 次失败）：$CAMERA_IP"
       echo "        按顺序检查：相机电源 → 网线/交换机口 → ping -c3 $CAMERA_IP"
       exit 5
     fi

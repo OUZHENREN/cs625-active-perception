@@ -10,8 +10,8 @@ SRC = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "measure_object
 
 
 def test_coarse_accepts_a_single_group():
-    assert "need_groups = 1 if coarse_stage else args.groups" in SRC
-    assert "need_cluster = 1 if coarse_stage else 2" in SRC
+    assert "need_groups = 1 if (coarse_stage or early_stopped) else args.groups" in SRC
+    assert "need_cluster = 1 if (coarse_stage or early_stopped) else 2" in SRC
 
 
 def test_coarse_coverage_and_spread_are_relaxed():

@@ -260,11 +260,27 @@ def predict_view_visibility_and_fisher(
 
     cos_v = cos_inc[valid_inc]
     dist_v = dist[valid_inc]
-    # Coaxial metallic glare dropout model: within 13 deg of normal, effective weight drops to 0.15!
-    glare_weight = np.where(cos_v >= cos_glare, 0.15, 1.0)
-    # Distance + incidence precision weighting (real PS800-E1 structured-light working distance peaks ~0.62-0.72 m;
-    # avoids driving into <0.55 m stereo dead-zone/FOV clipping while still penalizing far range!)
-    range_quality = np.exp(-((dist_v - 0.65) / 0.30) ** 2)
+    inc_deg_v = np.degrees(np.arccos(np.clip(cos_v, 0.0, 1.0)))
+    # Calibrated PS800-E1 brushed-aluminum incidence survival curve (from 11 real verified stations):
+    #   - <32 deg: severe coaxial specular glare dropout (0.15)
+    #   - 32..42 deg: linear transition 0.15 -> 1.00
+    #   - 42..60.5 deg: optimal brushed-aluminum tri-face window (1.00)
+    #   - 60.5..72 deg: grazing structured-light dropout ramp 1.00 -> 0.12
+    glare_weight = np.where(
+        inc_deg_v < 32.0,
+        0.15,
+        np.where(
+            inc_deg_v < 42.0,
+            0.15 + 0.85 * ((inc_deg_v - 32.0) / 10.0),
+            np.where(
+                inc_deg_v <= 60.5,
+                1.0,
+                np.clip(1.0 - 0.88 * ((inc_deg_v - 60.5) / 11.5), 0.12, 1.0),
+            ),
+        ),
+    )
+    # PS800-E1 calibrated optimal working distance peaks at 0.748 m (real verified band 0.69-0.84 m)
+    range_quality = np.exp(-((dist_v - 0.748) / 0.24) ** 2)
     geom_weight = np.clip(cos_v, 0.15, 1.0) * range_quality
     # Strongly reward newly observed surfaces (complementary side edges & opposite handle!) over redundant re-observation
     novelty_weight = np.where(covered_mask[vis_idx], 0.20, 1.0) if covered_mask is not None else 1.0

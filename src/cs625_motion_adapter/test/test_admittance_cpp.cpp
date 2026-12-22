@@ -206,6 +206,30 @@ int main() {
     CS625_REQUIRE(rv_z.z() > 0.002);
   }
 
+  // 6c. Monotone C2 PCHIP spline + contact-aware 3-tier feed + 4-axis damping step_multi
+  {
+    PivotAdmittanceConfig scfg;
+    scfg.entry_tilt_deg = -9.5;
+    scfg.air_feed_m_s = 0.012;
+    scfg.slot_cruise_feed_m_s = 0.008;
+    scfg.nominal_feed_m_s = 0.0028;
+    scfg.nominal_spline_knots = {
+        {0.0, 0.0, 0.0, -9.5},
+        {225.0, -4.3, 0.1, -9.85},
+        {444.6, 0.0, 0.0, -9.5},
+    };
+    PivotAdmittanceCore sctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                              Vec3(1.159, -0.044, 0.310), str_rot, scfg);
+    double dx0 = 9.0, dy0 = 9.0, t0 = 0.0;
+    sctrl.eval_nominal_spline(0.0, dx0, dy0, t0);
+    CS625_REQUIRE(std::abs(dx0) < 1e-9 && std::abs(t0 - (-9.5)) < 1e-6);
+    double dxm = 0.0, dym = 0.0, tm = 0.0;
+    sctrl.eval_nominal_spline(0.225, dxm, dym, tm);
+    CS625_REQUIRE(std::abs(dxm - (-0.0043)) < 1e-5 && std::abs(tm - (-9.85)) < 1e-4);
+    auto out_free = sctrl.step_multi(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0, 1.0, 1.0, 1.4, 1.0);
+    CS625_REQUIRE(out_free.depth_m > 0.0002);  // Free-air 12 mm/s feed advances smoothly
+  }
+
   Vec6 ext; ext << 3.0, -2.5, 4.0, 0.1, 0.6, 0.0;
   std::vector<double> us;
   us.reserve(10000);

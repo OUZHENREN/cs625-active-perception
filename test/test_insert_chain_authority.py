@@ -35,12 +35,12 @@ sys.path.insert(0, str(ROOT / "scripts" / "teaching"))
 import pose_math as pm                 # noqa: E402
 
 
-def _manual_chain(slot_xyz, slot_quat):
-    """按 2026-12-22 全程 -10° 导槽延伸线口径手算对照（451.46 mm 沿 -10° 轴反推，无竖直折点）。"""
+def _manual_chain(slot_xyz, slot_quat, entry_tilt_deg=-9.5):
+    """按 2026-12-22 权威 entry_tilt_deg 全程导槽延伸线口径手算对照（沿倾斜轴反推，无竖直折点）。"""
     import math
     flat, tilted, _pre_legacy = pm.insert_from_slot(slot_xyz, slot_quat,
-                                                    tilt_deg=-10.0, extra_height_m=0.0)
-    stroke_along_axis = 0.4446 / math.cos(math.radians(10.0))
+                                                    tilt_deg=entry_tilt_deg, extra_height_m=0.0)
+    stroke_along_axis = 0.4446 / math.cos(math.radians(abs(entry_tilt_deg)))
     pre = pm.to_pose(pm.translation(pm.to_matrix(tilted[0], tilted[1]), 0.0, 0.0, -stroke_along_axis))
     return (
         np.asarray(pre[0], float),
@@ -81,7 +81,8 @@ def test_live_slot_measurement_wins_over_static_config(monkeypatch):
     live_quat = list(cfg["slot_origin_q"])
     monkeypatch.setattr(rpp, "latest_slot_pose", lambda: (live_slot, live_quat, "live test"))
     chain = rpp.reference_insert_chain()
-    exp_pre, exp_ins, exp_str = _manual_chain(live_slot, live_quat)
+    entry_tilt = float((cfg.get("insert_admittance") or {}).get("entry_tilt_deg", -10.0))
+    exp_pre, exp_ins, exp_str = _manual_chain(live_slot, live_quat, entry_tilt_deg=entry_tilt)
     assert np.allclose(np.asarray(chain["pre_insert"][0], float), exp_pre, atol=1e-6)
     assert np.allclose(np.asarray(chain["insert"][0], float), exp_ins, atol=1e-6)
     assert np.allclose(np.asarray(chain["straighten"][0], float), exp_str, atol=1e-6)

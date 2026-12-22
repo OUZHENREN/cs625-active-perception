@@ -591,31 +591,113 @@ inline const char* hmi_force_state_name(ContactState s) {
   return "APPROACH";
 }
 
+struct NominalSplineKnot {
+  double depth_mm = 0.0;
+  double dx_mm = 0.0;
+  double dy_mm = 0.0;
+  double tilt_deg = -10.0;
+};
+
+// Monotone Fritsch-Carlson cubic Hermite (PCHIP) 1D interpolator matching scipy.interpolate.PchipInterpolator.
+class Pchip1D {
+ public:
+  void build(const std::vector<double>& x, const std::vector<double>& y) {
+    x_ = x;
+    y_ = y;
+    const size_t n = x_.size();
+    d_.assign(n, 0.0);
+    if (n < 2) return;
+    if (n == 2) {
+      const double s = (y_[1] - y_[0]) / std::max(x_[1] - x_[0], 1e-12);
+      d_[0] = d_[1] = s;
+      return;
+    }
+    std::vector<double> h(n - 1), delta(n - 1);
+    for (size_t k = 0; k + 1 < n; ++k) {
+      h[k] = x_[k + 1] - x_[k];
+      delta[k] = (y_[k + 1] - y_[k]) / std::max(h[k], 1e-12);
+    }
+    for (size_t k = 1; k + 1 < n; ++k) {
+      if (delta[k - 1] * delta[k] <= 0.0) {
+        d_[k] = 0.0;
+      } else {
+        const double w1 = 2.0 * h[k] + h[k - 1];
+        const double w2 = h[k] + 2.0 * h[k - 1];
+        d_[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k]);
+      }
+    }
+    auto end_slope = [](double h0, double h1, double m0, double m1) {
+      double d = ((2.0 * h0 + h1) * m0 - h0 * m1) / std::max(h0 + h1, 1e-12);
+      if (d * m0 <= 0.0) return 0.0;
+      if (m0 * m1 <= 0.0 && std::abs(d) > 3.0 * std::abs(m0)) return 3.0 * m0;
+      return d;
+    };
+    d_[0] = end_slope(h[0], h[1], delta[0], delta[1]);
+    d_[n - 1] = end_slope(h[n - 2], h[n - 3], delta[n - 2], delta[n - 3]);
+  }
+
+  bool empty() const { return x_.size() < 2; }
+
+  double eval(double xq) const {
+    if (x_.empty()) return 0.0;
+    if (x_.size() == 1 || xq <= x_.front()) return y_.front();
+    if (xq >= x_.back()) return y_.back();
+    auto it = std::upper_bound(x_.begin(), x_.end(), xq);
+    size_t hi = static_cast<size_t>(std::distance(x_.begin(), it));
+    if (hi == 0) hi = 1;
+    if (hi >= x_.size()) hi = x_.size() - 1;
+    const size_t lo = hi - 1;
+    const double h = std::max(x_[hi] - x_[lo], 1e-12);
+    const double t = (xq - x_[lo]) / h;
+    const double t2 = t * t;
+    const double t3 = t2 * t;
+    const double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    const double h10 = t3 - 2.0 * t2 + t;
+    const double h01 = -2.0 * t3 + 3.0 * t2;
+    const double h11 = t3 - t2;
+    return h00 * y_[lo] + h10 * h * d_[lo] + h01 * y_[hi] + h11 * h * d_[hi];
+  }
+
+ private:
+  std::vector<double> x_;
+  std::vector<double> y_;
+  std::vector<double> d_;
+};
+
 struct PivotAdmittanceConfig {
   double stroke_m = 0.4446;
   double entry_tilt_deg = -10.0;
   double bottom_play_tilt_deg = -1.5;
   double nominal_feed_m_s = 0.005;   // real-safe 5 mm/s default
+  double air_lead_depth_m = 0.100;   // free-air lead-in above slot mouth (0..100 mm)
+  double air_feed_m_s = 0.0;         // optional faster free-air feed (0.0 = use nominal_feed_m_s)
+  double slot_cruise_feed_m_s = 0.0; // optional zero-resistance in-slot cruise feed (0.0 = disabled)
+  double contact_slow_force_n = 5.0;
+  double contact_slow_moment_nm = 1.5;
+  double deep_slow_depth_m = 0.370;
+  double max_feed_accel_m_s2 = 0.025;
+  double bottom_search_feed_m_s = 0.0055;
+  std::vector<NominalSplineKnot> nominal_spline_knots;
   Vec3 M_xyz{8.0, 8.0, 10.0};
-  Vec3 B_xyz{450.0, 380.0, 500.0};
-  Vec3 K_xyz{0.0, 0.0, 0.0};         // K_z = 0 strictly; K_lat = 0 optimal from MuJoCo N=30 ablation!
+  Vec3 B_xyz{663.9, 494.5, 726.9};
+  Vec3 K_xyz{19.5, 19.5, 0.0};       // 24-core real-lag optimized B; K_z = 0 strictly!
   double M_rx = 3.0;
-  double B_rx = 160.0;
-  double K_rx = 35.0;
+  double B_rx = 210.6;
+  double K_rx = 36.3;
   double max_corr_rx_deg = 1.2;
   double M_ry = 0.45;
-  double B_ry = 18.0;
-  double K_ry = 12.0;
+  double B_ry = 34.9;
+  double K_ry = 7.2;
   double M_rz = 2.0;
-  double B_rz = 90.0;
-  double K_rz = 25.0;
-  double max_corr_rz_deg = 1.5;
+  double B_rz = 242.9;
+  double K_rz = 20.4;
+  double max_corr_rz_deg = 1.8;
   double desired_fz_n = 6.0;
   double deadband_f_n = 1.8;
   double deadband_m_nm = 0.25;
-  double max_corr_x_m = 0.0035;      // +3.5 mm max +X into back datum (prevents overshoot into vertical back wall!)
-  double max_corr_x_neg_m = 0.011;   // -11 mm max -X away from vertical back wall
-  double max_corr_y_m = 0.008;
+  double max_corr_x_m = 0.014;       // +14 mm max +X compliance (absorbs slot pitch bottom shift)
+  double max_corr_x_neg_m = 0.018;   // -18 mm max -X away from vertical back wall
+  double max_corr_y_m = 0.0085;
   double max_corr_ry_deg = 5.0;
   double bottom_fz_trigger_n = 13.0;
   double bottom_depth_min_m = 0.432;
@@ -661,6 +743,8 @@ class PivotAdmittanceCore {
     T_piv_tcp_ = Mat4::Identity();
     T_piv_tcp_.block<3, 1>(0, 3) = -cfg_.tcp_to_pivot_m;
     tilt_deg_ = cfg_.entry_tilt_deg;
+    smooth_base_feed_ = (cfg_.air_feed_m_s > 0.0) ? cfg_.air_feed_m_s : cfg_.nominal_feed_m_s;
+    build_spline_from_config();
   }
 
   void update_slot_reference(const Vec3& slot_pos, const Mat3& slot_rot,
@@ -671,9 +755,23 @@ class PivotAdmittanceCore {
     str_tcp_rot_ = str_tcp_rot;
   }
 
-  double nominal_tilt_deg(double /*depth_m*/) const {
-    // True -10.0 deg inclined baseline insertion (matches common.yaml pre_insert -> insert & Manual §23 ⑤)
-    return cfg_.entry_tilt_deg;
+  void eval_nominal_spline(double depth_m, double& dx_m, double& dy_m, double& tilt_deg) const {
+    if (spline_dx_.empty()) {
+      dx_m = 0.0;
+      dy_m = 0.0;
+      tilt_deg = cfg_.entry_tilt_deg;
+      return;
+    }
+    const double d_mm = depth_m * 1000.0;
+    dx_m = spline_dx_.eval(d_mm) / 1000.0;
+    dy_m = spline_dy_.eval(d_mm) / 1000.0;
+    tilt_deg = spline_tilt_.eval(d_mm);
+  }
+
+  double nominal_tilt_deg(double depth_m) const {
+    double dx_m = 0.0, dy_m = 0.0, t_deg = cfg_.entry_tilt_deg;
+    eval_nominal_spline(depth_m, dx_m, dy_m, t_deg);
+    return t_deg;
   }
 
   double max_rotational_play_deg(double depth_m) const {
@@ -686,6 +784,18 @@ class PivotAdmittanceCore {
                              const Mat3& R_world_sensor,
                              double dt,
                              double damping_scale = 1.0) {
+    return step_multi(ext_wrench_sensor, R_world_sensor, dt,
+                      damping_scale, damping_scale, damping_scale, damping_scale, 1.0);
+  }
+
+  PivotAdmittanceOutput step_multi(const Vec6& ext_wrench_sensor,
+                                   const Mat3& R_world_sensor,
+                                   double dt,
+                                   double alpha_xy,
+                                   double alpha_z,
+                                   double alpha_ry,
+                                   double alpha_rxz,
+                                   double beta_feed = 1.0) {
     const Vec6 w_piv = transport_wrench_to_pivot(ext_wrench_sensor);
     const Vec3 f_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.head<3>());
     const Vec3 m_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.tail<3>());
@@ -715,7 +825,11 @@ class PivotAdmittanceCore {
       return out;
     }
 
-    const double alpha_b = std::clamp(damping_scale, 0.35, 3.00);
+    const double a_xy = std::clamp(alpha_xy, 0.35, 3.00);
+    const double a_z = std::clamp(alpha_z, 0.35, 3.00);
+    const double a_ry = std::clamp(alpha_ry, 0.35, 3.00);
+    const double a_rxz = std::clamp(alpha_rxz, 0.35, 3.00);
+    const double b_feed = std::clamp(beta_feed, 0.35, 1.35);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
     const double fy = deadband(f_slot.y(), cfg_.deadband_f_n);
     const double mx = deadband(m_slot.x(), cfg_.deadband_m_nm);
@@ -731,8 +845,8 @@ class PivotAdmittanceCore {
     } else {
       const double fn_x = blend * fx - cfg_.K_xyz.x() * e_xyz_.x();
       const double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
-      const double bx_e = cfg_.B_xyz.x() * alpha_b;
-      const double by_e = cfg_.B_xyz.y() * alpha_b;
+      const double bx_e = cfg_.B_xyz.x() * a_xy;
+      const double by_e = cfg_.B_xyz.y() * a_xy;
       v_xyz_.x() = (v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
       v_xyz_.y() = (v_xyz_.y() + (fn_y / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
       v_xyz_.x() = std::clamp(v_xyz_.x(), -0.05, 0.05);
@@ -743,14 +857,14 @@ class PivotAdmittanceCore {
 
     const bool in_str = (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED);
     const double mn_rx = blend * mx - cfg_.K_rx * e_rx_;
-    const double brx_e = cfg_.B_rx * alpha_b * (in_str ? 1.6 : 1.0);
+    const double brx_e = cfg_.B_rx * a_rxz * (in_str ? 1.6 : 1.0);
     const double rx_v_cap = in_str ? 0.05 : 0.12;
     v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -rx_v_cap, rx_v_cap);
     const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
     e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
 
     const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
-    const double bry_e = cfg_.B_ry * alpha_b;
+    const double bry_e = cfg_.B_ry * a_ry;
     v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
     const double max_ry_rad = std::min(cfg_.max_corr_ry_deg, max_rotational_play_deg(depth_m_)) * RealSafetyLimits::kDegToRad;
     e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
@@ -759,7 +873,7 @@ class PivotAdmittanceCore {
       v_rz_ = 0.0;
     } else {
       const double mn_rz = blend * mz - cfg_.K_rz * e_rz_;
-      const double brz_e = cfg_.B_rz * alpha_b;
+      const double brz_e = cfg_.B_rz * a_rxz;
       v_rz_ = std::clamp((v_rz_ + (mn_rz / cfg_.M_rz) * dt) / (1.0 + (brz_e / cfg_.M_rz) * dt), -0.25, 0.25);
       const double max_rz_rad = cfg_.max_corr_rz_deg * RealSafetyLimits::kDegToRad;
       e_rz_ = std::clamp(e_rz_ + v_rz_ * dt, -max_rz_rad, max_rz_rad);
@@ -768,7 +882,7 @@ class PivotAdmittanceCore {
     // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
     auto step_axial_relief = [&]() {
       const double fz_err = deadband(f_slot.z() - cfg_.fz_seat_target_n, 2.5);
-      const double bz_e = cfg_.B_xyz.z() * alpha_b;
+      const double bz_e = cfg_.B_xyz.z() * a_z;
       const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
       v_xyz_.z() = std::clamp(vz_next, -0.008, 0.018);
       e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
@@ -798,19 +912,41 @@ class PivotAdmittanceCore {
       } else {
         bottom_hold_ = 0;
         const double f_res = std::max(0.0, fz_up - cfg_.desired_fz_n);
-        double base_feed = cfg_.nominal_feed_m_s;
-        if (depth_m_ >= cfg_.bottom_depth_min_m) {
-          base_feed = std::min(base_feed, 0.0095);
+        const double ext_m_mag = ext_wrench_sensor.tail<3>().norm();
+        double target_base_feed = cfg_.nominal_feed_m_s * b_feed;
+        if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m &&
+            f_mag < 4.0 && ext_m_mag < cfg_.contact_slow_moment_nm) {
+          target_base_feed = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
+        } else if (cfg_.slot_cruise_feed_m_s > 0.0 && depth_m_ < cfg_.deep_slow_depth_m &&
+                   f_mag < cfg_.contact_slow_force_n && ext_m_mag < cfg_.contact_slow_moment_nm) {
+          target_base_feed = cfg_.slot_cruise_feed_m_s * std::min(b_feed, 1.15);
         }
-        double feed = base_feed * std::max(0.05, 1.0 - f_res / 22.0);
+        double base_feed = target_base_feed;
+        if (cfg_.air_feed_m_s > 0.0 || cfg_.slot_cruise_feed_m_s > 0.0) {
+          if (target_base_feed < smooth_base_feed_) {
+            const double max_dec = std::max(0.06, 3.0 * cfg_.max_feed_accel_m_s2) * dt;
+            smooth_base_feed_ = std::max(target_base_feed, smooth_base_feed_ - max_dec);
+          } else {
+            const double max_inc = std::max(0.01, cfg_.max_feed_accel_m_s2) * dt;
+            smooth_base_feed_ = std::min(target_base_feed, smooth_base_feed_ + max_inc);
+          }
+          base_feed = smooth_base_feed_;
+        }
+        if (depth_m_ >= cfg_.bottom_depth_min_m - 0.007) {
+          base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.15));
+        }
+        const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
+        double feed = base_feed * std::max(0.05, 1.0 - f_res / denom);
         if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
         depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
       }
       // Anti-early-straighten interlock: keep tilt <= -6.5 deg until depth >= 432 mm so middle lugs clear upper rollers!
       const double max_allowed_tilt = (depth_m_ < cfg_.bottom_depth_min_m) ? -6.5 : 1.5;
+      const double nom_tilt = nominal_tilt_deg(depth_m_);
+      const double min_allowed_tilt = std::max(-14.5, std::min(cfg_.entry_tilt_deg, nom_tilt) - 2.5);
       tilt_deg_ = std::clamp(
-          nominal_tilt_deg(depth_m_) + e_ry_ / RealSafetyLimits::kDegToRad,
-          cfg_.entry_tilt_deg - 2.0, max_allowed_tilt);
+          nom_tilt + e_ry_ / RealSafetyLimits::kDegToRad,
+          min_allowed_tilt, max_allowed_tilt);
     } else if (state_ == ContactState::STRAIGHTEN) {
       step_axial_relief();
       if (straighten_progress_ < 1.0) {
@@ -863,13 +999,38 @@ class PivotAdmittanceCore {
     return std::copysign(std::abs(v) - db, v);
   }
 
+  void build_spline_from_config() {
+    if (cfg_.nominal_spline_knots.size() < 2) return;
+    auto knots = cfg_.nominal_spline_knots;
+    std::sort(knots.begin(), knots.end(),
+              [](const NominalSplineKnot& a, const NominalSplineKnot& b) { return a.depth_mm < b.depth_mm; });
+    std::vector<double> d, dx, dy, tl;
+    d.reserve(knots.size());
+    dx.reserve(knots.size());
+    dy.reserve(knots.size());
+    tl.reserve(knots.size());
+    for (const auto& k : knots) {
+      if (!d.empty() && k.depth_mm <= d.back()) return;
+      d.push_back(k.depth_mm);
+      dx.push_back(k.dx_mm);
+      dy.push_back(k.dy_mm);
+      tl.push_back(k.tilt_deg);
+    }
+    spline_dx_.build(d, dx);
+    spline_dy_.build(d, dy);
+    spline_tilt_.build(d, tl);
+    tilt_deg_ = spline_tilt_.eval(d.front());
+  }
+
   void compose_tcp(double depth_m, double tilt_deg, const Vec3& corr_slot,
                    double yaw_deg, double roll_deg, Vec3& pos_out, Mat3& rot_out) const {
     Mat4 T_base = Mat4::Identity();
     T_base.block<3, 3>(0, 0) = str_tcp_rot_;
     const double rem_z = cfg_.stroke_m - depth_m;
     const double rem_x = -std::max(0.0, rem_z) * std::tan(std::abs(cfg_.entry_tilt_deg) * RealSafetyLimits::kDegToRad);
-    Vec3 shift(rem_x + corr_slot.x(), corr_slot.y(), rem_z + corr_slot.z());
+    double nom_dx = 0.0, nom_dy = 0.0, nom_tilt_unused = 0.0;
+    eval_nominal_spline(depth_m, nom_dx, nom_dy, nom_tilt_unused);
+    Vec3 shift(rem_x + nom_dx + corr_slot.x(), nom_dy + corr_slot.y(), rem_z + corr_slot.z());
     T_base.block<3, 1>(0, 3) = str_tcp_pos_ + slot_rot_ * shift;
 
     Mat4 R_tilt = Mat4::Identity();
@@ -899,6 +1060,10 @@ class PivotAdmittanceCore {
   Mat3 str_tcp_rot_;
   Mat4 T_tcp_piv_;
   Mat4 T_piv_tcp_;
+  Pchip1D spline_dx_;
+  Pchip1D spline_dy_;
+  Pchip1D spline_tilt_;
+  double smooth_base_feed_ = 0.005;
 
   ContactState state_ = ContactState::FREE;
   double depth_m_ = 0.0;

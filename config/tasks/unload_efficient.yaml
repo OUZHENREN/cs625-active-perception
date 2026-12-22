@@ -99,11 +99,12 @@ phase_speeds:
     chunks: 1
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --observe-pose
-    workpiece_fine --groups 3 --frames 2 --out runtime/measurements/workpiece_latest.json
+    workpiece_fine --groups 3 --frames 2 --early-stop --out runtime/measurements/workpiece_latest.json
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
-    --groups 2 --frames 2 --out runtime/measurements/slot_coarse.json
+    --groups 2 --frames 2 --early-stop --out runtime/measurements/slot_coarse.json
   slot_fine: python3 scripts/measure_object.py --preset slot --observe-pose slot_fine
-    --stage fine --groups 2 --frames 2 --out runtime/measurements/slot_latest.json
+    --stage fine --groups 2 --frames 2 --early-stop --out runtime/measurements/slot_latest.json &&
+    python3 scripts/check_slot_reference.py --measurement runtime/measurements/slot_latest.json --rolling-log
   tables: none
 observe_settle_sec: 3.0
 environment_gate: measurement

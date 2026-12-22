@@ -132,6 +132,11 @@
               </select>
             </div>
 
+            <label class="check-row" style="margin:4px 0 6px;" title="当次插槽未动且 4 小时内已精测 OK 时可勾选跳过重复插槽拍摄；默认不勾选">
+              <input type="checkbox" id="chkReuseSlotPose" />
+              <span>复用本次插槽精测（跳过重复拍插槽）</span>
+            </label>
+
             <div class="btn-row">
               <button class="btn btn-sm" id="btnPhaseAll">全选</button>
               <button class="btn btn-sm" id="btnPhasePercept">仅感知</button>
@@ -324,7 +329,8 @@
         </div>
 
         <!-- 6-Axis KWR75 KPI Cards -->
-        <div class="kpi-grid-6">
+        <div class="offline-banner hidden" id="ftOfflineBanner">KWR75 传感器离线（无实时数据，请检查 COM7 / ft_sensor_node）</div>
+        <div class="kpi-grid-6" id="ftKpiGrid">
           <div class="kpi"><span class="lbl"><span>Fx (N)</span><span class="mono" id="pctFx">0%</span></span><span class="val mono" id="valFx">0.00</span><span class="muted mono" id="kgFx">0.00 kg</span></div>
           <div class="kpi"><span class="lbl"><span>Fy (N)</span><span class="mono" id="pctFy">0%</span></span><span class="val mono" id="valFy">0.00</span><span class="muted mono" id="kgFy">0.00 kg</span></div>
           <div class="kpi"><span class="lbl"><span>Fz (N)</span><span class="mono" id="pctFz">0%</span></span><span class="val mono" id="valFz">0.00</span><span class="muted mono" id="kgFz">0.00 kg</span></div>

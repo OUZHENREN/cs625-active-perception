@@ -470,14 +470,14 @@ def optimize_local_fisher_view(
 #   世界俯角 elev ∈ [37.8°, 42.7°] (中位 38.7°)
 #   三正交面入射角 inc(X/Y/Z) ∈ [46.2°, 61.7°] (避开 <32° 金属镜面反光 & >65° 第三面掠射)
 # ---------------------------------------------------------------------------
-GOLDEN_DIST_MIN_M = 0.68
-GOLDEN_DIST_MAX_M = 0.85
+GOLDEN_DIST_MIN_M = 0.69
+GOLDEN_DIST_MAX_M = 0.84
 GOLDEN_DIST_IDEAL_M = 0.748
-GOLDEN_ELEV_MIN_DEG = 34.0
-GOLDEN_ELEV_MAX_DEG = 45.0
+GOLDEN_ELEV_MIN_DEG = 35.0
+GOLDEN_ELEV_MAX_DEG = 42.5  # 11 站真机实测上限 42.7°，高于 43° 顶面偏陡、窄侧面易掠射丢面
 GOLDEN_ELEV_IDEAL_DEG = 39.0
-GOLDEN_INC_MIN_DEG = 32.0   # 拒绝 <32° 近垂直镜面反光空洞
-GOLDEN_INC_MAX_DEG = 65.0   # 拒绝 >65° 第三面掠射点云丢失
+GOLDEN_INC_MIN_DEG = 42.0   # 实测 11 站最小 46.2°，拉丝铝 <42° 易出现镜面反光空洞
+GOLDEN_INC_MAX_DEG = 60.5   # 实测 11 站稳定三面提取上限 ~61°，>61° 窄侧面 RANSAC 易丢第 3 面
 GOLDEN_INC_IDEAL_DEG = 54.7  # 等角三面 arccos(1/sqrt(3))
 # 11 个真机已验证站位在工件坐标系下的相机相对位置中位数 (p_cam_obj - obj_center_local)
 GOLDEN_REL_OBJ_MEDIAN = np.array([0.383, -0.443, -0.487], dtype=float)
@@ -610,13 +610,16 @@ def optimize_golden_cone_active_nbv(
     coarse_tcp: np.ndarray | None = None,
     coarse_quat: np.ndarray | None = None,
     max_wrist_deg: float = 45.0,
+    unconstrained_axis_obj: int | None = None,
     cell=None,
 ) -> dict:
-    """实拍经验黄金锥约束的主动 Fisher NBV（解除 200 mm 固定站位死锁，兼顾真实光学质量）。
+    """无站位全局上半球拉丝铝主动 Fisher NBV（Stage 1 全局半球预筛 → Stage 2 real_strict IK + 遮挡 Fisher → Stage 3 连续细化）。
 
-    以 11 个真机验证站位的中位相对位姿随当前工件位姿刚性变换为种子，在 PS800-E1 真机光学硬窗
-    （d∈[0.68,0.85]m、elev∈[34°,45°]、三面入射角 32°–65°、满视野留边）+ real_strict IK +
-    防翻腕（ΔJ5/6 ≤ max_wrist_deg）内搜索 D+E Fisher 信息增益最优的可达视角。
+    不再依赖固定站位邻域种子：在整个上半球 az∈[-180°,180°)、elev∈[34°,43°]、r∈[0.69,0.84] m 上
+    向量化预筛 PS800-E1 拉丝铝三正交面入射角（[42°,60.5°] 防反光/掠射）与满视野留边，对最优全局候选执行
+    MuJoCo real_strict IK + 防翻腕 + Z-buffer 遮挡感知 D+E Fisher 评分与局部连续细化；
+    当 ±200 mm / ±45° 极端角落在紧锥内无可直达解时自动切换 Stage B 宽锥兜底。
+    支持传入 unconstrained_axis_obj 执行闭环互补第二视角（View-2）增益最大化。
     """
     t0 = time.perf_counter()
     if str(REPO) not in sys.path:
@@ -639,15 +642,19 @@ def optimize_golden_cone_active_nbv(
     est_rot = np.asarray(cur_obj_pose[:3, :3], dtype=float).reshape(3, 3)
     target_center = (est_rot @ WORKPIECE_CENTER_LOCAL) + est_pos
 
-    rel_obj_seed = compute_empirical_golden_rel(views or {}, T_tcp_cam)
-    cam_seed_pos = target_center + est_rot @ rel_obj_seed
-    rel_w_seed = cam_seed_pos - target_center
-    r_seed = float(np.clip(np.linalg.norm(rel_w_seed), GOLDEN_DIST_MIN_M, GOLDEN_DIST_MAX_M))
-    el_seed = float(np.clip(
-        math.degrees(math.asin(float(np.clip(rel_w_seed[2] / max(np.linalg.norm(rel_w_seed), 1e-6), -0.99, 0.99)))),
-        GOLDEN_ELEV_MIN_DEG, GOLDEN_ELEV_MAX_DEG,
-    ))
-    az_seed = math.degrees(math.atan2(float(rel_w_seed[1]), float(rel_w_seed[0])))
+    # Optional preferred azimuth hint from current coarse TCP (encourages minimal arm swing, NOT a search lock!)
+    cur_cam_hint = None
+    if coarse_tcp is not None and coarse_quat is not None:
+        T_c_tmp = np.eye(4)
+        T_c_tmp[:3, :3] = R.from_quat(np.asarray(coarse_quat, dtype=float)).as_matrix()
+        T_c_tmp[:3, 3] = np.asarray(coarse_tcp, dtype=float)
+        cur_cam_hint = (T_c_tmp @ T_tcp_cam)[:3, 3]
+
+    # Optional complementary missing-axis unit vector in world frame (for closed-loop View-2)
+    missing_axis_w = None
+    if unconstrained_axis_obj is not None and int(unconstrained_axis_obj) in (0, 1, 2):
+        missing_axis_w = est_rot[:, int(unconstrained_axis_obj)].copy()
+        missing_axis_w /= max(float(np.linalg.norm(missing_axis_w)), 1e-9)
 
     tpl_pts, tpl_nrms = load_workpiece_cad_template(10000)
     owns_cell = cell is None
@@ -682,126 +689,202 @@ def optimize_golden_cone_active_nbv(
         lmin_prior = max(float(eigvals_p[0]), 1.0)
         v_min_prior = eigvecs_p[:, 0]
 
+        def _evaluate_candidate(az_deg: float, el_deg: float, rad: float,
+                                stage_tag: str, stage_wrist_cap: float, relaxed_cone: bool,
+                                opt_limits: dict) -> dict | None:
+            az_r, el_r = math.radians(az_deg), math.radians(el_deg)
+            cam_pos = target_center + np.array([
+                rad * math.cos(el_r) * math.cos(az_r),
+                rad * math.cos(el_r) * math.sin(az_r),
+                rad * math.sin(el_r),
+            ])
+            if cam_pos[2] < 0.44 or cam_pos[2] > 1.32:
+                return None
+            # Quick robot base reachability filter before IK
+            base_r = math.hypot(float(cam_pos[0]), float(cam_pos[1]))
+            if base_r < 0.25 or base_r > 1.45:
+                return None
+            cam_rot = look_at_optical_rot(cam_pos, target_center)
+            opt_pass, opt_meta = check_ps800_optical_golden_cone(
+                cam_pos, cam_rot, est_pos, est_rot, **opt_limits,
+            )
+            if not opt_pass:
+                return None
+
+            T_w_cam = np.eye(4)
+            T_w_cam[:3, :3] = cam_rot
+            T_w_cam[:3, 3] = cam_pos
+            T_w_tcp = T_w_cam @ T_cam_tcp
+            tcp_c = T_w_tcp[:3, 3]
+            if tcp_c[2] < 0.44:
+                return None
+            ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
+            if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
+                ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=35)
+            if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
+                return None
+            w56, _ = wrist_delta_deg(q_ref, ik.q)
+            if w56 > stage_wrist_cap:
+                return None
+
+            vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
+                occluder_pts_world=occ_pts, covered_mask=covered_tpl,
+            )
+            if len(vis_c) < 60:
+                return None
+            de_sc = _score_fisher_de_candidate(
+                H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q,
+                strict_wrist_guard=(not relaxed_cone),
+            )
+            # Complementary View-2 axis gain bonus when View 1 had an unconstrained axis
+            comp_bonus = 0.0
+            if missing_axis_w is not None:
+                axis_info = float(missing_axis_w @ dH_c[:3, :3] @ missing_axis_w)
+                comp_bonus = 1.50 * math.log1p(max(0.0, axis_info) / 1e4)
+            total_sc = float(de_sc) + 2.50 * float(opt_meta["optical_prior"]) + comp_bonus
+            H_c = H_prior + dH_c
+            H_c_s = _scale_fisher_6x6(H_c)
+            ld_c = float(np.linalg.slogdet(H_c_s)[1])
+            lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
+            cov_c = np.linalg.inv(H_c)
+            ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
+            return {
+                "score": total_sc,
+                "search_stage": stage_tag,
+                "az_deg": round(az_deg, 2),
+                "el_deg": round(el_deg, 2),
+                "r_m": round(rad, 3),
+                "tcp": [round(float(v), 5) for v in tcp_c],
+                "quat": [round(float(v), 6) for v in R.from_matrix(T_w_tcp[:3, :3]).as_quat()],
+                "fisher_logdet": round(ld_c, 3),
+                "fisher_lmin": round(lm_c, 1),
+                "fisher_yaw_sigma_deg": round(ys_c, 4),
+                "wrist_delta_deg": round(float(w56), 2),
+                "visible_pts": int(len(vis_c)),
+                **opt_meta,
+            }
+
         best: dict | None = None
         tested = 0
         optical_ok = 0
         ik_valid = 0
 
-        search_stages = [
-            # Stage A: 紧致实拍经验黄金锥（优先最小腕部改动与最佳三面入射角）
+        # Global station-free upper hemisphere grid (Stage A tight brushed-Al cone, Stage B wide ±200mm/±45° fallback)
+        global_stages = [
             (
-                "A",
-                (0.0, -8.0, 8.0, -16.0, 16.0, -24.0, 24.0),
-                (0.0, -4.0, 4.0),
-                (0.0, -0.05, 0.05),
+                "A_GLOBAL",
+                np.arange(-180.0, 180.0, 15.0),
+                (35.5, 38.5, 41.5),
+                (0.71, 0.75, 0.80),
                 float(max_wrist_deg),
                 False,
+                22,
             ),
-            # Stage B: ±200 mm / ±45° 大范围移件兜底宽锥（仍严守 real_strict 限位、防翻腕与无反光光学门）
             (
-                "B",
-                (-48.0, -36.0, -24.0, -12.0, 0.0, 12.0, 24.0, 36.0, 48.0),
-                (-8.0, -4.0, 0.0, 4.0, 8.0),
-                (-0.10, -0.05, 0.0, 0.05, 0.10),
-                max(float(max_wrist_deg), 75.0),
+                "B_WIDE",
+                np.arange(-180.0, 180.0, 15.0),
+                (31.5, 36.0, 40.5, 44.5),
+                (0.66, 0.74, 0.83, 0.88),
+                max(float(max_wrist_deg), 85.0),
                 True,
+                32,
             ),
         ]
 
-        for stage_tag, daz_list, delv_list, dr_list, stage_wrist_cap, relaxed_cone in search_stages:
+        for stage_tag, az_grid, el_grid, r_grid, stage_wrist_cap, relaxed_cone, top_k in global_stages:
             if best is not None:
                 break
-            d_min = GOLDEN_DIST_MIN_M - (0.06 if relaxed_cone else 0.0)
-            d_max = GOLDEN_DIST_MAX_M + (0.08 if relaxed_cone else 0.0)
-            el_min = GOLDEN_ELEV_MIN_DEG - (6.0 if relaxed_cone else 0.0)
-            el_max = GOLDEN_ELEV_MAX_DEG + (7.0 if relaxed_cone else 0.0)
-            inc_min = GOLDEN_INC_MIN_DEG - (6.0 if relaxed_cone else 0.0)
-            inc_max = GOLDEN_INC_MAX_DEG + (8.0 if relaxed_cone else 0.0)
-            margin_f = 0.015 if relaxed_cone else 0.03
-            for daz in daz_list:
-                for delv in delv_list:
-                    for dr in dr_list:
-                        rad = float(r_seed + dr)
-                        el = float(el_seed + delv)
-                        az = float(az_seed + daz)
-                        if not (d_min <= rad <= d_max):
+            opt_limits = {
+                "margin_frac": 0.015 if relaxed_cone else 0.03,
+                "d_min": GOLDEN_DIST_MIN_M - (0.05 if relaxed_cone else 0.0),
+                "d_max": GOLDEN_DIST_MAX_M + (0.06 if relaxed_cone else 0.0),
+                "el_min": GOLDEN_ELEV_MIN_DEG - (5.0 if relaxed_cone else 0.0),
+                "el_max": GOLDEN_ELEV_MAX_DEG + (2.5 if relaxed_cone else 0.0),
+                "inc_min": GOLDEN_INC_MIN_DEG - (6.0 if relaxed_cone else 0.0),
+                "inc_max": GOLDEN_INC_MAX_DEG + (3.5 if relaxed_cone else 0.0),
+            }
+            # Stage 1: fast global optical pre-screen across full upper hemisphere (<50 ms)
+            pre_pass: list[tuple[float, float, float, float]] = []
+            for az in az_grid:
+                az_f = float(az)
+                az_r = math.radians(az_f)
+                ca, sa = math.cos(az_r), math.sin(az_r)
+                for el in el_grid:
+                    el_f = float(el)
+                    el_r = math.radians(el_f)
+                    ce, se = math.cos(el_r), math.sin(el_r)
+                    for rad in r_grid:
+                        rad_f = float(rad)
+                        cam_pos = target_center + np.array([rad_f * ce * ca, rad_f * ce * sa, rad_f * se])
+                        if cam_pos[2] < 0.44 or cam_pos[2] > 1.32:
                             continue
-                        if not (el_min <= el <= el_max):
+                        base_r = math.hypot(float(cam_pos[0]), float(cam_pos[1]))
+                        if base_r < 0.25 or base_r > 1.45:
                             continue
-                        az_r, el_r = math.radians(az), math.radians(el)
-                        cam_pos = target_center + np.array([
-                            rad * math.cos(el_r) * math.cos(az_r),
-                            rad * math.cos(el_r) * math.sin(az_r),
-                            rad * math.sin(el_r),
-                        ])
-                        if cam_pos[2] < 0.44 or cam_pos[2] > 1.30:
-                            continue
-                        cam_rot = look_at_optical_rot(cam_pos, target_center)
                         tested += 1
-                        opt_pass, opt_meta = check_ps800_optical_golden_cone(
-                            cam_pos,
-                            cam_rot,
-                            est_pos,
-                            est_rot,
-                            margin_frac=margin_f,
-                            d_min=d_min,
-                            d_max=d_max,
-                            el_min=el_min,
-                            el_max=el_max,
-                            inc_min=inc_min,
-                            inc_max=inc_max,
+                        cam_rot = look_at_optical_rot(cam_pos, target_center)
+                        ok_opt, meta_opt = check_ps800_optical_golden_cone(
+                            cam_pos, cam_rot, est_pos, est_rot, **opt_limits,
                         )
-                        if not opt_pass:
+                        if not ok_opt:
                             continue
                         optical_ok += 1
+                        # Mild proximity tie-breaker toward current arm side + missing-axis alignment
+                        prox = 0.0
+                        if cur_cam_hint is not None:
+                            prox = -0.15 * float(np.linalg.norm(cam_pos - cur_cam_hint))
+                        if missing_axis_w is not None:
+                            ray_w = (target_center - cam_pos) / max(rad_f, 1e-6)
+                            prox += 0.35 * abs(float(np.dot(ray_w, missing_axis_w)))
+                        pre_pass.append((float(meta_opt["optical_prior"]) + prox, az_f, el_f, rad_f))
 
-                        T_w_cam = np.eye(4)
-                        T_w_cam[:3, :3] = cam_rot
-                        T_w_cam[:3, 3] = cam_pos
-                        T_w_tcp = T_w_cam @ T_cam_tcp
-                        tcp_c = T_w_tcp[:3, 3]
-                        if tcp_c[2] < 0.44:
-                            continue
-                        ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
-                        if (not ik.success or ik.wrist_flipped or not ik.in_real_limits) and relaxed_cone:
-                            ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=35)
-                        if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
-                            continue
-                        w56, _ = wrist_delta_deg(q_ref, ik.q)
-                        if w56 > stage_wrist_cap:
-                            continue
-                        ik_valid += 1
+            if not pre_pass:
+                continue
+            pre_pass.sort(key=lambda item: item[0], reverse=True)
+            # Keep azimuthally diverse top-K candidates so opposite hemispheres are also tried if one side hits IK limits
+            selected: list[tuple[float, float, float]] = []
+            seen_az_bins: dict[int, int] = {}
+            for _, az_f, el_f, rad_f in pre_pass:
+                abin = int(round(az_f / 15.0))
+                if seen_az_bins.get(abin, 0) >= 2:
+                    continue
+                seen_az_bins[abin] = seen_az_bins.get(abin, 0) + 1
+                selected.append((az_f, el_f, rad_f))
+                if len(selected) >= top_k:
+                    break
 
-                        vis_c, _, dH_c = predict_view_visibility_and_fisher(
-                            cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
-                            occluder_pts_world=occ_pts, covered_mask=covered_tpl,
-                        )
-                        if len(vis_c) < 60:
-                            continue
-                        de_sc = _score_fisher_de_candidate(
-                            H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q,
-                            strict_wrist_guard=(not relaxed_cone),
-                        )
-                        total_sc = float(de_sc) + 0.60 * float(opt_meta["optical_prior"])
-                        if best is None or total_sc > best["score"]:
-                            H_c = H_prior + dH_c
-                            H_c_s = _scale_fisher_6x6(H_c)
-                            ld_c = float(np.linalg.slogdet(H_c_s)[1])
-                            lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
-                            cov_c = np.linalg.inv(H_c)
-                            ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
-                            best = {
-                                "score": total_sc,
-                                "search_stage": stage_tag,
-                                "tcp": [round(float(v), 5) for v in tcp_c],
-                                "quat": [round(float(v), 6) for v in R.from_matrix(T_w_tcp[:3, :3]).as_quat()],
-                                "fisher_logdet": round(ld_c, 3),
-                                "fisher_lmin": round(lm_c, 1),
-                                "fisher_yaw_sigma_deg": round(ys_c, 4),
-                                "wrist_delta_deg": round(float(w56), 2),
-                                "visible_pts": int(len(vis_c)),
-                                **opt_meta,
-                            }
+            # Stage 2: real_strict IK + occlusion-aware brushed-Al D+E Fisher scoring
+            feasible: list[dict] = []
+            for az_f, el_f, rad_f in selected:
+                cand = _evaluate_candidate(az_f, el_f, rad_f, stage_tag, stage_wrist_cap, relaxed_cone, opt_limits)
+                if cand is not None:
+                    ik_valid += 1
+                    feasible.append(cand)
+
+            if not feasible:
+                continue
+            feasible.sort(key=lambda c: c["score"], reverse=True)
+            best = feasible[0]
+
+            # Stage 3: continuous local coordinate refinement around top-2 global winners (<0.25 s)
+            for seed_c in feasible[:2]:
+                az0, el0, r0 = seed_c["az_deg"], seed_c["el_deg"], seed_c["r_m"]
+                for daz in (-5.0, 0.0, 5.0):
+                    for delv in (-2.0, 0.0, 2.0):
+                        for dr in (-0.025, 0.0, 0.025):
+                            if daz == 0.0 and delv == 0.0 and dr == 0.0:
+                                continue
+                            tested += 1
+                            ref_c = _evaluate_candidate(
+                                az0 + daz, el0 + delv, r0 + dr,
+                                f"{stage_tag}_REFINED", stage_wrist_cap, relaxed_cone, opt_limits,
+                            )
+                            if ref_c is not None:
+                                optical_ok += 1
+                                ik_valid += 1
+                                if ref_c["score"] > best["score"]:
+                                    best = ref_c
 
         if best is None:
             return {
@@ -814,7 +897,7 @@ def optimize_golden_cone_active_nbv(
             }
         return {
             "ok": True,
-            "reason": "golden_cone_fisher_active",
+            "reason": "global_brushed_al_fisher_active",
             "candidates_tested": tested,
             "candidates_optical_ok": optical_ok,
             "candidates_ik_valid": ik_valid,
@@ -824,6 +907,29 @@ def optimize_golden_cone_active_nbv(
     finally:
         if owns_cell:
             cell.close()
+
+
+def compute_complementary_view2(
+    cur_obj_pose: np.ndarray,
+    T_tcp_cam: np.ndarray,
+    first_view_tcp: np.ndarray,
+    first_view_quat: np.ndarray,
+    *,
+    unconstrained_axis_obj: int | None = None,
+    max_wrist_deg: float = 60.0,
+    cell=None,
+) -> dict:
+    """Closed-loop complementary View-2 planner when View 1 leaves an axis unconstrained or low coverage."""
+    return optimize_golden_cone_active_nbv(
+        cur_obj_pose,
+        T_tcp_cam,
+        views={},
+        coarse_tcp=first_view_tcp,
+        coarse_quat=first_view_quat,
+        max_wrist_deg=max_wrist_deg,
+        unconstrained_axis_obj=unconstrained_axis_obj,
+        cell=cell,
+    )
 
 
 def main() -> int:

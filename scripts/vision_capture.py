@@ -129,11 +129,14 @@ def _open_shared_capture():
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CameraInfo, Image
 
-    rclpy.init(args=None)
+    owns_rclpy = False
+    if not rclpy.ok():
+        rclpy.init(args=None)
+        owns_rclpy = True
     node = rclpy.create_node("vision_capture")
     qos = QoSProfile(depth=3, history=HistoryPolicy.KEEP_LAST)
     qos.reliability = ReliabilityPolicy.RELIABLE
-    shared = {"node": node, "info": None, "seen": set(), "cur": None}
+    shared = {"node": node, "info": None, "seen": set(), "cur": None, "owns_rclpy": owns_rclpy}
 
     def on_info(message):
         if shared["info"] is None:
@@ -181,8 +184,43 @@ def _close_shared_capture(shared) -> None:
     try:
         shared["node"].destroy_node()
     finally:
-        if rclpy.ok():
+        if shared.get("owns_rclpy", True) and rclpy.ok():
             rclpy.shutdown()
+
+
+def capture_single_group(
+    root: pathlib.Path,
+    index: int,
+    frames: int,
+    *,
+    tag: str = "m",
+    timeout: float = 90.0,
+    shared=None,
+) -> tuple[pathlib.Path | None, dict | None]:
+    """Capture and persist a single group `g{index:02d}_{tag}` under `root` (supports streaming early-stop)."""
+    root.mkdir(parents=True, exist_ok=True)
+    state = grab_frames(frames, timeout, _shared=shared)
+    if not state["depth"] or state["info"] is None:
+        return None, None
+    metrics = group_metrics(state["depth"], state["info"]["k"])
+    directory = root / f"g{index:02d}_{tag}"
+    directory.mkdir(exist_ok=True)
+    reference = np.median(np.stack(state["depth"]), axis=0).astype(np.float32)
+    np.save(directory / "depth.npy", reference)
+    points = pab.back_project(reference, state["info"]["k"])
+    np.save(directory / "cloud.npy", points.astype(np.float32))
+    if state["colour"]:
+        import cv2
+        cv2.imwrite(str(directory / "color.png"), state["colour"][0])
+    meta = dict(metrics)
+    meta.update(
+        camera_info=state["info"],
+        encoding=state["encoding"],
+        stamps=state["stamps"],
+        captured_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    )
+    (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return directory, {"group": directory.name, **metrics}
 
 
 def group_metrics(frames: list[np.ndarray], k: list[float]) -> dict:

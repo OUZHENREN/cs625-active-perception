@@ -33,12 +33,12 @@ phase_speeds:
     joint_speed: 0.20
     chunks: 1
   pre_grasp:
-    velocity: 0.03
+    velocity: 0.04
     time_scale: 1.0
     chunks: 1
-    joint_speed: 0.20
+    joint_speed: 0.15
   grasp:
-    velocity: 0.02
+    velocity: 0.03
     time_scale: 1.0
     chunks: 1
   lift:
@@ -200,19 +200,19 @@ phases_unload:
 - observe:workpiece_coarse
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --stage fine
-    --groups 3 --frames 2 --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
+    --groups 3 --frames 2 --early-stop --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
-    --stage coarse --groups 2 --frames 2 --out runtime/measurements/slot_coarse.json
+    --stage coarse --groups 2 --frames 2 --early-stop --out runtime/measurements/slot_coarse.json
   slot_fine: python3 scripts/measure_object.py --preset slot --observe-pose slot_fine
-    --stage fine --groups 2 --frames 2
+    --stage fine --groups 2 --frames 2 --early-stop
     --out runtime/measurements/slot_latest.json && python3 scripts/check_slot_reference.py
-    --measurement runtime/measurements/slot_latest.json
+    --measurement runtime/measurements/slot_latest.json --rolling-log
   workpiece_coarse: python3 scripts/measure_object.py --preset workpiece --stage coarse
-    --groups 2 --frames 2 --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json
+    --groups 2 --frames 2 --early-stop --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json
     --prior auto --auto-release --prior-max-age-min 0
   workpiece_coarse_efficient:
     python3 scripts/measure_object.py --preset workpiece --stage coarse --groups 2
-    --frames 2 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
+    --frames 2 --early-stop --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
     --prior-max-age-min 0
   tables: none
 observe_settle_sec: 3.0

@@ -355,6 +355,12 @@ html, body {
 .ft-mini strong { font-family: var(--font-mono); font-size: 13px; color: var(--text); }
 .ft-mini.warn strong { color: var(--warn); }
 .ft-mini.bad strong { color: var(--danger); }
+.ft-mini.offline, .kpi-grid-6.offline .kpi { opacity: 0.52; filter: grayscale(0.6); }
+.ft-mini.offline strong, .kpi-grid-6.offline .val { color: var(--text-muted); }
+.offline-banner {
+  background: var(--danger-bg); border: 1px solid var(--danger); color: var(--danger);
+  border-radius: 5px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+}
 
 /* Full-Screen 3D Simulation Overlay inside :7800 */
 .fs-overlay {

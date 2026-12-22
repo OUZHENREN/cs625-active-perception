@@ -134,7 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--carrying", action="store_true", help="Expect 9.85 kg workpiece carried")
     ap.add_argument("--any-load", action="store_true", help="Skip absolute gravity force window")
     ap.add_argument("--interactive-push", action="store_true",
-                    help="After static check, prompt user to gently push tool for 4 s and verify recovery")
+                    help="After static check, wait --wait-s seconds then prompt user to gently push tool for 4 s and verify recovery")
+    ap.add_argument("--wait-s", type=float, default=10.0,
+                    help="Walk-over countdown seconds before --interactive-push sampling starts (default 10 s)")
     ap.add_argument("--synthetic", action="store_true", help="Offline self-test without ROS")
     ap.add_argument("--json", action="store_true", help="Output JSON report")
     args = ap.parse_args(argv)
@@ -155,9 +157,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.interactive_push and report["ok"] and not args.synthetic:
-        print("\n[交互轻推检查 1/2] 请在 4 秒内轻推末端夹爪（±X / ±Y / 向上各 10–20 N）...")
+        wait_s = max(0, int(round(float(args.wait_s))))
+        if wait_s > 0:
+            print(f"\n[交互轻推准备] 请在 {wait_s} 秒内走到机械臂末端夹爪旁准备轻推...", flush=True)
+            for rem in range(wait_s, 0, -1):
+                if rem == wait_s or rem <= 5 or rem % 5 == 0:
+                    print(f"  倒计时 {rem} s...", flush=True)
+                time.sleep(1.0)
+        print("[交互轻推检查 1/2] 请在 4 秒内轻推末端夹爪（±X / ±Y / 向上各 10–20 N）...", flush=True)
         push_samples, push_dt = _collect_ros_samples(args.topic, 4.0)
-        print("[交互轻推检查 2/2] 请立刻松手并保持静止 2 秒，正在测回零残差...")
+        print("[交互轻推检查 2/2] 请立刻松手并保持静止 2 秒，正在测回零残差...", flush=True)
         time.sleep(0.6)
         rest_samples, rest_dt = _collect_ros_samples(args.topic, 2.0)
         if len(push_samples) >= 20 and len(rest_samples) >= 20:
