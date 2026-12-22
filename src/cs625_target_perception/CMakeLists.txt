@@ -40,9 +40,17 @@ target_include_directories(test_fast_cad_icp_cpp PUBLIC
 )
 target_link_libraries(test_fast_cad_icp_cpp Eigen3::Eigen)
 
+# C++17 lightweight CLI bridge for Python fine_pose / measure_object acceleration (<20 ms/group)
+add_executable(fast_cad_icp_cli src/fast_cad_icp_cli.cpp)
+target_include_directories(fast_cad_icp_cli PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(fast_cad_icp_cli Eigen3::Eigen)
+
 install(TARGETS
   fast_cad_icp_node
   test_fast_cad_icp_cpp
+  fast_cad_icp_cli
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/ DESTINATION include)

@@ -47,7 +47,8 @@ def test_hmi_index_assets_catalog_and_jpeg_snapshot():
         phase_keys = [p["key"] for p in cat["phases"]]
         assert "observe:workpiece_coarse_efficient" in phase_keys
         assert "measure:workpiece_coarse" not in phase_keys
-        assert len(cat["cpp_nodes"]) == 5
+        assert len(cat["cpp_nodes"]) == 6
+        assert any(n["executable"] == "fast_cad_icp_cli" and n["compiled"] for n in cat["cpp_nodes"])
         assert len(cat["recorded_poses"]) >= 10
 
         r_state = client.get("/api/state")

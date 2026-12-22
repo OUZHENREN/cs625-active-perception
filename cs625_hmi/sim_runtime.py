@@ -688,7 +688,7 @@ class MuJoCoSimRuntime:
                         [float(p.get("span_mm", seg_span_default)) for p in pts], dtype=float
                     )
                     seg_dur = float(t_arr[-1] - t_arr[0]) if len(t_arr) > 1 else 0.0
-                    wall_dur = float(np.clip(seg_dur / max(spd, 0.25), 0.30, 5.5))
+                    wall_dur = float(np.clip(seg_dur / max(spd, 0.25), 0.30, 14.0))
                     n_frames = max(6, int(round(wall_dur * 30.0)))
 
                     for f_idx in range(n_frames + 1):

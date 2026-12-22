@@ -152,6 +152,20 @@ for VIEWER in $(pgrep -f "^python3 scripts/camera_view.py" 2>/dev/null); do
   [ "$DRY" = "1" ] || kill_tree "$VIEWER"
 done
 
+# 5) 后台实验录波进程（防止遗留隔夜爆盘）
+if [ -f runtime/recorder.state.json ] || [ -f runtime/recorder.pid ]; then
+  echo "[收工] 停止后台实验录波进程"
+  [ "$DRY" = "1" ] || python3 scripts/experiment_recorder.py stop --timeout 20 || true
+fi
+
+# 6) 常驻 C++17 平滑执行器 / 实时导纳节点
+for CPP_PID in $(pgrep -f "cs625_persistent_planner_executor|cs625_realtime_admittance_node" 2>/dev/null); do
+  [ "$CPP_PID" = "$$" ] && continue
+  echo "[收工] 停止常驻 C++ 运动节点（PID $CPP_PID）"
+  [ "$DRY" = "1" ] || kill -INT "$CPP_PID" 2>/dev/null || true
+done
+[ "$DRY" = "1" ] || rm -f runtime/persistent_executor.pid
+
 if [ "$DRY" = "1" ]; then
   echo "[收工] --dry-run：以上为将要停止的进程，未执行"
   if [ -f runtime/camera.pid ]; then

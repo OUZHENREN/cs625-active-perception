@@ -251,8 +251,11 @@ def test_full_efficient_step_phases_aligned_with_mainline(run_task, tmp_path, mo
     assert full_eff["phases_load"] == full_eff["phases"] == load_eff["phases"]
     assert "observe:workpiece_coarse" not in full_eff["phases_load"]
     assert "observe:tables" not in full_eff["phases_load"]
+    assert "observe:slot_coarse" not in full_eff["phases_load"]
+    assert "model:slot" not in full_eff["phases_load"]
     assert "observe:slot_fine" in full_eff["phases_unload"]
-    assert "observe:tables" in full_eff["phases_unload"]
+    assert "observe:tables" not in full_eff["phases_unload"]
+    assert "observe:slot_coarse" not in full_eff["phases_unload"]
     assert full_eff["phases_unload"] == unload_eff["phases"]
     assert full_eff["observe_checks"].get("tables") == "none"
 

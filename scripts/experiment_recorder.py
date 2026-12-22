@@ -731,6 +731,14 @@ class RecorderSession:
         self._csv_handle = None
         self._csv_writer = None
         self._last_image_ts = 0.0
+        self.images_paused_by_budget = False
+        self.last_activity_wall: float = float(t_start)
+        self._prev_motion_joints: list[float] | None = None
+        self._prev_motion_wrench: list[float] | None = None
+        self._prev_m_norm: float | None = None
+        self._prev_m_wall: float | None = None
+        self.anomalies: list[dict] = []
+        self._last_anomaly_ts: dict[str, float] = {}
         self._fields: dict = {
             "joints": [None] * JOINT_COUNT,
             "joint_vel": [None] * JOINT_COUNT,
@@ -738,6 +746,32 @@ class RecorderSession:
             "tcp": [None] * 7,
             "wrench": [None] * 6,
         }
+
+    def _record_anomaly(self, kind: str, t_wall: float, detail: str, value: float = 0.0,
+                        cooldown_s: float = 2.0) -> None:
+        last = self._last_anomaly_ts.get(kind, -1e18)
+        if t_wall - last < cooldown_s:
+            return
+        self._last_anomaly_ts[kind] = t_wall
+        self.anomalies.append({
+            "kind": kind,
+            "t_wall": round(float(t_wall), 4),
+            "t_local": iso_local(t_wall),
+            "row": int(self.rows),
+            "phase": self.phase,
+            "value": round(float(value), 3),
+            "detail": detail,
+        })
+
+    def current_disk_mb(self) -> float:
+        total = 0
+        for root, _, files in os.walk(self.run_dir):
+            for fn in files:
+                try:
+                    total += (pathlib.Path(root) / fn).stat().st_size
+                except OSError:
+                    pass
+        return total / 1e6
 
     # -- setup --------------------------------------------------------------
     def open(self) -> None:
@@ -799,6 +833,13 @@ class RecorderSession:
                 if key not in ("index", "tag", "phase", "boundary", "t_wall", "t_ros", "row"):
                     entry[key] = value
         self.phase_entries.append(entry)
+        self.last_activity_wall = float(t_wall)
+        if isinstance(meta, dict) and (meta.get("failure_mode") or meta.get("gate_reason")):
+            self._record_anomaly(
+                "phase_failure", float(t_wall),
+                f"{tag}: {meta.get('failure_mode') or ''} {meta.get('gate_reason') or ''}".strip(),
+                cooldown_s=0.5,
+            )
         self.write_phases()
 
     def write_phases(self) -> None:
@@ -844,12 +885,48 @@ class RecorderSession:
         self._csv_writer.writerow(format_row_values(row))
         self.rows += 1
         self.t_last_row = float(t_wall)
+
+        # Activity tracking (for idle auto-stop) & real-time anomaly detection
+        joints = self._fields["joints"]
+        if all(v is not None for v in joints):
+            jq = [float(v) for v in joints]
+            if self._prev_motion_joints is None:
+                self._prev_motion_joints = jq
+                self.last_activity_wall = float(t_wall)
+            elif any(abs(a - b) > 5e-4 for a, b in zip(jq, self._prev_motion_joints)):
+                self._prev_motion_joints = jq
+                self.last_activity_wall = float(t_wall)
+        wrench = self._fields["wrench"]
+        if all(v is not None for v in wrench):
+            wv = [float(v) for v in wrench]
+            m_norm = math.sqrt(wv[3] ** 2 + wv[4] ** 2 + wv[5] ** 2)
+            if self._prev_motion_wrench is None:
+                self._prev_motion_wrench = wv
+            else:
+                df = math.sqrt(sum((wv[i] - self._prev_motion_wrench[i]) ** 2 for i in range(3)))
+                if df > 3.0:
+                    self.last_activity_wall = float(t_wall)
+                    self._prev_motion_wrench = wv
+                if df > 30.0:
+                    self._record_anomaly("force_jump", float(t_wall), f"|ΔF|={df:.1f} N", df)
+            if m_norm > 16.5:
+                self._record_anomaly("high_moment", float(t_wall), f"|M_raw|={m_norm:.2f} N·m", m_norm)
+            if self._prev_m_norm is not None and self._prev_m_wall is not None:
+                dt_m = float(t_wall) - self._prev_m_wall
+                if dt_m > 1e-3:
+                    rate = (m_norm - self._prev_m_norm) / dt_m
+                    if rate > 20.0:
+                        self._record_anomaly("moment_spike", float(t_wall), f"d|M|/dt={rate:.1f} N·m/s", rate)
+            self._prev_m_norm = m_norm
+            self._prev_m_wall = float(t_wall)
+
         if self.rows % 20 == 0:
             self._csv_handle.flush()
 
     def image_due(self, now: float) -> bool:
         """True when the image period has elapsed (camera runs at ~0.8 fps)."""
         return (self.want_images
+                and not self.images_paused_by_budget
                 and (now - self._last_image_ts) >= self.image_period)
 
     def maybe_save_image(self, now: float, *, encoding: str, width: int,
@@ -1269,6 +1346,10 @@ def worker_main(args) -> int:
     result_code = EXIT_OK
     _log_to(run_dir, f"recording {args.experiment_id} at {args.rate} Hz "
                      f"(source={args.source}, images={args.images})")
+    max_idle_s = max(0.0, float(getattr(args, "max_idle_min", 15.0) or 0.0) * 60.0)
+    max_disk_mb = max(0.0, float(getattr(args, "max_disk_mb", 500.0) or 0.0))
+    max_hours_s = max(0.0, float(getattr(args, "max_hours", 2.0) or 0.0) * 3600.0)
+    last_disk_check = started
     try:
         while not stop["flag"]:
             now = time.time()
@@ -1278,6 +1359,24 @@ def worker_main(args) -> int:
             if args.duration and (now - started) >= float(args.duration):
                 result = "duration_reached"
                 break
+            if max_hours_s > 0.0 and (now - started) >= max_hours_s:
+                _log_to(run_dir, f"auto-stop: reached max duration {max_hours_s / 3600.0:.2f} h")
+                result = "max_hours_reached"
+                break
+            if max_idle_s > 0.0 and (now - session.last_activity_wall) >= max_idle_s:
+                _log_to(run_dir, f"auto-stop: motionless/idle for >= {max_idle_s / 60.0:.1f} min")
+                result = "idle_auto_stop"
+                break
+            if max_disk_mb > 0.0 and (now - last_disk_check) >= 10.0:
+                last_disk_check = now
+                used_mb = session.current_disk_mb()
+                if not session.images_paused_by_budget and used_mb >= 0.70 * max_disk_mb:
+                    session.images_paused_by_budget = True
+                    _log_to(run_dir, f"disk guard: paused images at {used_mb:.1f} MB (limit {max_disk_mb:.0f} MB)")
+                if used_mb >= max_disk_mb:
+                    _log_to(run_dir, f"auto-stop: disk budget reached {used_mb:.1f} MB >= {max_disk_mb:.0f} MB")
+                    result = "disk_budget_auto_stop"
+                    break
             source.sample(now)
             session.drain_phase_inbox(now, source.ros_time() if hasattr(source, "ros_time") else None)
             t_ros = source.ros_time() if hasattr(source, "ros_time") else (now - started)
@@ -1343,6 +1442,13 @@ def _finalize(run_dir: pathlib.Path, session: RecorderSession, args,
     topics = dict(topics or {})
     extra = dict(extra or {})
     extra["clock_backsteps"] = session.clock_backsteps
+    extra["anomalies_count"] = len(session.anomalies)
+    if session.anomalies:
+        (run_dir / "anomalies.json").write_text(
+            json.dumps({"id": args.experiment_id, "count": len(session.anomalies),
+                        "anomalies": session.anomalies}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     payload = build_run_json(
         experiment_id=args.experiment_id, run_dir=run_dir,
         world=args.world, scope=args.scope, mode=args.mode,
@@ -1439,6 +1545,11 @@ def cmd_start(args) -> int:
         command.append("--use-sim-time")
     if args.phase_topic:
         command += ["--phase-topic", args.phase_topic]
+    command += [
+        "--max-idle-min", str(getattr(args, "max_idle_min", 15.0)),
+        "--max-disk-mb", str(getattr(args, "max_disk_mb", 500.0)),
+        "--max-hours", str(getattr(args, "max_hours", 2.0)),
+    ]
 
     log_path = run_dir / "recorder.log"
     with log_path.open("w", encoding="utf-8") as log_handle:
@@ -1627,6 +1738,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="use the ROS simulation clock for t_ros")
         p.add_argument("--phase-topic", default=None,
                        help="std_msgs/String topic carrying phase tags")
+        p.add_argument("--max-idle-min", type=float, default=15.0,
+                       help="auto-stop if motionless/no phase change for N minutes (0=disable, default 15)")
+        p.add_argument("--max-disk-mb", type=float, default=500.0,
+                       help="hard per-run disk cap in MB (pauses images at 70%%, stops at 100%%, 0=disable)")
+        p.add_argument("--max-hours", type=float, default=2.0,
+                       help="hard maximum recording hours (0=disable, default 2.0)")
 
     start = sub.add_parser("start", help="start a background recorder")
     add_common(start)
@@ -1662,6 +1779,9 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--images", action="store_true")
     worker.add_argument("--use-sim-time", action="store_true")
     worker.add_argument("--phase-topic", default=None)
+    worker.add_argument("--max-idle-min", type=float, default=15.0)
+    worker.add_argument("--max-disk-mb", type=float, default=500.0)
+    worker.add_argument("--max-hours", type=float, default=2.0)
     worker.set_defaults(func=worker_main)
     return parser
 

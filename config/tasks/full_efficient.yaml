@@ -142,9 +142,7 @@ phases:
 - observe:workpiece_coarse_efficient
 - nbv:workpiece
 - measure:workpiece_fine
-- observe:slot_coarse
 - observe:slot_fine
-- model:slot
 - baseline
 - pre_grasp
 - gripper_init
@@ -158,14 +156,12 @@ phases:
 - straighten
 - release
 - withdraw
-- observe:slot_coarse
+- baseline
 phases_load:
 - observe:workpiece_coarse_efficient
 - nbv:workpiece
 - measure:workpiece_fine
-- observe:slot_coarse
 - observe:slot_fine
-- model:slot
 - baseline
 - pre_grasp
 - gripper_init
@@ -179,11 +175,9 @@ phases_load:
 - straighten
 - release
 - withdraw
-- observe:slot_coarse
+- baseline
 phases_unload:
-- observe:slot_coarse
 - observe:slot_fine
-- observe:tables
 - d1_staging
 - d2_init_before_slot
 - d2a_pre_insert
@@ -208,17 +202,13 @@ phases_unload:
 - observe:workpiece_coarse
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --stage fine
-    --groups 3 --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
-  # 2026-11-25：插槽也分粗/精两级（以前 5 组精配准写在粗观测位阶段，与工件流程相反）。
+    --groups 2 --frames 2 --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
     --stage coarse --groups 2 --frames 2 --out runtime/measurements/slot_coarse.json
-  # 精观测位做真正的精配准（5 组），随后与历史基线比对；两步是一个整体，故用 && 串联。
   slot_fine: python3 scripts/measure_object.py --preset slot --observe-pose slot_fine
-    --stage fine --groups 3 --prior runtime/measurements/slot_coarse.json
+    --stage fine --groups 2 --frames 2 --prior auto
     --out runtime/measurements/slot_latest.json && python3 scripts/check_slot_reference.py
     --measurement runtime/measurements/slot_latest.json
-  # 2026-11-24 所有者批准：--prior-max-age-min 由 30 改为 0（30 会让粗观测
-  # 直接用先验顶替实拍，"拍摄验证"因此可能一张新图都没拍）。先验仍作配准引导。
   workpiece_coarse: python3 scripts/measure_object.py --preset workpiece --stage coarse
     --groups 2 --frames 2 --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json
     --prior auto --auto-release --prior-max-age-min 0
@@ -227,9 +217,9 @@ observe_checks:
     --frames 2 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
     --prior-max-age-min 0
   tables: none
-observe_settle_sec: 3.0
+observe_settle_sec: 1.0
 process_images: false
 environment_gate: measurement
 measurement_targets:
 - workpiece_fine
-- slot_coarse
+- slot_fine

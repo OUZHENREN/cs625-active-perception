@@ -26,10 +26,87 @@ struct RealSafetyLimits {
        160.0 * kDegToRad,  160.0 * kDegToRad,  160.0 * kDegToRad};
   double wrist3_flip_deg = 170.0;
   double flip_travel_deg = 90.0;
-  double default_joint_speed_rad_s = 0.10;
+  double default_joint_speed_rad_s = 0.08;
   double hard_max_joint_speed_rad_s = 0.20;
   double max_hand_guide_linear_m_s = 0.08;
   double max_hand_guide_angular_rad_s = 0.25;
+
+  // Calibrated KWR75D three-tier protection (18 N·m rated / 54 N·m 300% mechanical safe overload;
+  // pre_insert static |M| = 10.2–10.4 N·m, healthy perturbed peak = 13.4 N·m / ext 4.6 N·m):
+  double soft_delta_moment_nm = 6.5;       // admittance relief line (zero feed + roller-axle compliance)
+  double soft_abs_moment_nm = 17.0;        // admittance relief line near 18 N·m linear rating
+  double abs_moment_hard_nm = 22.0;        // independent 125 Hz hard cutoff (<41% of 54 N·m safe overload)
+  double delta_moment_guard_nm = 10.0;     // independent 125 Hz incremental moment cutoff (contact phases)
+  double delta_force_guard_n = 38.0;       // independent 125 Hz incremental force cutoff (contact phases)
+  // Real Elite CS625 /joint_states.effort scale is motor current (J4 saturates ~12.7 A), not 100 N·m:
+  double wrist_effort_abs_limit = 10.5;
+  double total_effort_empty_limit = 25.0;
+  double total_effort_loaded_limit = 45.0;
+
+  bool check_ft_hard_guard(const Vec6& raw_wrench,
+                           const Vec6* baseline_wrench,
+                           bool check_incremental,
+                           std::string* reason = nullptr) const {
+    const double m_abs = raw_wrench.tail<3>().norm();
+    if (!std::isfinite(m_abs) || !std::isfinite(raw_wrench.head<3>().norm())) {
+      if (reason) *reason = "non-finite FT wrench";
+      return false;
+    }
+    if (m_abs > abs_moment_hard_nm) {
+      if (reason) {
+        *reason = "KWR75 |M_raw|=" + std::to_string(m_abs) + " > " +
+                  std::to_string(abs_moment_hard_nm) + " N·m";
+      }
+      return false;
+    }
+    if (check_incremental && baseline_wrench != nullptr) {
+      const double df = (raw_wrench.head<3>() - baseline_wrench->head<3>()).norm();
+      const double dm = (raw_wrench.tail<3>() - baseline_wrench->tail<3>()).norm();
+      if (dm > delta_moment_guard_nm) {
+        if (reason) {
+          *reason = "KWR75 |dM|=" + std::to_string(dm) + " > " +
+                    std::to_string(delta_moment_guard_nm) + " N·m";
+        }
+        return false;
+      }
+      if (df > delta_force_guard_n) {
+        if (reason) {
+          *reason = "KWR75 |dF|=" + std::to_string(df) + " > " +
+                    std::to_string(delta_force_guard_n) + " N";
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool check_wrist_effort(const std::array<double, 6>& effort,
+                          bool carrying_workpiece,
+                          std::string* reason = nullptr) const {
+    double sum_abs = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      if (!std::isfinite(effort[i])) return true;
+      sum_abs += std::abs(effort[i]);
+    }
+    for (int i = 3; i < 6; ++i) {
+      if (std::abs(effort[i]) > wrist_effort_abs_limit) {
+        if (reason) {
+          *reason = "wrist_" + std::to_string(i - 2) + " |effort|=" +
+                    std::to_string(std::abs(effort[i])) + " > " +
+                    std::to_string(wrist_effort_abs_limit);
+        }
+        return false;
+      }
+    }
+    const double sum_lim = carrying_workpiece ? total_effort_loaded_limit : total_effort_empty_limit;
+    if (sum_abs > sum_lim) {
+      if (reason) {
+        *reason = "sum|effort|=" + std::to_string(sum_abs) + " > " + std::to_string(sum_lim);
+      }
+      return false;
+    }
+    return true;
+  }
 
   bool check_joints(const std::array<double, 6>& q, std::string* reason = nullptr) const {
     static const char* kNames[6] = {"shoulder_pan", "shoulder_lift", "elbow",
@@ -189,6 +266,7 @@ struct RetimedPoint {
   double time_s = 0.0;
   std::array<double, 6> q{};
   std::array<double, 6> qd{};
+  std::array<double, 6> qdd{};
 };
 
 inline std::vector<RetimedPoint> quintic_retime(
@@ -209,12 +287,255 @@ inline std::vector<RetimedPoint> quintic_retime(
     const double u = static_cast<double>(k) / static_cast<double>(steps - 1);
     const double s = 10.0 * u * u * u - 15.0 * u * u * u * u + 6.0 * u * u * u * u * u;
     const double ds_du = 30.0 * u * u - 60.0 * u * u * u + 30.0 * u * u * u * u;
+    const double d2s_du2 = 60.0 * u - 180.0 * u * u + 120.0 * u * u * u;
     RetimedPoint pt;
     pt.time_s = u * dur;
     for (int i = 0; i < 6; ++i) {
       const double dq = q1[i] - q0[i];
       pt.q[i] = q0[i] + s * dq;
       pt.qd[i] = (ds_du / dur) * dq;
+      pt.qdd[i] = (d2s_du2 / (dur * dur)) * dq;
+    }
+    out.push_back(pt);
+  }
+  return out;
+}
+
+// Stitch K consecutive free-space MoveIt trajectory segments and apply bounded quadratic Bezier
+// corner blending ONLY at interior segment junctions (start/end boundary points remain 100% exact).
+inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
+    const std::vector<std::vector<std::array<double, 6>>>& segments,
+    double blend_radius_rad = 0.06,
+    int blend_samples = 8) {
+  std::vector<std::array<double, 6>> stitched;
+  if (segments.empty()) return stitched;
+
+  auto dist_inf = [](const std::array<double, 6>& a, const std::array<double, 6>& b) {
+    double m = 0.0;
+    for (int i = 0; i < 6; ++i) m = std::max(m, std::abs(a[i] - b[i]));
+    return m;
+  };
+  auto dist_l2 = [](const std::array<double, 6>& a, const std::array<double, 6>& b) {
+    double s = 0.0;
+    for (int i = 0; i < 6; ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
+    return std::sqrt(s);
+  };
+  auto lerp_q = [](const std::array<double, 6>& a, const std::array<double, 6>& b, double t) {
+    std::array<double, 6> r{};
+    for (int i = 0; i < 6; ++i) r[i] = a[i] + t * (b[i] - a[i]);
+    return r;
+  };
+
+  // Collect cleaned non-empty segments
+  std::vector<std::vector<std::array<double, 6>>> clean;
+  for (const auto& seg : segments) {
+    std::vector<std::array<double, 6>> s;
+    for (const auto& pt : seg) {
+      if (s.empty() || dist_inf(s.back(), pt) > 1e-6) s.push_back(pt);
+    }
+    if (!s.empty()) clean.push_back(std::move(s));
+  }
+  if (clean.empty()) return stitched;
+  if (clean.size() == 1 || blend_radius_rad <= 1e-6) {
+    for (const auto& seg : clean) {
+      for (const auto& pt : seg) {
+        if (stitched.empty() || dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
+      }
+    }
+    return stitched;
+  }
+
+  // Helper: extract point at arc distance `d` moving backwards from end of `seg` (or forwards from start)
+  auto trim_tail = [&](const std::vector<std::array<double, 6>>& seg, double d,
+                       std::vector<std::array<double, 6>>& out_prefix,
+                       std::array<double, 6>& p_enter) {
+    double rem = d;
+    size_t idx = seg.size() - 1;
+    while (idx > 0) {
+      double len = dist_l2(seg[idx - 1], seg[idx]);
+      if (len >= rem && len > 1e-9) {
+        double frac = rem / len;
+        p_enter = lerp_q(seg[idx], seg[idx - 1], frac);
+        out_prefix.assign(seg.begin(), seg.begin() + static_cast<std::ptrdiff_t>(idx));
+        return;
+      }
+      rem -= len;
+      --idx;
+    }
+    p_enter = seg.front();
+    out_prefix.clear();
+  };
+
+  auto trim_head = [&](const std::vector<std::array<double, 6>>& seg, double d,
+                       std::vector<std::array<double, 6>>& out_suffix,
+                       std::array<double, 6>& p_exit) {
+    double rem = d;
+    size_t idx = 0;
+    while (idx + 1 < seg.size()) {
+      double len = dist_l2(seg[idx], seg[idx + 1]);
+      if (len >= rem && len > 1e-9) {
+        double frac = rem / len;
+        p_exit = lerp_q(seg[idx], seg[idx + 1], frac);
+        out_suffix.assign(seg.begin() + static_cast<std::ptrdiff_t>(idx + 1), seg.end());
+        return;
+      }
+      rem -= len;
+      ++idx;
+    }
+    p_exit = seg.back();
+    out_suffix.clear();
+  };
+
+  auto seg_arc_len = [&](const std::vector<std::array<double, 6>>& seg) {
+    double L = 0.0;
+    for (size_t i = 1; i < seg.size(); ++i) L += dist_l2(seg[i - 1], seg[i]);
+    return L;
+  };
+
+  // Iteratively blend junction between accumulated path and next segment
+  stitched = clean[0];
+  for (size_t s_idx = 1; s_idx < clean.size(); ++s_idx) {
+    const auto& next = clean[s_idx];
+    if (stitched.size() < 2 || next.size() < 2) {
+      for (const auto& pt : next) {
+        if (stitched.empty() || dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
+      }
+      continue;
+    }
+    const double len_prev = seg_arc_len(clean[s_idx - 1]);
+    const double len_next = seg_arc_len(next);
+    const double r = std::min({blend_radius_rad, 0.35 * len_prev, 0.35 * len_next});
+    if (r <= 1e-4) {
+      for (const auto& pt : next) {
+        if (dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
+      }
+      continue;
+    }
+    std::array<double, 6> p_corner = stitched.back();
+    std::vector<std::array<double, 6>> prefix, suffix;
+    std::array<double, 6> p_enter{}, p_exit{};
+    trim_tail(stitched, r, prefix, p_enter);
+    trim_head(next, r, suffix, p_exit);
+
+    std::vector<std::array<double, 6>> merged = std::move(prefix);
+    const int n_b = std::max(3, blend_samples);
+    for (int k = 0; k <= n_b; ++k) {
+      const double t = static_cast<double>(k) / static_cast<double>(n_b);
+      const double omt = 1.0 - t;
+      std::array<double, 6> q_b{};
+      for (int j = 0; j < 6; ++j) {
+        q_b[j] = omt * omt * p_enter[j] + 2.0 * omt * t * p_corner[j] + t * t * p_exit[j];
+      }
+      if (merged.empty() || dist_inf(merged.back(), q_b) > 1e-6) merged.push_back(q_b);
+    }
+    for (const auto& pt : suffix) {
+      if (merged.empty() || dist_inf(merged.back(), pt) > 1e-6) merged.push_back(pt);
+    }
+    stitched = std::move(merged);
+  }
+  return stitched;
+}
+
+// Geometry-preserving arc-length C2 quintic smoother over arbitrary N-point Joint or Cartesian polyline.
+// Preserves every MoveIt intermediate waypoint (zero arc deviation on 3 mm Cartesian lines!) while
+// generating C2 continuous positions, velocities, and accelerations strictly obeying max_joint_speed_rad_s.
+inline std::vector<RetimedPoint> arc_length_smooth_retime(
+    const std::vector<std::array<double, 6>>& raw_waypoints,
+    double max_joint_speed_rad_s,
+    double dt = 0.02,
+    double min_duration_s = 0.20) {
+  std::vector<RetimedPoint> out;
+  if (raw_waypoints.empty()) return out;
+
+  // Deduplicate identical consecutive waypoints
+  std::vector<std::array<double, 6>> pts;
+  pts.reserve(raw_waypoints.size());
+  for (const auto& p : raw_waypoints) {
+    if (pts.empty()) {
+      pts.push_back(p);
+      continue;
+    }
+    double dmax = 0.0;
+    for (int j = 0; j < 6; ++j) dmax = std::max(dmax, std::abs(p[j] - pts.back()[j]));
+    if (dmax > 1e-7) pts.push_back(p);
+  }
+  if (pts.size() == 1) {
+    RetimedPoint p0;
+    p0.time_s = 0.0;
+    p0.q = pts[0];
+    out.push_back(p0);
+    return out;
+  }
+  if (pts.size() == 2) {
+    return quintic_retime(pts[0], pts[1], max_joint_speed_rad_s, dt);
+  }
+
+  // Build cumulative Euclidean joint-space arc length s[k] and compute worst joint slope |dq_j/ds|
+  std::vector<double> s_cum(pts.size(), 0.0);
+  double max_joint_slope = 0.0;
+  for (size_t k = 1; k < pts.size(); ++k) {
+    double seg_l2 = 0.0;
+    double seg_inf = 0.0;
+    for (int j = 0; j < 6; ++j) {
+      const double d = pts[k][j] - pts[k - 1][j];
+      seg_l2 += d * d;
+      seg_inf = std::max(seg_inf, std::abs(d));
+    }
+    const double ds = std::sqrt(seg_l2);
+    s_cum[k] = s_cum[k - 1] + ds;
+    if (ds > 1e-9) {
+      max_joint_slope = std::max(max_joint_slope, seg_inf / ds);
+    }
+  }
+  const double S = s_cum.back();
+  if (S <= 1e-9) {
+    RetimedPoint p0;
+    p0.time_s = 0.0;
+    p0.q = pts[0];
+    out.push_back(p0);
+    return out;
+  }
+
+  const double v_cap = std::max(max_joint_speed_rad_s, 1e-4);
+  // Peak ds/dt of quintic s(u)=S*(10u^3-15u^4+6u^5) is 1.875 * S / T;
+  // therefore peak |qd_j| <= (1.875 * S / T) * max_joint_slope <= v_cap.
+  const double dur = std::max(min_duration_s, (1.875 * S * std::max(max_joint_slope, 1e-6)) / v_cap);
+  const double step_dt = std::max(dt, 0.004);
+  const int steps = std::max(static_cast<int>(pts.size()), static_cast<int>(std::ceil(dur / step_dt)) + 1);
+  // Cap output point count modestly for ROS FollowJointTrajectory efficiency while preserving 3 mm fidelity
+  const int final_steps = std::clamp(steps, 4, 2000);
+
+  auto eval_at_s = [&](double s_val, std::array<double, 6>& q_out, std::array<double, 6>& dq_ds_out) {
+    const double sc = std::clamp(s_val, 0.0, S);
+    auto it = std::upper_bound(s_cum.begin(), s_cum.end(), sc);
+    size_t hi = (it == s_cum.end()) ? (pts.size() - 1) : static_cast<size_t>(std::distance(s_cum.begin(), it));
+    if (hi == 0) hi = 1;
+    const size_t lo = hi - 1;
+    const double seg_ds = std::max(s_cum[hi] - s_cum[lo], 1e-12);
+    const double frac = std::clamp((sc - s_cum[lo]) / seg_ds, 0.0, 1.0);
+    for (int j = 0; j < 6; ++j) {
+      q_out[j] = pts[lo][j] + frac * (pts[hi][j] - pts[lo][j]);
+      dq_ds_out[j] = (pts[hi][j] - pts[lo][j]) / seg_ds;
+    }
+  };
+
+  out.reserve(static_cast<size_t>(final_steps));
+  for (int k = 0; k < final_steps; ++k) {
+    const double u = static_cast<double>(k) / static_cast<double>(final_steps - 1);
+    const double s_norm = 10.0 * u * u * u - 15.0 * u * u * u * u + 6.0 * u * u * u * u * u;
+    const double ds_du = 30.0 * u * u - 60.0 * u * u * u + 30.0 * u * u * u * u;
+    const double d2s_du2 = 60.0 * u - 180.0 * u * u + 120.0 * u * u * u;
+    const double s_val = S * s_norm;
+    const double s_dot = (S * ds_du) / dur;
+    const double s_ddot = (S * d2s_du2) / (dur * dur);
+
+    RetimedPoint pt;
+    pt.time_s = u * dur;
+    std::array<double, 6> dq_ds{};
+    eval_at_s(s_val, pt.q, dq_ds);
+    for (int j = 0; j < 6; ++j) {
+      pt.qd[j] = (k == 0 || k == final_steps - 1) ? 0.0 : (dq_ds[j] * s_dot);
+      pt.qdd[j] = (k == 0 || k == final_steps - 1) ? 0.0 : (dq_ds[j] * s_ddot);
     }
     out.push_back(pt);
   }

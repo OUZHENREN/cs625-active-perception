@@ -51,7 +51,7 @@ def test_efficiency_flows_never_substitute_a_prior_for_a_capture():
 
 
 def test_coarse_is_two_groups_of_two_frames_and_fine_is_unchanged():
-    """所有者 2026-11-24：粗观测 2 组×2 帧提速，精观测保持 3 组×3 帧。"""
+    """所有者 2026-12-22 提速口径：粗观测与精观测均采用 2 组×2 帧，并跳过插槽粗观测与桌面测量。"""
     import yaml
 
     for name in ("load_efficient.yaml", "full_efficient.yaml"):
@@ -63,5 +63,6 @@ def test_coarse_is_two_groups_of_two_frames_and_fine_is_unchanged():
             assert "--stage coarse" in command, (name, command)
             assert "--groups 2" in command and "--frames 2" in command, (name, command)
         fine = checks["workpiece_fine"]
-        assert "--stage fine" in fine and "--groups 3" in fine, (name, fine)
-        assert "--frames" not in fine, (name, fine)
+        assert "--stage fine" in fine and "--groups 2" in fine and "--frames 2" in fine, (name, fine)
+        slot_fine = checks["slot_fine"]
+        assert "--stage fine" in slot_fine and "--groups 2" in slot_fine and "--frames 2" in slot_fine, (name, slot_fine)

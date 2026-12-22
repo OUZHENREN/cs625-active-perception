@@ -151,6 +151,7 @@ class PivotAdmittanceParams:
     entry_tilt_deg: float = -10.0
     bottom_play_tilt_deg: float = -1.5
     nominal_feed_m_s: float = 0.030       # smooth 30 mm/s sim feed (15 s for 444.6 mm!)
+    straighten_duration_s: float = 2.20   # sim default 2.2 s; real hardware overrides to >= 12.0 s (0.83 deg/s)
     # 6-DOF admittance parameters (K_z = 0 strictly preserved!)
     M_xyz: tuple[float, float, float] = (8.0, 8.0, 10.0)
     B_xyz: tuple[float, float, float] = (450.0, 380.0, 500.0)
@@ -171,10 +172,14 @@ class PivotAdmittanceParams:
     desired_fz_n: float = 6.0             # gentle downward seating contact bias (N)
     deadband_f_n: float = 1.8
     deadband_m_nm: float = 0.25
-    max_corr_x_m: float = 0.0035          # +3.5 mm max +X into back datum (prevents overshoot into vertical back wall!)
+    max_corr_x_m: float = 0.0085          # +8.5 mm max +X compliance (absorbs +-5.5 mm slot calibration X error all the way down!)
     max_corr_x_neg_m: float = 0.0110      # -11.0 mm max -X away from vertical back wall during tilted descent
     max_corr_y_m: float = 0.0080          # +-8.0 mm lateral Y compliance clamp
     max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
+    # Calibrated KWR75D soft relief thresholds (below 18 N·m linear rating / 22 N·m hard guard):
+    soft_relief_fx_n: float = 24.0        # pause entry feed when lateral wall/roller |Fx| > 24 N
+    soft_relief_dm_nm: float = 6.5        # pause entry feed when |dM_ext| > 6.5 N·m
+    soft_relief_m_raw_nm: float = 17.5    # pause entry feed when |M_raw| > 17.5 N·m
     # Force thresholds & safety guards
     bottom_fz_trigger_n: float = 13.0     # upward floor reaction threshold (signed +Fz in slot frame)
     bottom_depth_min_m: float = 0.432     # excludes mid-channel wall friction (~407 mm) while covering +6 mm raised floor
@@ -338,6 +343,7 @@ class PivotAdmittanceController:
         dt: float,
         *,
         vision_confidence: float = 0.9,
+        raw_moment_norm_nm: float | None = None,
     ) -> AdmittanceStepOutput:
         """Advance piecewise admittance one control cycle."""
         # 1. Transform external contact force into slot frame & transport torque to pivot!
@@ -441,13 +447,17 @@ class PivotAdmittanceController:
         B_z = self.p.B_xyz[2] * a_z
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
-        # During STRAIGHTEN, LOCK lateral X/Y translation 100% (ZERO sliding inside the tight slot!)
-        # so the workpiece executes a PURE +10 deg rotation strictly around the locked bottom pivot axis!
-        # Unconditionally stable semi-implicit Euler on damping: v_next = (v + (F_net/M)*dt) / (1 + (B/M)*dt),
-        # guaranteeing zero numerical blowup for ANY passive damping scale alpha in [0.35, 3.00]!
-        if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
+        # During STRAIGHTEN, prevent free sliding inside the tight slot while keeping heavily-damped
+        # micro-compliance (+-2.5 mm, <= 4 mm/s) if a calibration pitch/X error presses against the back wall!
+        if self.state == ContactState.SEATED:
             self.v_xyz[0] = 0.0
             self.v_xyz[1] = 0.0
+        elif self.state == ContactState.STRAIGHTEN:
+            f_net_x = self._deadband(float(f_slot[0]), 4.0)
+            self.v_xyz[0] = (self.v_xyz[0] + (f_net_x / M_x) * dt) / (1.0 + (3.5 * B_x / M_x) * dt)
+            self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.006, 0.006))
+            self.v_xyz[1] = 0.0
+            self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
         else:
             f_net_x = blend * fx - K_x * self.e_xyz[0]
             f_net_y = blend * fy - K_y * self.e_xyz[1]
@@ -537,6 +547,18 @@ class PivotAdmittanceController:
                 # Higher axial damping alpha_z makes feed respond more cautiously to upward force
                 denom = max(12.0, 22.0 / max(a_z, 0.5))
                 feed = base_feed * max(0.05, 1.0 - f_res / denom)
+                # Entry/roller-guide soft relief: when side-limiting-long-edge touches slot top roller
+                # (|Fx| > 12 N or |dM| > 6.5 Nm or |M_raw| > 17 Nm), pause downward feed or gently back off
+                # so roller-axle pitch (Ry) and lateral X compliance align smoothly without building high moment!
+                ext_m_mag = float(np.linalg.norm(ext_wrench_sensor[3:]))
+                raw_m_high = raw_moment_norm_nm is not None and float(raw_moment_norm_nm) > self.p.soft_relief_m_raw_nm
+                if self.depth_m < self.p.bottom_depth_min_m:
+                    if abs(float(f_slot[0])) > 30.0 or ext_m_mag > self.p.soft_relief_dm_nm + 2.0 or (raw_m_high and ext_m_mag > 4.5):
+                        feed = -0.0025
+                    elif abs(float(f_slot[0])) > self.p.soft_relief_fx_n or ext_m_mag > self.p.soft_relief_dm_nm:
+                        feed = 0.0
+                    elif abs(float(f_slot[0])) > 10.0:
+                        feed *= max(0.30, 1.0 - (abs(float(f_slot[0])) - 10.0) / 18.0)
                 # Compliant backoff if strong jamming spikes before bottom zone
                 if fz_up_signed > 20.0 and self.depth_m < self.p.bottom_depth_min_m:
                     feed = -0.006
@@ -587,12 +609,25 @@ class PivotAdmittanceController:
 
         elif self.state == ContactState.STRAIGHTEN:
             # PURE +10.0 deg rotation around locked bottom workpiece pivot (-10.0 -> 0.00 deg)!
-            # ZERO horizontal X/Y translation inside slot; only micro K_z=0 vertical relief handles the 2 mm bottom arc!
+            # Handles true back-wall flush contact under +-2.5 deg slot pitch calibration error:
+            # once near vertical (progress > 0.65) and flat back face presses flush onto the vertical
+            # aluminum back wall (|fx| > 16 N or |my| > 4.5 Nm), stop over-rotating past the wall and seat!
             _step_axial_floor_relief()
-            if self._straighten_progress < 1.0:
-                rate = (1.0 / 2.20) * float(np.clip(beta_feed, 0.65, 1.25))
-                if abs(my) > 6.0 or fz_up_signed > 22.0:
-                    rate *= 0.45
+            back_wall_flush = (
+                self._straighten_progress >= 0.65
+                and abs(self.tilt_deg) <= 3.5
+                and (abs(float(f_slot[0])) >= 16.0 or abs(float(m_slot[1])) >= 4.5)
+            )
+            if back_wall_flush:
+                self._back_flush_steps = getattr(self, "_back_flush_steps", 0) + 1
+            else:
+                self._back_flush_steps = 0
+
+            if self._straighten_progress < 1.0 and self._back_flush_steps < 4:
+                str_dur = max(1.0, float(self.p.straighten_duration_s))
+                rate = (1.0 / str_dur) * float(np.clip(beta_feed, 0.65, 1.25))
+                if abs(my) > 4.0 or abs(float(f_slot[0])) > 12.0 or fz_up_signed > 22.0:
+                    rate *= 0.35
                 self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
                 s = self._straighten_progress
                 eased = s * s * (3.0 - 2.0 * s)
@@ -600,14 +635,15 @@ class PivotAdmittanceController:
                 self.tilt_deg = float((1.0 - eased) * start_deg)
                 self._flat_settle_steps = 0
             else:
-                # Flat-seat touchdown: after reaching exact 0.00 deg, gently settle flush onto the true aluminum floor
-                self.tilt_deg = 0.0
+                # Flat-seat touchdown: hold true wall-aligned angle (do NOT over-rotate past wall!)
+                if self._back_flush_steps < 4:
+                    self.tilt_deg = 0.0
                 self._flat_settle_steps = getattr(self, "_flat_settle_steps", 0) + 1
-                if fz_up_signed < 5.0 and self._flat_settle_steps < 25:
+                if fz_up_signed < 5.0 and self._flat_settle_steps < 20 and self._back_flush_steps < 4:
                     self.e_xyz[2] = float(
                         np.clip(self.e_xyz[2] - 0.005 * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
                     )
-                if fz_up_signed >= 5.0 or self._flat_settle_steps >= 25:
+                if fz_up_signed >= 5.0 or self._flat_settle_steps >= 20 or self._back_flush_steps >= 4:
                     self.v_xyz[:] = 0.0
                     self.v_ry = 0.0
                     self.discovered_bottom_depth_m = float(self.depth_m - self.e_xyz[2])

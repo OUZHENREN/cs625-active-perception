@@ -177,13 +177,19 @@ class PassiveMLPAdmittancePolicy:
 PassiveVariableDampingPolicy = PassiveMLPAdmittancePolicy
 
 
-def load_trained_rl_policy(path: pathlib.Path = DEFAULT_POLICY_PATH) -> PassiveMLPAdmittancePolicy | None:
-    if not path.exists():
-        return None
-    try:
-        return PassiveMLPAdmittancePolicy.load(path)
-    except Exception:
-        return None
+def load_trained_rl_policy(path: pathlib.Path | None = None) -> PassiveMLPAdmittancePolicy | None:
+    candidates = [pathlib.Path(path)] if path is not None else [
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+        DEFAULT_POLICY_PATH,
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            try:
+                return PassiveMLPAdmittancePolicy.load(cand)
+            except Exception:
+                continue
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +302,8 @@ def evaluate_insertion_episode(
         admittance_policy_fn=policy,
     )
 
-    peak_fz = peak_fy = peak_my = 0.0
+    peak_fx = peak_fz = peak_fy = peak_my = peak_m_raw = 0.0
+    m_raw_over_count = 0
     aborted = False
     abort_reason = ""
     q_cur = cell.get_arm_joints()
@@ -307,14 +314,27 @@ def evaluate_insertion_episode(
     for step_i in range(max_steps):
         steps = step_i + 1
         R_ft = cell.get_ft_site_rot()
-        ext = ft_proc.process(cell.read_kwr75_raw(), R_ft)
+        raw_w = cell.read_kwr75_raw()
+        m_raw_norm = float(np.linalg.norm(raw_w[3:]))
+        peak_m_raw = max(peak_m_raw, m_raw_norm)
+        ext = ft_proc.process(raw_w, R_ft)
         f_slot = s_rot_true.T @ (R_ft @ ext[:3])
         m_slot = s_rot_true.T @ (R_ft @ ext[3:])
+        peak_fx = max(peak_fx, abs(float(f_slot[0])))
         peak_fz = max(peak_fz, abs(float(f_slot[2])))
         peak_fy = max(peak_fy, abs(float(f_slot[1])))
         peak_my = max(peak_my, abs(float(m_slot[1])))
 
-        out = ctrl.step(ext, R_ft, ctrl_dt)
+        if m_raw_norm > 22.0:
+            m_raw_over_count += 1
+        else:
+            m_raw_over_count = 0
+        if m_raw_over_count >= 3:
+            aborted = True
+            abort_reason = f"kwr75_m_raw={m_raw_norm:.2f}Nm>22.0"
+            break
+
+        out = ctrl.step(ext, R_ft, ctrl_dt, raw_moment_norm_nm=m_raw_norm)
         action_hist.append((*out.damping_scales_xyz_ry, out.feed_scale))
         if out.aborted:
             aborted = True
@@ -360,19 +380,23 @@ def evaluate_insertion_episode(
     act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 4))
     act_jerk = float(np.mean(np.abs(np.diff(act_arr, axis=0)))) if len(act_arr) > 1 else 0.0
 
-    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low peak forces + fast smooth cycle
+    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low lateral Fx
+    # + continuous KWR75 sensor-frame |M_raw| hinge above 15.0 Nm (keeps peaks inside 18 Nm linear zone!)
+    m_raw_excess = max(0.0, peak_m_raw - 15.0)
     reward = (
-        (160.0 if success else -50.0)
-        - 1.50 * min(peak_fz, 120.0)
-        - 2.40 * min(peak_fy, 60.0)
-        - 6.00 * min(peak_my, 35.0)
-        - 2.00 * sim_s
+        (165.0 if success else -50.0)
+        - 1.40 * min(peak_fz, 120.0)
+        - 0.55 * min(peak_fx, 80.0)
+        - 2.20 * min(peak_fy, 60.0)
+        - 5.50 * min(peak_my, 35.0)
+        - 4.50 * min(m_raw_excess, 20.0)
+        - 1.80 * sim_s
         - 8.0 * min(bot_err_mm, 15.0)
         - 15.0 * min(tilt_deg, 8.0)
         - 5.0 * act_jerk
     )
     if aborted:
-        reward -= 70.0
+        reward -= 75.0
 
     return {
         "trial_id": trial_id,
@@ -383,9 +407,11 @@ def evaluate_insertion_episode(
         "expected_depth_mm": round(expected_depth_mm, 2),
         "bottom_err_mm": round(bot_err_mm, 3),
         "tilt_deg": round(tilt_deg, 3),
+        "peak_fx_n": round(peak_fx, 2),
         "peak_fz_n": round(peak_fz, 2),
         "peak_fy_n": round(peak_fy, 2),
         "peak_my_nm": round(peak_my, 3),
+        "peak_m_raw_nm": round(peak_m_raw, 3),
         "sim_time_s": round(sim_s, 2),
         "alpha_min": round(float(policy.min_observed_alpha) if policy else 1.0, 3),
         "alpha_max": round(float(policy.max_observed_alpha) if policy else 1.0, 3),
@@ -461,19 +487,20 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
         else:
             # Curriculum Stage 2: full harsh OOD DR (mix 2 standard-like + rest harsh unknown-floor stress!)
             if bi < 2:
-                dx = float(rng.uniform(-2.5, 2.5))
-                dy = float(rng.uniform(-2.5, 2.5))
-                dyaw = float(rng.uniform(-0.8, 0.8))
-                dpitch = float(rng.uniform(-0.8, 0.8))
+                # Standard + wide real-calibration entry X/pitch stress (side-edge vs top-roller)
+                dx = float(rng.uniform(-5.5, 5.5))
+                dy = float(rng.uniform(-3.0, 3.0))
+                dyaw = float(rng.uniform(-1.0, 1.0))
+                dpitch = float(rng.uniform(-2.5, 2.5))
                 fdz = float(rng.uniform(-2.5, 2.5))
-                mu = float(rng.uniform(0.11, 0.18))
+                mu = float(rng.uniform(0.11, 0.20))
                 solref = 0.0012
                 delay = 40.0
             else:
-                dx = float(rng.uniform(-3.0, 3.0))
-                dy = float(rng.uniform(-3.0, 3.0))
-                dyaw = float(rng.uniform(-1.0, 1.0))
-                dpitch = float(rng.uniform(-1.0, 1.0))
+                dx = float(rng.uniform(-4.5, 4.5))
+                dy = float(rng.uniform(-3.5, 3.5))
+                dyaw = float(rng.uniform(-1.2, 1.2))
+                dpitch = float(rng.uniform(-2.0, 2.0))
                 fdz = float(rng.uniform(-4.0, 4.0))
                 mu = float(rng.uniform(0.14, 0.30))
                 solref = float(rng.uniform(0.0010, 0.0018))
@@ -494,8 +521,8 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
     return scenarios
 
 
-def build_heldout_suites(eval_trials: int = 30) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Strictly disjoint held-out paired CRN evaluation suites."""
+def build_heldout_suites(eval_trials: int = 30) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Strictly disjoint held-out paired CRN evaluation suites (Standard, OOD Floor, Wide Real-Calib)."""
     rng_std = np.random.default_rng(20261220)
     std_suite = [
         {
@@ -527,7 +554,23 @@ def build_heldout_suites(eval_trials: int = 30) -> tuple[list[dict[str, Any]], l
         }
         for i in range(eval_trials)
     ]
-    return std_suite, ood_suite
+
+    rng_wide = np.random.default_rng(20261222)
+    wide_suite = [
+        {
+            "trial_id": 2000 + i,
+            "dx_mm": float(rng_wide.uniform(-5.5, 5.5)),
+            "dy_mm": float(rng_wide.uniform(-3.5, 3.5)),
+            "dyaw_deg": float(rng_wide.uniform(-1.2, 1.2)),
+            "dpitch_deg": float(rng_wide.uniform(-2.5, 2.5)),
+            "floor_dz_mm": float(rng_wide.uniform(-2.0, 2.0)),
+            "slot_mu": 0.16,
+            "solref_tc": 0.0012,
+            "delay_ms": 40.0,
+        }
+        for i in range(eval_trials)
+    ]
+    return std_suite, ood_suite, wide_suite
 
 
 def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -541,10 +584,13 @@ def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_depth_mm": round(float(np.mean([r["depth_mm"] for r in rows])), 2),
         "mean_bottom_err_mm": round(float(np.mean([r["bottom_err_mm"] for r in rows])), 3),
         "mean_tilt_deg": round(float(np.mean([r["tilt_deg"] for r in rows])), 3),
+        "mean_peak_fx_n": round(float(np.mean([r.get("peak_fx_n", 0.0) for r in rows])), 2),
         "mean_peak_fz_n": round(float(np.mean([r["peak_fz_n"] for r in rows])), 2),
         "max_peak_fz_n": round(float(np.max([r["peak_fz_n"] for r in rows])), 2),
         "mean_peak_fy_n": round(float(np.mean([r["peak_fy_n"] for r in rows])), 2),
         "mean_peak_my_nm": round(float(np.mean([r["peak_my_nm"] for r in rows])), 3),
+        "mean_peak_m_raw_nm": round(float(np.mean([r.get("peak_m_raw_nm", 0.0) for r in rows])), 3),
+        "max_peak_m_raw_nm": round(float(np.max([r.get("peak_m_raw_nm", 0.0) for r in rows])), 3),
         "mean_time_s": round(float(np.mean([r["sim_time_s"] for r in rows])), 2),
         "alpha_range": [
             round(min(r["alpha_min"] for r in rows), 3),
@@ -769,13 +815,15 @@ def train_and_evaluate(
         legacy_p = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_variable_damping_policy.npz"
         policy.save(legacy_p)
 
-        # Strictly disjoint held-out CRN evaluation: Suite 1 (Standard Rigid-Al N=30) & Suite 2 (Harsh OOD Unknown-Floor N=30)
-        std_suite, ood_suite = build_heldout_suites(eval_trials=eval_trials)
-        print("\n=== Running Held-Out Paired CRN Evaluation (Standard N=30 + Harsh OOD Unknown-Floor N=30) ===", flush=True)
+        # Strictly disjoint held-out CRN evaluation: Standard N=30, Harsh OOD Floor N=30, Wide Real-Calib N=30
+        std_suite, ood_suite, wide_suite = build_heldout_suites(eval_trials=eval_trials)
+        print("\n=== Running Held-Out Paired CRN Evaluation (Standard + OOD Floor + Wide Calib Error) ===", flush=True)
         std_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in std_suite]))
         std_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in std_suite]))
         ood_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ood_suite]))
         ood_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in ood_suite]))
+        wide_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in wide_suite]))
+        wide_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in wide_suite]))
 
     # Aggregate 3-seed learning curves (mean +- std per generation) for Thesis Ch. 5.5
     mean_curve = []
@@ -799,6 +847,8 @@ def train_and_evaluate(
     agg_std_rl = _aggregate_eval(std_rl)
     agg_ood_fixed = _aggregate_eval(ood_fixed)
     agg_ood_rl = _aggregate_eval(ood_rl)
+    agg_wide_fixed = _aggregate_eval(wide_fixed)
+    agg_wide_rl = _aggregate_eval(wide_rl)
 
     total_rollouts = len(seeds) * generations * pop_size * train_batch
     curves_payload = {
@@ -853,6 +903,12 @@ def train_and_evaluate(
             "trials_B": ood_fixed,
             "trials_C_RL": ood_rl,
         },
+        "wide_calib_error_n30": {
+            "fixed_B": agg_wide_fixed,
+            "passive_mlp_C_RL": agg_wide_rl,
+            "trials_B": wide_fixed,
+            "trials_C_RL": wide_rl,
+        },
     }
 
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
@@ -864,12 +920,16 @@ def train_and_evaluate(
     print(f"Saved 3-seed training curves -> {out_dir / 'rl_training_curves.json'}")
     print(f"Saved Ch. 5.5 RL report -> {out_p} (wall={report['training']['wall_time_s']} s)")
     print(
-        f"STANDARD RIGID-AL N=30: B={agg_std_fixed['success']}/{agg_std_fixed['n']} Fz={agg_std_fixed['mean_peak_fz_n']}N t={agg_std_fixed['mean_time_s']}s"
-        f" | C_RL={agg_std_rl['success']}/{agg_std_rl['n']} Fz={agg_std_rl['mean_peak_fz_n']}N t={agg_std_rl['mean_time_s']}s"
+        f"STANDARD RIGID-AL N=30: B={agg_std_fixed['success']}/{agg_std_fixed['n']} Fz={agg_std_fixed['mean_peak_fz_n']}N Mraw={agg_std_fixed['mean_peak_m_raw_nm']}Nm"
+        f" | C_RL={agg_std_rl['success']}/{agg_std_rl['n']} Fz={agg_std_rl['mean_peak_fz_n']}N Mraw={agg_std_rl['mean_peak_m_raw_nm']}Nm"
     )
     print(
-        f"HARSH OOD +-4mm FLOOR N=30: B={agg_ood_fixed['success']}/{agg_ood_fixed['n']} Fz={agg_ood_fixed['mean_peak_fz_n']}N My={agg_ood_fixed['mean_peak_my_nm']}Nm"
-        f" | C_RL={agg_ood_rl['success']}/{agg_ood_rl['n']} Fz={agg_ood_rl['mean_peak_fz_n']}N My={agg_ood_rl['mean_peak_my_nm']}Nm"
+        f"HARSH OOD +-4mm FLOOR N=30: B={agg_ood_fixed['success']}/{agg_ood_fixed['n']} Fz={agg_ood_fixed['mean_peak_fz_n']}N Mraw={agg_ood_fixed['mean_peak_m_raw_nm']}Nm"
+        f" | C_RL={agg_ood_rl['success']}/{agg_ood_rl['n']} Fz={agg_ood_rl['mean_peak_fz_n']}N Mraw={agg_ood_rl['mean_peak_m_raw_nm']}Nm"
+    )
+    print(
+        f"WIDE CALIB (+-5.5mm/+-2.5deg) N=30: B={agg_wide_fixed['success']}/{agg_wide_fixed['n']} Fx={agg_wide_fixed['mean_peak_fx_n']}N Mraw={agg_wide_fixed['mean_peak_m_raw_nm']}Nm(max {agg_wide_fixed['max_peak_m_raw_nm']})"
+        f" | C_RL={agg_wide_rl['success']}/{agg_wide_rl['n']} Fx={agg_wide_rl['mean_peak_fx_n']}N Mraw={agg_wide_rl['mean_peak_m_raw_nm']}Nm(max {agg_wide_rl['max_peak_m_raw_nm']})"
     )
     return report
 

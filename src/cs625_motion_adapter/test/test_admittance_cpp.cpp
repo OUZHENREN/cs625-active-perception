@@ -64,7 +64,7 @@ int main() {
   double dls_err_mm = (cs625_fk(q_dls).T_tcp.block<3, 1>(0, 3) - tgt_pos).norm() * 1000.0;
   CS625_REQUIRE(dls_err_mm < 0.2);
 
-  // 4. Quintic minimum-jerk speed governor
+  // 4. Quintic minimum-jerk speed governor & ArcLengthSmoothTrajectory + StitchAndBlend
   std::array<double, 6> q1{0.9, -1.2, -1.3, -0.5, 1.5, 0.8};
   auto traj = quintic_retime(q_ok, q1, 0.20, 0.008);
   CS625_REQUIRE(traj.size() > 10);
@@ -73,6 +73,75 @@ int main() {
     for (double v : pt.qd) max_qd = std::max(max_qd, std::abs(v));
   }
   CS625_REQUIRE(max_qd <= 0.201);
+
+  // 4b. Geometry-preserving arc-length C2 smoothing over 3 mm Cartesian straight-line waypoints
+  {
+    std::vector<std::array<double, 6>> line_pts;
+    Vec3 p_start = fk.T_tcp.block<3, 1>(0, 3);
+    Mat3 R_const = fk.T_tcp.block<3, 3>(0, 0);
+    Vec3 p_end = p_start + Vec3(0.0, 0.0, -0.060);  // 60 mm vertical straight line
+    auto q_iter = q_ref;
+    for (int k = 0; k <= 20; ++k) {
+      double f = static_cast<double>(k) / 20.0;
+      Vec3 pk = p_start + f * (p_end - p_start);
+      for (int it = 0; it < 12; ++it) q_iter = cs625_dls_ik_step(q_iter, pk, R_const, 0.03, 0.02);
+      line_pts.push_back(q_iter);
+    }
+    auto smooth = arc_length_smooth_retime(line_pts, 0.08, 0.02, 0.20);
+    CS625_REQUIRE(smooth.size() >= 20);
+    double peak_v = 0.0;
+    double max_lat_err_mm = 0.0;
+    for (const auto& sp : smooth) {
+      for (double v : sp.qd) peak_v = std::max(peak_v, std::abs(v));
+      Vec3 p_sp = cs625_fk(sp.q).T_tcp.block<3, 1>(0, 3);
+      double lat = std::hypot(p_sp.x() - p_start.x(), p_sp.y() - p_start.y()) * 1000.0;
+      max_lat_err_mm = std::max(max_lat_err_mm, lat);
+    }
+    CS625_REQUIRE(peak_v <= 0.081);
+    CS625_REQUIRE(max_lat_err_mm < 0.20);  // Strict Cartesian straight-line fidelity!
+    for (int j = 0; j < 6; ++j) {
+      CS625_REQUIRE(std::abs(smooth.front().qd[j]) < 1e-9);
+      CS625_REQUIRE(std::abs(smooth.back().qd[j]) < 1e-9);
+    }
+  }
+
+  // 4c. Multi-segment free-space chain stitching with bounded corner blend
+  {
+    std::vector<std::array<double, 6>> seg1{
+        {0.0, -1.5, -1.5, -0.8, 1.5, 0.0},
+        {0.2, -1.5, -1.5, -0.8, 1.5, 0.0},
+        {0.4, -1.5, -1.5, -0.8, 1.5, 0.0}};
+    std::vector<std::array<double, 6>> seg2{
+        {0.4, -1.5, -1.5, -0.8, 1.5, 0.0},
+        {0.4, -1.3, -1.5, -0.8, 1.5, 0.0},
+        {0.4, -1.1, -1.5, -0.8, 1.5, 0.0}};
+    auto blended = stitch_and_blend_chains({seg1, seg2}, 0.06, 8);
+    CS625_REQUIRE(blended.size() > 6);
+    // Start & end boundaries remain exact
+    CS625_REQUIRE(std::abs(blended.front()[0] - 0.0) < 1e-9);
+    CS625_REQUIRE(std::abs(blended.back()[1] - (-1.1)) < 1e-9);
+    // Corner (0.4, -1.5) is smoothly rounded without exceeding blend radius 0.06 rad
+    double min_corner_dist = 999.0;
+    for (const auto& bp : blended) {
+      min_corner_dist = std::min(min_corner_dist, std::hypot(bp[0] - 0.4, bp[1] - (-1.5)));
+    }
+    CS625_REQUIRE(min_corner_dist > 0.005 && min_corner_dist <= 0.061);
+  }
+
+  // 4d. Calibrated KWR75D three-tier FT & Elite wrist current guards
+  {
+    Vec6 base_w; base_w << 20.0, 24.0, 155.0, 0.5, 10.2, 0.2;
+    Vec6 healthy_w; healthy_w << 35.0, 24.0, 150.0, 0.6, 13.4, 0.3;  // Healthy perturbed peak 13.4 Nm
+    Vec6 hard_m_w; hard_m_w << 95.0, 25.0, 140.0, 1.0, 22.8, 0.5;   // Hard |M_raw| > 22.0 Nm
+    Vec6 delta_m_w; delta_m_w << 40.0, 25.0, 140.0, 0.5, 20.8, 0.2; // |dM| = 10.6 > 10.0 Nm
+    CS625_REQUIRE(lim.check_ft_hard_guard(healthy_w, &base_w, true, &reason));
+    CS625_REQUIRE(!lim.check_ft_hard_guard(hard_m_w, &base_w, false, &reason));
+    CS625_REQUIRE(!lim.check_ft_hard_guard(delta_m_w, &base_w, true, &reason));
+    std::array<double, 6> eff_ok{2.0, 8.0, 5.0, 4.5, 2.0, 1.0};
+    std::array<double, 6> eff_j4{2.0, 8.0, 5.0, 11.2, 2.0, 1.0};
+    CS625_REQUIRE(lim.check_wrist_effort(eff_ok, true, &reason));
+    CS625_REQUIRE(!lim.check_wrist_effort(eff_j4, true, &reason));
+  }
 
   // 5. Hand-guiding interlocks & hard 0.08 m/s cap & virtual wall
   HandGuideCore hg;

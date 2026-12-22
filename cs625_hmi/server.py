@@ -79,7 +79,8 @@ class HMIController:
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.05
+        self.speed_tier_rad_s: float = 0.08
+        self.nbv_mode: str = "fisher_active"
 
         # Gripper & hand-guiding safety flags
         self.carrying_workpiece: bool = False
@@ -112,6 +113,50 @@ class HMIController:
                 self.sim.sync_from_ros_joints(q_rad, span_mm=self.sim.gripper_span_mm)
             except Exception:
                 pass
+
+    def _run_real_gripper_bridge(
+        self,
+        command: str,
+        value_mm: float | None = None,
+        current: float | None = None,
+    ) -> dict[str, Any]:
+        """Invoke physical HIBTOT gripper via Windows PowerShell bridge (independent of robot E-stop)."""
+        ps_exe = "powershell.exe"
+        try:
+            import sys as _sys
+            if str(REPO_ROOT / "scripts") not in _sys.path:
+                _sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            from wsl_win import powershell_path as _ps_path
+            ps_exe = _ps_path() or "powershell.exe"
+        except Exception:
+            pass
+        args = [
+            ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", r"C:\Users\Public\hitbot_cmd.ps1",
+            "-Cmd", str(command),
+        ]
+        if value_mm is not None:
+            args += ["-Value", f"{float(value_mm):.2f}"]
+        if current is not None:
+            args += ["-Current", f"{float(current):.2f}"]
+        last_err = "no response from hitbot_cmd.ps1"
+        for _ in range(2):
+            try:
+                out = subprocess.run(args, capture_output=True, timeout=20)
+                stdout = (out.stdout or b"").decode("utf-8", "replace").strip()
+                stderr = (out.stderr or b"").decode("utf-8", "replace").strip()
+                lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+                if lines:
+                    data = json.loads(lines[-1])
+                    if isinstance(data, dict) and data.get("ok"):
+                        return data
+                    last_err = str(data.get("error") if isinstance(data, dict) else lines[-1])
+                else:
+                    last_err = stderr or f"rc={out.returncode}"
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+            time.sleep(0.4)
+        return {"ok": False, "error": f"HIBTOT 真机夹爪通信失败：{last_err}"}
 
     def log_event(self, level: str, msg: str) -> None:
         self.events.append({"ts": time.strftime("%H:%M:%S"), "level": level, "msg": msg})
@@ -387,6 +432,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             ("recorded_poses", "recorded_poses_report.json"),
         ):
             p = sim_dir / fname
+            if not p.is_file() and key == "rl_ablation":
+                for arch in ("thesis_mujoco_benchmarks_20261222", "thesis_mujoco_benchmarks_20261221"):
+                    cand = REPO_ROOT / "docs" / "evidence" / arch / fname
+                    if cand.is_file():
+                        p = cand
+                        break
             if p.is_file():
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
@@ -397,7 +448,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                             if k not in ("trials", "nominal_trials", "free_trials")
                         }
                         # Trim bulky per-trial arrays inside nested RL report dicts for fast browser payload
-                        for sub_k in ("standard_rigid_al_n30", "harsh_ood_unknown_floor_n30"):
+                        for sub_k in ("standard_rigid_al_n30", "harsh_ood_unknown_floor_n30", "wide_calib_error_n30"):
                             if isinstance(data.get(sub_k), dict):
                                 data[sub_k] = {
                                     sk: sv for sk, sv in data[sub_k].items() if not sk.startswith("trials_")
@@ -506,7 +557,36 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         )
         return JSONResponse(res, status_code=200 if res.get("ok") else 409)
 
+    async def api_gripper_status(_req: Request):
+        """Read live physical HIBTOT gripper span & init status (always operable during robot E-stop)."""
+        if ctrl.source == "ros2":
+            data = await asyncio.to_thread(ctrl._run_real_gripper_bridge, "status", None, None)
+            if not data.get("ok"):
+                return JSONResponse(
+                    {"ok": False, "source": "ros2", "error": data.get("error", "夹爪离线")},
+                    status_code=503,
+                )
+            motor_pos = float(data.get("position", data.get("position_mm", 0.0)) or 0.0)
+            span_mm = round(240.0 + motor_pos, 2)
+            ctrl.sim.gripper_span_mm = span_mm
+            return JSONResponse({
+                "ok": True,
+                "source": "ros2",
+                "gripper_span_mm": span_mm,
+                "motor_mm": round(motor_pos, 2),
+                "carrying_workpiece": ctrl.carrying_workpiece,
+                "bridge_data": data,
+            })
+        return JSONResponse({
+            "ok": True,
+            "source": "sim",
+            "gripper_span_mm": round(ctrl.sim.gripper_span_mm, 2),
+            "motor_mm": round(max(0.0, ctrl.sim.gripper_span_mm - 240.0), 2),
+            "carrying_workpiece": ctrl.carrying_workpiece or ctrl.sim.carrying_workpiece,
+        })
+
     async def api_gripper_command(req: Request):
+        """Gripper command handler: ALWAYS independent of robot E-stop/protective-stop!"""
         body = await req.json()
         cmd = str(body.get("cmd", "pos"))
         target_mm = float(body.get("span_mm", ctrl.sim.gripper_span_mm))
@@ -528,16 +608,98 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if carrying and target_mm < 280.0 and not allow_release:
             ctrl.log_event("ALARM", f"已拦截带件不安全松爪指令（目标 {target_mm:.1f} mm）")
             return JSONResponse(
-                {"ok": False, "error": "INTERLOCK_403: 携带工件时禁止松爪，请先确认落座并显式勾选防坠落解锁"},
+                {"ok": False, "error": "INTERLOCK_403: 携带工件时禁止松爪，请先确认托稳/落座并显式勾选防坠落解锁"},
                 status_code=403,
             )
+
+        if ctrl.source == "ros2":
+            motor_mm = round(max(0.0, min(60.0, target_mm - 240.0)), 2)
+            bridge_cmd = "init" if cmd == "init" else "grip"
+            res = await asyncio.to_thread(
+                ctrl._run_real_gripper_bridge,
+                bridge_cmd,
+                None if bridge_cmd == "init" else motor_mm,
+                None if bridge_cmd == "init" else 0.1,
+            )
+            if not res.get("ok"):
+                ctrl.log_event("ALARM", f"真机夹爪执行失败：{res.get('error')}")
+                return JSONResponse(
+                    {"ok": False, "real_bridge": True, "error": res.get("error", "真机夹爪失败")},
+                    status_code=502,
+                )
+            reported_motor = res.get("position", res.get("position_mm"))
+            actual = round(240.0 + float(reported_motor), 2) if reported_motor is not None else round(target_mm, 2)
+            ctrl.sim.gripper_span_mm = actual
+            if actual < 275.0:
+                ctrl.carrying_workpiece = False
+                ctrl.sim.carrying_workpiece = False
+            ctrl.log_event("INFO", f"真机 HIBTOT 夹爪动作完成（独立于机械臂急停）：实测跨距 {actual:.1f} mm")
+            return JSONResponse({
+                "ok": True,
+                "real_bridge": True,
+                "gripper_span_mm": actual,
+                "carrying_workpiece": ctrl.carrying_workpiece,
+                "bridge_data": res,
+            })
 
         actual = ctrl.sim.command_gripper(target_mm)
         if actual < 275.0:
             ctrl.carrying_workpiece = False
             ctrl.sim.carrying_workpiece = False
         ctrl.log_event("INFO", f"夹爪动作完成：当前跨距 {actual:.1f} mm")
-        return JSONResponse({"ok": True, "gripper_span_mm": actual, "carrying_workpiece": ctrl.carrying_workpiece})
+        return JSONResponse({"ok": True, "real_bridge": False, "gripper_span_mm": actual, "carrying_workpiece": ctrl.carrying_workpiece})
+
+    async def api_camera_action(req: Request):
+        """Independent camera health/restart control (never blocked by robot E-stop)."""
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        action = str(body.get("action", "health"))
+        if action == "health":
+            res = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, str(REPO_ROOT / "scripts" / "camera_mode.py"), "health", "--expect", "modeling"],
+                capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=15,
+            )
+            out_txt = ((res.stdout or "") + (res.stderr or "")).strip()
+            for ln in out_txt.splitlines()[-8:]:
+                ctrl.append_console(ln)
+            return JSONResponse({"ok": res.returncode == 0, "returncode": res.returncode, "output": out_txt[-1200:]})
+        if action == "modeling":
+            ok, msg = ctrl.start_subprocess(
+                "启动腕部相机 modeling",
+                [sys.executable, str(REPO_ROOT / "scripts" / "camera_mode.py"), "modeling"],
+            )
+            return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 409)
+        return JSONResponse({"ok": False, "error": f"不支持的相机动作: {action}"}, status_code=400)
+
+    async def api_storage_status(_req: Request):
+        """Report runtime/experiments disk usage & active recorder status."""
+        exp_root = REPO_ROOT / "runtime" / "experiments"
+        total_mb = 0.0
+        dir_count = 0
+        if exp_root.is_dir():
+            for p in exp_root.iterdir():
+                if p.is_dir():
+                    dir_count += 1
+                    for root, _, files in os.walk(p):
+                        for fn in files:
+                            try:
+                                total_mb += (pathlib.Path(root) / fn).stat().st_size / 1e6
+                            except OSError:
+                                pass
+        rec_state = None
+        st_path = REPO_ROOT / "runtime" / "recorder.state.json"
+        if st_path.exists():
+            try:
+                rec_state = json.loads(st_path.read_text(encoding="utf-8"))
+            except Exception:
+                rec_state = None
+        return JSONResponse({
+            "ok": True,
+            "experiments_dir_count": dir_count,
+            "experiments_size_mb": round(total_mb, 1),
+            "recorder_active": bool(rec_state),
+            "recorder_state": rec_state,
+        })
 
     # --- Live MuJoCo Demo (load / unload / full + real recorded poses), Obstacle, Preview & Live Studio :8766 ---
     async def api_sim_run_demo(req: Request):
@@ -625,14 +787,22 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ctrl_mode = str(body.get("controller_mode", "B"))
         if ctrl_mode not in ("B", "C_RL", "legacy"):
             ctrl_mode = "B"
+        nbv_mode = str(body.get("nbv_mode", ctrl.nbv_mode or "fisher_active"))
+        if nbv_mode not in ("fisher_active", "fisher_local", "station"):
+            nbv_mode = "fisher_active"
+        ctrl.nbv_mode = nbv_mode
+        max_depth_mm = float(body.get("max_depth_mm", 0.0) or 0.0)
         replay_speed = float(body.get("replay_speed_mult", ctrl.sim.plan_replay_speed))
         phases = body.get("phases")
         action_flag = "--dry-run" if action == "dry-run" else f"--{action}"
         cmd = [
             sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
             "--scope", scope, "--mode", "efficient", "--world", world,
+            "--nbv-mode", nbv_mode,
             "--force-controller", ctrl_mode, action_flag,
         ]
+        if max_depth_mm > 0.0:
+            cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
         if world == "real":
             real_cap = float(np.clip(speed_tier, 0.05, 0.20))
             if speed_tier > 0.20 + 1e-6:
@@ -744,7 +914,10 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/hand_guide/disarm", api_hand_guide_disarm, methods=["POST"]),
             Route("/api/hand_guide/heartbeat", api_hand_guide_hb, methods=["POST"]),
             Route("/api/hand_guide/push", api_hand_guide_push, methods=["POST"]),
+            Route("/api/gripper/status", api_gripper_status),
             Route("/api/gripper/command", api_gripper_command, methods=["POST"]),
+            Route("/api/camera/action", api_camera_action, methods=["POST"]),
+            Route("/api/storage/status", api_storage_status),
             Route("/api/sim/run_demo", api_sim_run_demo, methods=["POST"]),
             Route("/api/sim/stop_demo", api_sim_stop_demo, methods=["POST"]),
             Route("/api/plan/replay", api_plan_replay, methods=["POST"]),

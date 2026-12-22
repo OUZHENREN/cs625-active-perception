@@ -19,6 +19,7 @@ import glob
 import json
 import math
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -100,6 +101,15 @@ SAFE_TRANSIT_PHASES = (
 EFFORT_LIMIT_EXIT_CODE = 20  # 独立退出码（15 已被 REFUSED_CONTACT 占用）
 FORCE_GUARD_EXIT_CODE = 21   # 六维力接触卫士触发（2026-12-18）
 JOINT_EFFORT_EXIT_CODE = 22  # 单关节力矩越限（2026-12-18）
+SIGNAL_CANCEL_EXIT_CODE = 130  # 收到 SIGINT/SIGTERM 并已取消控制器目标
+
+# KWR75D 三级保护校准值（18 N·m 额定 / 54 N·m 300% 机械安全过载；
+# 实测 pre_insert 静态 |M|≈10.3 N·m，健康受扰插装峰值 13.4 N·m / 外力矩 4.6 N·m）：
+KWR75_ABS_MOMENT_HARD_NM = 22.0
+KWR75_DELTA_MOMENT_GUARD_NM = 10.0
+KWR75_DELTA_FORCE_GUARD_N = 38.0
+# Elite CS625 /joint_states.effort 实际为电机电流标度（J4 满幅约 12.7），不是 100 N·m：
+WRIST_CURRENT_ABS_LIMIT = 10.5
 
 # 各关节力矩上限（来自 /robot_description，2026-12-18 实测）：
 #   shoulder 730 / elbow 430 / wrist 100 N·m。
@@ -109,6 +119,82 @@ JOINT_EFFORT_LIMIT_NM = {
     "shoulder_pan_joint": 730.0, "shoulder_lift_joint": 730.0, "elbow_joint": 430.0,
     "wrist_1_joint": 100.0, "wrist_2_joint": 100.0, "wrist_3_joint": 100.0,
 }
+
+
+def wrist_current_violation(per_joint: dict[str, list[float]],
+                            limit: float = WRIST_CURRENT_ABS_LIMIT,
+                            hold: int = 3) -> str | None:
+    """Elite CS625 腕部电机电流标度保护（避免 J4 在 12.7 饱和而 70 N·m 阈值永不触发）。"""
+    if limit <= 0:
+        return None
+    for name in ("wrist_1_joint", "wrist_2_joint", "wrist_3_joint"):
+        samples = per_joint.get(name) or []
+        if len(samples) >= hold and min(samples[-hold:]) > limit:
+            return f"{name} |effort|={min(samples[-hold:]):.2f} > 腕部安全限 {limit:.1f}（连续 {hold} 帧）"
+    return None
+
+
+def moment_violation(
+    baseline_6d: list[float] | None,
+    samples_6d: list[list[float]],
+    *,
+    abs_moment_nm: float = KWR75_ABS_MOMENT_HARD_NM,
+    delta_moment_nm: float = KWR75_DELTA_MOMENT_GUARD_NM,
+    delta_force_n: float = KWR75_DELTA_FORCE_GUARD_N,
+    hold: int = 3,
+) -> str | None:
+    """KWR75D 独立力矩与外力硬截停检查（连续 hold 帧确认，防单点尖峰）。"""
+    need = max(1, int(hold))
+    if len(samples_6d) < need:
+        return None
+    recent = samples_6d[-need:]
+    if abs_moment_nm > 0:
+        m_norms = [math.sqrt(s[3] ** 2 + s[4] ** 2 + s[5] ** 2) for s in recent if len(s) >= 6]
+        if len(m_norms) == need and all(v > abs_moment_nm for v in m_norms):
+            return f"KWR75 |M_raw|={m_norms[-1]:.2f} N·m > {abs_moment_nm:.1f} N·m（连续 {need} 帧）"
+    if baseline_6d and len(baseline_6d) >= 6:
+        dm_norms = [
+            math.sqrt(sum((float(s[i]) - float(baseline_6d[i])) ** 2 for i in range(3, 6)))
+            for s in recent if len(s) >= 6
+        ]
+        if delta_moment_nm > 0 and len(dm_norms) == need and all(v > delta_moment_nm for v in dm_norms):
+            return f"KWR75 |ΔM|={dm_norms[-1]:.2f} N·m > {delta_moment_nm:.1f} N·m（连续 {need} 帧）"
+        df_norms = [
+            math.sqrt(sum((float(s[i]) - float(baseline_6d[i])) ** 2 for i in range(3)))
+            for s in recent if len(s) >= 3
+        ]
+        if delta_force_n > 0 and len(df_norms) == need and all(v > delta_force_n for v in df_norms):
+            return f"KWR75 |ΔF|={df_norms[-1]:.1f} N > {delta_force_n:.1f} N（连续 {need} 帧）"
+    return None
+
+
+def compute_smooth_velocities(
+    points: list[list[float]],
+    times: list[float],
+    speed_cap: float,
+) -> list[list[float]]:
+    """Compute C1/C2-smooth interior joint velocities (zero at start & end) bounded by speed_cap."""
+    n = len(points)
+    if n == 0:
+        return []
+    dof = len(points[0])
+    vels = [[0.0] * dof for _ in range(n)]
+    if n < 3:
+        return vels
+    cap = max(float(speed_cap), 1e-4)
+    for i in range(1, n - 1):
+        dt = max(float(times[i + 1]) - float(times[i - 1]), 1e-4)
+        for j in range(dof):
+            v = (float(points[i + 1][j]) - float(points[i - 1][j])) / dt
+            # Clamp to speed cap and zero out at local extrema (monotonicity-preserving Fritsch-Carlson)
+            d_prev = float(points[i][j]) - float(points[i - 1][j])
+            d_next = float(points[i + 1][j]) - float(points[i][j])
+            if d_prev * d_next <= 0.0:
+                v = 0.0
+            else:
+                v = max(-cap, min(cap, v))
+            vels[i][j] = v
+    return vels
 
 
 def joint_effort_violation(per_joint: dict[str, list[float]], frac: float,
@@ -581,6 +667,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="六维力接触卫士：|ΔFz|（世界系，近似下压方向）超过该值即取消。0=关闭")
     parser.add_argument("--force-guard-hold", type=int, default=2,
                         help="六维力接触卫士连续确认采样数（默认 2）")
+    parser.add_argument("--abs-moment-limit", type=float, default=KWR75_ABS_MOMENT_HARD_NM,
+                        help="KWR75 绝对力矩硬截停上限（N·m，默认 22.0；0=关闭）")
+    parser.add_argument("--delta-moment-limit", type=float, default=KWR75_DELTA_MOMENT_GUARD_NM,
+                        help="KWR75 增量力矩硬截停上限（N·m，默认 10.0；0=关闭）")
+    parser.add_argument("--wrist-current-limit", type=float, default=WRIST_CURRENT_ABS_LIMIT,
+                        help="Elite 腕部电流标度硬上限（默认 10.5；0=关闭）")
     parser.add_argument("--joint-effort-frac", type=float, default=0.70,
                         help="单关节力矩闸：任一关节 |effort| 超过该比例的上限即取消"
                              "（默认 0.70；上限 肩730/肘430/腕100 N·m）。0=关闭")
@@ -774,17 +866,49 @@ def main() -> int:
         return ("alive" if peak >= 1.0 else "dead"), peak
 
     node.create_subscription(JointState, "/joint_states", _on_joints, 10)
-    # 2026-12-18：六维力接触卫士（插入/扶正用）。只读订阅，不改变控制方式。
+    # 2026-12-22：全流程常驻只读订阅 /ft_sensor/wrench（6D 力+力矩），
+    # 即使未传 --force-guard-n，只要传感器在线就强制守住 |M_raw| ≤ 22 N·m 红线。
     wrenches: list[list[float]] = []
-    if args.force_guard_n > 0 or args.force_guard_fz_n > 0:
+    wrenches_6d: list[list[float]] = []
+    try:
         from geometry_msgs.msg import WrenchStamped
 
         def _on_wrench(msg) -> None:
-            w = msg.wrench.force
-            wrenches.append([float(w.x), float(w.y), float(w.z)])
+            f = msg.wrench.force
+            t = msg.wrench.torque
+            wrenches.append([float(f.x), float(f.y), float(f.z)])
+            wrenches_6d.append([float(f.x), float(f.y), float(f.z),
+                                float(t.x), float(t.y), float(t.z)])
             del wrenches[:-200]
+            del wrenches_6d[:-200]
 
         node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench, 50)
+    except Exception:
+        pass
+
+    # 注册 SIGINT/SIGTERM 处理器：任务被强停时立刻取消当前 FollowJointTrajectory 目标，
+    # 绝不让孤儿轨迹留在 arm_controller 里盲跑（2026-12-21 撞击事故根因修复）。
+    active_goal_box: dict[str, object] = {"handle": None, "signaled": 0}
+
+    def _on_terminate_signal(signum, _frame):
+        active_goal_box["signaled"] = int(signum)
+        h = active_goal_box.get("handle")
+        if h is not None:
+            try:
+                print(f"\n[SAFETY_SIGNAL] 收到信号 {signum}，正在同步取消 arm_controller 轨迹目标...")
+                cancel_fut = h.cancel_goal_async()
+                t_c = time.time() + 2.5
+                while not cancel_fut.done() and time.time() < t_c:
+                    rclpy.spin_once(node, timeout_sec=0.05)
+                print("[SAFETY_SIGNAL] 已下发 CancelGoal 回执。")
+            except Exception as exc:
+                print(f"[SAFETY_SIGNAL] CancelGoal 异常: {exc}")
+
+    try:
+        signal.signal(signal.SIGINT, _on_terminate_signal)
+        signal.signal(signal.SIGTERM, _on_terminate_signal)
+    except ValueError:
+        pass
     probe_deadline = time.time() + 3.0
     while not latest and time.time() < probe_deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -892,14 +1016,18 @@ def main() -> int:
         # （2026-11-20 21:12 任务⑪ 就是这样失败的）。
         # 开头保持不动后，这段时间期望位置与实际位置都是静止，检查必然通过。
         lead = max(0.0, float(args.launch_hold))
+        raw_q_list = [list(point["q"]) for point in data["points"]]
+        smooth_vels = compute_smooth_velocities(raw_q_list, governed, speed_cap)
         if lead > 0.0:
             hold = JointTrajectoryPoint()
             hold.positions = list(data["points"][0]["q"])
+            hold.velocities = [0.0] * len(hold.positions)
             hold.time_from_start = Duration(sec=0, nanosec=0)
             goal.trajectory.points.append(hold)
-        for point, stamp in zip(data["points"], governed):
+        for point, stamp, vel in zip(data["points"], governed, smooth_vels):
             message = JointTrajectoryPoint()
             message.positions = point["q"]
+            message.velocities = vel
             shifted = stamp + lead
             message.time_from_start = Duration(
                 sec=int(shifted), nanosec=int((shifted - int(shifted)) * 1e9)
@@ -977,18 +1105,22 @@ def main() -> int:
                                         limit_fz_n=args.force_guard_fz_n,
                                         hold=max(1, args.force_guard_hold))
         force_baseline: list[float] = []
-        if force_guard.limit_n > 0 or force_guard.limit_fz_n > 0:
-            deadline = time.time() + 2.0
-            while len(wrenches) < 8 and time.time() < deadline:
+        wrench_baseline_6d: list[float] = []
+        if len(wrenches_6d) < 5:
+            deadline = time.time() + (2.0 if (force_guard.limit_n > 0 or force_guard.limit_fz_n > 0) else 0.5)
+            while len(wrenches_6d) < 8 and time.time() < deadline:
                 rclpy.spin_once(node, timeout_sec=0.05)
-            if len(wrenches) >= 3:
-                tail = wrenches[-20:]
-                force_baseline = [sum(col) / len(tail) for col in zip(*tail)]
+        if len(wrenches_6d) >= 3:
+            tail6 = wrenches_6d[-20:]
+            wrench_baseline_6d = [sum(col) / len(tail6) for col in zip(*tail6)]
+            if force_guard.limit_n > 0 or force_guard.limit_fz_n > 0:
+                force_baseline = wrench_baseline_6d[:3]
                 print(f"[六维力卫士] 基线 F=({force_baseline[0]:.1f},{force_baseline[1]:.1f},"
-                      f"{force_baseline[2]:.1f}) N｜阈值 |ΔF|>{force_guard.limit_n:.0f} N / "
-                      f"|ΔFz|>{force_guard.limit_fz_n:.0f} N")
-            else:
-                print("[六维力卫士] 没有 /ft_sensor/wrench 采样 → 本段不启用（回落到力矩看门狗）")
+                      f"{force_baseline[2]:.1f}) N M=({wrench_baseline_6d[3]:.2f},{wrench_baseline_6d[4]:.2f},"
+                      f"{wrench_baseline_6d[5]:.2f}) N·m｜红线 |M_raw|≤{args.abs_moment_limit:.1f} / "
+                      f"|ΔM|≤{args.delta_moment_limit:.1f} / |ΔF|≤{force_guard.limit_n:.0f} N")
+        elif force_guard.limit_n > 0 or force_guard.limit_fz_n > 0:
+            print("[六维力卫士] 没有 /ft_sensor/wrench 采样 → 本段不启用（回落到力矩看门狗）")
         if effort_state != "alive":
             # 记录失败瞬间的机器人状态：只报"力矩死流"无法区分是保护停止、
             # 模式切换还是话题掉线，而这三者的处置完全不同。
@@ -1030,6 +1162,7 @@ def main() -> int:
         if handle is None or not handle.accepted:
             print("REJECTED")
             return 4
+        active_goal_box["handle"] = handle
         result_future = handle.get_result_async()
         # 清空发包前的静态探针采样，避免残留采样在起动前误触 EFFORT_LIMIT
         efforts.clear()
@@ -1061,7 +1194,13 @@ def main() -> int:
         # moving, otherwise the robot is not executing what it accepted.
         motion_seen = expected_span <= 0.02
         while not result_future.done() and time.time() - started < wait_budget:
+            if active_goal_box.get("signaled"):
+                active_goal_box["handle"] = None
+                return SIGNAL_CANCEL_EXIT_CODE
             rclpy.spin_once(node, timeout_sec=args.fault_poll)
+            if active_goal_box.get("signaled"):
+                active_goal_box["handle"] = None
+                return SIGNAL_CANCEL_EXIT_CODE
             # An E-stop / protective stop ends the trajectory immediately; report
             # it as such instead of waiting for the controller's timeout.
             safety_now = state.get("safety")
@@ -1107,8 +1246,11 @@ def main() -> int:
                         pass
                     return EFFORT_LIMIT_EXIT_CODE
             if per_joint_limit > 0:
-                reason = None if args.skip_effort_guard else joint_effort_violation(
-                    {k: v for k, v in joint_efforts.items() if v}, per_joint_limit)
+                reason = None if args.skip_effort_guard else (
+                    joint_effort_violation({k: v for k, v in joint_efforts.items() if v}, per_joint_limit)
+                    or wrist_current_violation({k: v for k, v in joint_efforts.items() if v},
+                                               limit=args.wrist_current_limit, hold=3)
+                )
                 if reason:
                     cancel = handle.cancel_goal_async()
                     rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
@@ -1120,6 +1262,26 @@ def main() -> int:
                     except OSError:
                         pass
                     return JOINT_EFFORT_EXIT_CODE
+            if not args.skip_effort_guard and wrenches_6d:
+                m_reason = moment_violation(
+                    wrench_baseline_6d if (force_guard.limit_n > 0 or force_guard.limit_fz_n > 0) else None,
+                    wrenches_6d,
+                    abs_moment_nm=args.abs_moment_limit,
+                    delta_moment_nm=args.delta_moment_limit,
+                    delta_force_n=KWR75_DELTA_FORCE_GUARD_N,
+                    hold=3,
+                )
+                if m_reason:
+                    cancel = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
+                    print(f"FORCE_GUARD: {m_reason}；已取消轨迹（KWR75 安全红线触发）")
+                    try:
+                        estop_marker.write_text(json.dumps({
+                            "t": time.time(), "reason": f"kwr75_guard {m_reason}",
+                            "file": str(path)}))
+                    except OSError:
+                        pass
+                    return FORCE_GUARD_EXIT_CODE
             if force_baseline and wrenches:
                 reason = force_violation(force_baseline, wrenches, force_guard)
                 if reason:
@@ -1184,6 +1346,7 @@ def main() -> int:
                 cancel = handle.cancel_goal_async()
                 rclpy.spin_until_future_complete(node, cancel, timeout_sec=5.0)
                 return 17
+        active_goal_box["handle"] = None
         if not result_future.done():
             print(f"TIMEOUT after {wait_budget:.0f} s; {robot_state_text()}")
             return 5

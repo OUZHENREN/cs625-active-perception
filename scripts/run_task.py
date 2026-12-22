@@ -320,8 +320,8 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
         command += ["--start-joints", start_joints]
     if getattr(args, "allow_release", False):
         command.append("--allow-release")
-    nbv_mode = getattr(args, "nbv_mode", "station")
-    if nbv_mode and nbv_mode != "station":
+    nbv_mode = getattr(args, "nbv_mode", "fisher_active")
+    if nbv_mode:
         command += ["--nbv-mode", nbv_mode]
     max_js = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
     if max_js > 0.0:
@@ -331,6 +331,9 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
     force_ctrl = str(getattr(args, "force_controller", "B") or "B")
     if force_ctrl:
         command += ["--force-controller", force_ctrl]
+    max_depth_mm = float(getattr(args, "max_depth_mm", 0.0) or 0.0)
+    if max_depth_mm > 0.0:
+        command += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
     return command
 
 
@@ -372,17 +375,19 @@ def main() -> int:
                              "real run (--confirm) is recorded: 20 Hz timeseries, phase "
                              "markers, camera frames, then trimmed and archived to "
                              "~/cs625_experiment_archive with an index line.")
-    parser.add_argument("--nbv-mode", default="station",
-                        choices=("station", "fisher_local"),
-                        help="NBV 选位模式：station = 已验证预教站位（默认）；"
-                             "fisher_local = 站位邻域 Z-buffer D+E Fisher 局部最优（含自动回退站位）")
+    parser.add_argument("--nbv-mode", default="fisher_active",
+                        choices=("fisher_active", "fisher_local", "station"),
+                        help="NBV 选位模式：fisher_active = 实拍经验黄金锥约束的主动 Fisher NBV（默认）；"
+                             "fisher_local = 站位邻域局部最优；station = 传统预教站位查表")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="用户自选单关节速度上限（rad/s，如 0.05/0.08/0.10/0.15/0.20）；"
-                             "真机仅允许向下限速，最高仍受执行器 0.10（接触/负载）与 0.20（空载白名单）硬上限约束")
+                        help="用户自选单关节速度上限（rad/s，默认真机 0.08 rad/s [4.6°/s]；"
+                             "可选 0.05/0.08/0.10/0.15/0.20，受 0.10 负载/0.20 白名单硬上限约束）")
     parser.add_argument("--force-controller", default="B",
                         choices=("B", "C_RL", "legacy"),
                         help="插装力控策略：B = 6-DOF 双滚轮轴解析分段导纳（默认）；"
                              "C_RL = 308 参数无源变阻尼 RL 策略；legacy = 旧版单轴 30 mm 导纳")
+    parser.add_argument("--max-depth-mm", type=float, default=0.0,
+                        help="力控插入最大测试深度（mm，0=完整 444.6 mm；如 220 用于首测入口过滚轮段）")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -507,6 +512,28 @@ def main() -> int:
 
     # finally 里要用到 recorder 的归档结果；提前初始化，避免"机器人未就绪就返回"时 KeyError
     summary["recorder"] = {"started": recorder_started, "archived": None}
+    active_child: dict[str, subprocess.Popen | None] = {"proc": None}
+
+    import signal as _signal
+
+    def _on_signal(signum, _frame):
+        proc = active_child.get("proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.send_signal(_signal.SIGTERM)
+                proc.wait(timeout=4.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        raise KeyboardInterrupt(f"received signal {signum}")
+
+    try:
+        _signal.signal(_signal.SIGINT, _on_signal)
+        _signal.signal(_signal.SIGTERM, _on_signal)
+    except ValueError:
+        pass
     try:
         for index, step in enumerate(steps):
             if index > 0 and args.handover == "confirm":
@@ -537,7 +564,13 @@ def main() -> int:
             command = runner_command(step_path, step, args)
             print(f"\n=== [{step}] {' '.join(command)}")
             started = time.time()
-            completed = subprocess.run(command, cwd=str(REPO))
+            proc = subprocess.Popen(command, cwd=str(REPO))
+            active_child["proc"] = proc
+            try:
+                rc = proc.wait()
+            finally:
+                active_child["proc"] = None
+            completed = subprocess.CompletedProcess(command, rc)
             elapsed = time.time() - started
             summary["steps"].append({"step": step, "returncode": completed.returncode,
                                      "seconds": round(elapsed, 1)})

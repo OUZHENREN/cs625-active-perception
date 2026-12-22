@@ -20,7 +20,9 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 import numpy as np
 import open3d as o3d
@@ -29,13 +31,56 @@ from scipy.spatial.transform import Rotation as R
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import coarse_pose as cp
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+FAST_CAD_ICP_CLI = (
+    REPO_ROOT / "install" / "cs625_target_perception" / "lib"
+    / "cs625_target_perception" / "fast_cad_icp_cli"
+)
+
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0])      # 沿对象 x 轴转 180°（文档里的 R_flip）
 CORNER_TOL_M = 0.002                        # 角点验证阈值 2 mm
 FLIP_MARGIN = 0.05                          # 翻转解与正解覆盖率差小于 5% 视为"有歧义"
 
 
+def _fine_icp_cpp(cloud: np.ndarray, cad_points: np.ndarray, init: np.ndarray) -> np.ndarray | None:
+    """Fast C++17 Eigen point-to-plane CAD ICP (<20 ms); returns None to fall back to Open3D."""
+    if not FAST_CAD_ICP_CLI.is_file():
+        return None
+    try:
+        obs = np.ascontiguousarray(np.asarray(cloud, dtype=np.float64)[:, :3])
+        cad = np.ascontiguousarray(np.asarray(cad_points, dtype=np.float64)[:, :3])
+        if len(obs) < 30 or len(cad) < 30:
+            return None
+        with tempfile.TemporaryDirectory(prefix="cs625_icp_") as td:
+            td_p = pathlib.Path(td)
+            obs_f = td_p / "obs.bin"
+            cad_f = td_p / "cad.bin"
+            init_f = td_p / "init.txt"
+            obs.tofile(obs_f)
+            cad.tofile(cad_f)
+            np.savetxt(init_f, np.asarray(init, dtype=np.float64), fmt="%.9f")
+            proc = subprocess.run(
+                [str(FAST_CAD_ICP_CLI), str(obs_f), str(cad_f), str(init_f), "0.004", "0.015"],
+                capture_output=True, text=True, timeout=10.0,
+            )
+            if proc.returncode != 0:
+                return None
+            out = json.loads((proc.stdout or "").strip().splitlines()[-1])
+            if not out.get("converged") or int(out.get("inliers", 0)) < 30:
+                return None
+            T = np.asarray(out["T_world_cad"], dtype=np.float64)
+            if T.shape == (4, 4) and np.all(np.isfinite(T)):
+                return T
+    except Exception:
+        return None
+    return None
+
+
 def fine_icp(cloud: np.ndarray, cad_points: np.ndarray, init: np.ndarray) -> np.ndarray:
-    """细尺度 ICP（2 mm 体素，多级阈值）。"""
+    """细尺度 ICP：优先调用编译好的 C++17 fast_cad_icp_cli（<20 ms），未编译时自动回退 Open3D。"""
+    cpp_T = _fine_icp_cpp(cloud, cad_points, init)
+    if cpp_T is not None:
+        return cpp_T
     observed = cp._prepared_cloud(cloud, 0.002)
     template = o3d.geometry.PointCloud()
     template.points = o3d.utility.Vector3dVector(cad_points)

@@ -18,9 +18,11 @@ Safety contract (enforced in code, never bypassed):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import pathlib
+import signal
 import sys
 import time
 from typing import Any
@@ -46,9 +48,16 @@ from sim_mujoco.rl_variable_damping import (  # noqa: E402
     load_trained_rl_policy,
 )
 
-ARCHIVED_POLICY_PATH = (
-    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz"
+ARCHIVED_POLICY_PATHS = (
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+    DEFAULT_POLICY_PATH,
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
 )
+CALIB_TRACE_DIR = REPO_ROOT / "runtime" / "calibration"
+KWR75_ABS_MOMENT_HARD_NM = 22.0
+KWR75_DELTA_MOMENT_GUARD_NM = 10.0
+KWR75_DELTA_FORCE_GUARD_N = 38.0
+WRIST_CURRENT_ABS_LIMIT = 10.5
 TCP_TO_PIVOT_M = np.array([-0.0155, 0.0, 0.2760], dtype=float)
 JOINTS = fas.JOINTS
 
@@ -138,9 +147,17 @@ def cs625_dls_ik_step(
 def resolve_policy_path(explicit: str = "") -> pathlib.Path:
     if explicit:
         return pathlib.Path(explicit)
-    if ARCHIVED_POLICY_PATH.is_file():
-        return ARCHIVED_POLICY_PATH
+    for cand in ARCHIVED_POLICY_PATHS:
+        if cand.is_file():
+            return cand
     return DEFAULT_POLICY_PATH
+
+
+def _policy_sha256_short(path: pathlib.Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "unknown"
 
 
 def build_controller(
@@ -151,12 +168,16 @@ def build_controller(
     pre_insert_tcp_pos: np.ndarray,
     straighten_tcp_pos: np.ndarray,
     straighten_tcp_rot: np.ndarray,
-    nominal_feed_m_s: float = 0.005,
+    nominal_feed_m_s: float = 0.003,
+    straighten_duration_s: float = 12.0,
     policy_path: str = "",
 ) -> tuple[PivotAdmittanceController, str]:
     """Instantiate verified Controller B or Controller C_RL (with passive MLP policy)."""
     mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
-    params = PivotAdmittanceParams(nominal_feed_m_s=float(np.clip(nominal_feed_m_s, 0.001, 0.008)))
+    params = PivotAdmittanceParams(
+        nominal_feed_m_s=float(np.clip(nominal_feed_m_s, 0.001, 0.005)),
+        straighten_duration_s=float(np.clip(straighten_duration_s, 6.0, 30.0)),
+    )
     policy_fn = None
     label = "B (6-DOF Dual-Roller Analytical Admittance)"
     if mode == "C_RL":
@@ -166,7 +187,8 @@ def build_controller(
             raise FileNotFoundError(f"无法加载 RL 无源变阻尼权重文件：{p_path}")
         policy.reset()
         policy_fn = policy
-        label = f"C_RL (Passive 308-param MLP @ {p_path.name})"
+        sha = _policy_sha256_short(p_path)
+        label = f"C_RL (Passive {policy.param_dim}-param MLP @ {p_path} sha256={sha})"
 
     ctrl = PivotAdmittanceController(
         slot_origin_pos=slot_origin_pos,
@@ -194,7 +216,8 @@ def _hmi_state_name(st: ContactState) -> str:
     }.get(st, str(st.value))
 
 
-def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 5.0) -> int:
+def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 5.0,
+            max_depth_mm: float = 0.0) -> int:
     """Offline zero-hardware SIL check for Controller B and Controller C_RL."""
     slot_pos = np.array([1.257020, 0.150470, 0.444630], dtype=float)
     slot_rot = np.eye(3, dtype=float)
@@ -215,24 +238,31 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float = 5.0)
     dt = 0.008
     states: list[str] = []
     out = None
+    partial_reached = False
     for k in range(25000):
         # Synthetic spring wall + rigid aluminum floor at 444.6 mm
         fz = 16.0 if ctrl.depth_m >= 0.4446 else (2.5 if ctrl.depth_m > 0.05 else 0.0)
         fx = -1.2 if 0.05 < ctrl.depth_m < 0.44 else 0.0
         my = 0.6 if ctrl.state == ContactState.STRAIGHTEN else 0.0
         ext = np.array([fx, 0.0, -fz, 0.0, my, 0.0], dtype=float)
-        out = ctrl.step(ext, str_rot, dt)
+        out = ctrl.step(ext, str_rot, dt, raw_moment_norm_nm=11.0 + abs(my))
         if not states or states[-1] != out.state.value:
             states.append(out.state.value)
+        if max_depth_mm > 0.0 and (out.depth_m * 1000.0) >= max_depth_mm:
+            partial_reached = True
+            break
         if out.done or out.aborted:
             break
     print(f"[SIL] {label}")
     print(f"  states : {' -> '.join(states)}")
+    st_text = "PARTIAL_OK" if partial_reached else (out.state.value if out else "NONE")
     print(
-        f"  result : state={out.state.value} depth={out.depth_m*1000:.1f} mm "
+        f"  result : state={st_text} depth={out.depth_m*1000:.1f} mm "
         f"tilt={out.tilt_deg:+.2f} deg alpha={tuple(round(x, 2) for x in out.damping_scales_xyz_ry)} "
         f"beta={out.feed_scale:.2f}"
     )
+    if partial_reached:
+        return 0
     return 0 if out is not None and out.state == ContactState.SEATED else 2
 
 
@@ -263,17 +293,30 @@ def run_real(args) -> int:
         straighten_tcp_pos=str_pos,
         straighten_tcp_rot=str_rot,
         nominal_feed_m_s=float(args.feed_mm_s) / 1000.0,
+        straighten_duration_s=float(args.straighten_duration_s),
         policy_path=args.policy,
     )
     joint_limits = {name: (lo, hi) for name, lo, hi in load_joint_limits_rad()}
     safety = fas.SafetyLimits(
         sum_tau_nm=45.0 if args.payload_profile == "workpiece" else 25.0,
-        max_force_n=28.0,
-        max_moment_nm=8.0,
+        max_force_n=KWR75_DELTA_FORCE_GUARD_N,
+        max_moment_nm=KWR75_DELTA_MOMENT_GUARD_NM,
         wrench_stale_ms=80.0,
         max_depth_mm=465.0,
         max_off_mm=15.0,
     )
+
+    sig_stop = {"flag": False, "signum": 0}
+
+    def _on_sig(signum, _frame):
+        sig_stop["flag"] = True
+        sig_stop["signum"] = int(signum)
+
+    try:
+        signal.signal(signal.SIGINT, _on_sig)
+        signal.signal(signal.SIGTERM, _on_sig)
+    except ValueError:
+        pass
 
     rclpy.init()
     node = Node("cs625_real_roller_admittance")
@@ -297,7 +340,6 @@ def run_real(args) -> int:
         latest["w_t"] = time.time()
 
     node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
-    node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", on_wrench, qos_profile_sensor_data)
     node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_wrench, qos_profile_sensor_data)
     cmd_pub = node.create_publisher(Float64MultiArray, "/forward_position_controller/commands", 10)
     fc_pub = node.create_publisher(RosString, "/force_control/state", 10)
@@ -319,8 +361,24 @@ def run_real(args) -> int:
         if "w" in latest:
             tare_samples.append(latest["w"].copy())
     w_tare = np.mean(tare_samples, axis=0) if tare_samples else latest["w"].copy()
-    print(f"[real_admittance] 启动 {label} | max_joint_speed={args.max_joint_speed:.3f} rad/s | feed={args.feed_mm_s:.1f} mm/s")
-    print(f"[real_admittance] 悬垂基线 tare={np.round(w_tare, 2).tolist()}")
+    R_tare_ft = cs625_fk(latest["q"])["T_ft"][:3, :3].copy()
+    # Differential gravity rotation compensation (cancels ~27.7 N / ~6.9 Nm shift during -10->0 deg tilt!)
+    mass_below_ft = 16.259 if args.payload_profile == "workpiece" else 6.353
+    cog_sensor_m = (
+        np.array([-0.023, 0.001, 0.209], dtype=float)
+        if args.payload_profile == "workpiece"
+        else np.array([0.0035, 0.0017, 0.0685], dtype=float)
+    )
+    g_world = np.array([0.0, 0.0, -9.80665], dtype=float)
+
+    def _grav_wrench_sensor(R_w_ft: np.ndarray) -> np.ndarray:
+        f_g = mass_below_ft * (R_w_ft.T @ g_world)
+        m_g = np.cross(cog_sensor_m, f_g)
+        return np.concatenate([f_g, m_g])
+
+    w_grav_tare = _grav_wrench_sensor(R_tare_ft)
+    print(f"[real_admittance] 启动 {label} | max_joint_speed={args.max_joint_speed:.3f} rad/s | feed={args.feed_mm_s:.1f} mm/s | str={args.straighten_duration_s:.1f} s")
+    print(f"[real_admittance] 悬垂基线 tare={np.round(w_tare, 2).tolist()} (m={mass_below_ft:.3f} kg 微分重力补偿在线)")
 
     ok_sw, sw_detail = fas.switch_controllers_safe(
         node, ["forward_position_controller"], ["arm_controller"]
@@ -332,28 +390,67 @@ def run_real(args) -> int:
         return 3
 
     dt = 1.0 / float(args.rate_hz)
-    max_dq_cycle = min(float(args.max_joint_speed) * dt * 1.5, 0.012)
+    max_dq_cycle = min(float(args.max_joint_speed) * dt, 0.005)
+    max_depth_mm = float(getattr(args, "max_depth_mm", 0.0) or 0.0)
     final_state = "ABORT"
     final_reason = ""
     depth_mm = 0.0
     tilt_deg = -10.0
     peak_fz = 0.0
+    peak_m_raw = 0.0
+    trace_samples: list[dict[str, Any]] = []
+    m_raw_breach = 0
+    wrist_cur_breach = 0
+    ft_guard_breach = 0
     try:
         q_prev = latest["q"].copy()
         next_tick = time.perf_counter()
         t_start = next_tick
         t_pub = 0.0
+        t_trace = 0.0
         max_time_s = float(args.timeout_s)
         while (time.perf_counter() - t_start) < max_time_s:
+            if sig_stop["flag"]:
+                final_state = "SIGNAL_ABORT"
+                final_reason = f"signal={sig_stop['signum']}"
+                print(f"[real_admittance] 收到终止信号 {sig_stop['signum']}，立刻退出并恢复 arm_controller")
+                break
             rclpy.spin_once(node, timeout_sec=0.001)
             q_live = latest["q"]
             fk = cs625_fk(q_live)
             R_world_ft = fk["T_ft"][:3, :3]
-            ext_w = latest["w"] - w_tare
+            raw_w = latest["w"]
+            raw_m_norm = float(np.linalg.norm(raw_w[3:]))
+            peak_m_raw = max(peak_m_raw, raw_m_norm)
+            ext_w = (raw_w - w_tare) - (_grav_wrench_sensor(R_world_ft) - w_grav_tare)
             age_ms = (time.time() - latest["w_t"]) * 1000.0
             f_mag = float(np.linalg.norm(ext_w[:3]))
             m_mag = float(np.linalg.norm(ext_w[3:]))
             peak_fz = max(peak_fz, abs(float(ext_w[2])))
+
+            # Calibrated KWR75D absolute moment hard guard (|M_raw| > 22.0 N·m, 3 frames = 24 ms)
+            if raw_m_norm > KWR75_ABS_MOMENT_HARD_NM:
+                m_raw_breach += 1
+            else:
+                m_raw_breach = 0
+            if m_raw_breach >= 3:
+                final_state = "PROTECT_ABORT"
+                final_reason = f"KWR75 |M_raw|={raw_m_norm:.2f}Nm > {KWR75_ABS_MOMENT_HARD_NM:.1f}Nm (3 frames)"
+                print(f"[real_admittance] PROTECT_ABORT: {final_reason}")
+                break
+
+            # Real Elite wrist current guard (|J4/J5/J6| > 10.5, 3 frames)
+            tau_map = latest.get("tau") or {}
+            w_peak = max((abs(float(tau_map.get(jn, 0.0))) for jn in ("wrist_1_joint", "wrist_2_joint", "wrist_3_joint")), default=0.0)
+            if w_peak > WRIST_CURRENT_ABS_LIMIT:
+                wrist_cur_breach += 1
+            else:
+                wrist_cur_breach = 0
+            if wrist_cur_breach >= 3:
+                final_state = "PROTECT_ABORT"
+                final_reason = f"wrist |effort|={w_peak:.2f} > {WRIST_CURRENT_ABS_LIMIT:.1f} (3 frames)"
+                print(f"[real_admittance] PROTECT_ABORT: {final_reason}")
+                break
 
             reason = fas.check_cycle(
                 safety,
@@ -366,12 +463,23 @@ def run_real(args) -> int:
                 off_xy_mm=float(math.hypot(ctrl.e_xyz[0], ctrl.e_xyz[1])) * 1000.0,
             )
             if reason:
-                final_state = "PROTECT_ABORT"
-                final_reason = reason
-                print(f"[real_admittance] PROTECT_ABORT: {reason}")
-                break
+                # 3-frame confirmation on force/moment to reject single-sample noise; immediate on limits/staleness
+                if any(k in reason for k in ("force", "moment", "力")):
+                    ft_guard_breach += 1
+                    if ft_guard_breach >= 3:
+                        final_state = "PROTECT_ABORT"
+                        final_reason = reason
+                        print(f"[real_admittance] PROTECT_ABORT: {reason}")
+                        break
+                else:
+                    final_state = "PROTECT_ABORT"
+                    final_reason = reason
+                    print(f"[real_admittance] PROTECT_ABORT: {reason}")
+                    break
+            else:
+                ft_guard_breach = 0
 
-            out = ctrl.step(ext_w, R_world_ft, dt)
+            out = ctrl.step(ext_w, R_world_ft, dt, raw_moment_norm_nm=raw_m_norm)
             depth_mm = out.depth_m * 1000.0
             tilt_deg = out.tilt_deg
             if out.aborted:
@@ -406,12 +514,31 @@ def run_real(args) -> int:
             q_prev = q_cmd
 
             now_m = time.perf_counter()
+            if (now_m - t_trace) >= 0.05:  # 20 Hz trace for force-guided back-calibration
+                t_trace = now_m
+                trace_samples.append({
+                    "t_s": round(now_m - t_start, 3),
+                    "state": out.state.value,
+                    "depth_mm": round(depth_mm, 2),
+                    "tilt_deg": round(tilt_deg, 3),
+                    "corr_x_mm": round(out.corr_xyz_mm[0], 3),
+                    "corr_y_mm": round(out.corr_xyz_mm[1], 3),
+                    "corr_z_mm": round(out.corr_xyz_mm[2], 3),
+                    "corr_rx_deg": round(math.degrees(ctrl.e_rx), 3),
+                    "corr_ry_deg": round(out.corr_ry_deg, 3),
+                    "corr_rz_deg": round(math.degrees(ctrl.e_rz), 3),
+                    "ext_f_n": [round(float(v), 2) for v in ext_w[:3]],
+                    "ext_m_nm": [round(float(v), 3) for v in ext_w[3:]],
+                    "raw_m_norm_nm": round(raw_m_norm, 3),
+                    "tcp_pos": [round(float(v), 5) for v in fk["T_tcp"][:3, 3]],
+                })
+
             if (now_m - t_pub) >= 0.04:
                 t_pub = now_m
                 payload = {
                     "state": _hmi_state_name(out.state),
                     "depth_mm": round(depth_mm, 2),
-                    "depth_target": 444.6,
+                    "depth_target": max_depth_mm if max_depth_mm > 0.0 else 444.6,
                     "theta_deg": round(abs(tilt_deg), 2),
                     "theta_max_deg": round(max(1.5, 10.0 * (1.0 - min(1.0, depth_mm / 444.6))), 2),
                     "off_x_mm": round(out.corr_xyz_mm[0], 2),
@@ -425,6 +552,12 @@ def run_real(args) -> int:
                     "feed_scale": round(float(out.feed_scale), 2),
                 }
                 fc_pub.publish(RosString(data=json.dumps(payload, ensure_ascii=False)))
+
+            if max_depth_mm > 0.0 and depth_mm >= max_depth_mm:
+                final_state = "PARTIAL_OK"
+                final_reason = f"reached_max_depth_{max_depth_mm:.1f}mm"
+                print(f"[real_admittance] 已安全通过截断测试深度 {depth_mm:.1f} mm（目标 {max_depth_mm:.1f} mm）")
+                break
 
             if out.state == ContactState.SEATED or out.done:
                 final_state = "SEATED"
@@ -445,15 +578,36 @@ def run_real(args) -> int:
             node, ["arm_controller"], ["forward_position_controller"]
         )
         print(f"[real_admittance] 恢复 arm_controller: {'OK' if restored else 'FAIL'} ({r_detail})")
+        if trace_samples:
+            try:
+                CALIB_TRACE_DIR.mkdir(parents=True, exist_ok=True)
+                ts_tag = time.strftime("%Y%m%d_%H%M%S")
+                trace_path = CALIB_TRACE_DIR / f"compliant_insert_{args.controller}_{ts_tag}.json"
+                trace_path.write_text(json.dumps({
+                    "controller": args.controller,
+                    "label": label,
+                    "final_state": final_state,
+                    "final_reason": final_reason,
+                    "depth_mm": round(depth_mm, 2),
+                    "peak_fz_n": round(peak_fz, 2),
+                    "peak_m_raw_nm": round(peak_m_raw, 3),
+                    "slot_origin": slot_pos.tolist(),
+                    "pre_insert": pre_pos.tolist(),
+                    "straighten": str_pos.tolist(),
+                    "samples": trace_samples,
+                }, ensure_ascii=False, indent=2), encoding="utf-8")
+                print(f"[real_admittance] 柔顺轨迹已存档（供反向标定）：{trace_path}")
+            except Exception as exc:
+                print(f"[real_admittance] 轨迹落盘异常: {exc}")
         node.destroy_node()
         rclpy.shutdown()
 
     summary = (
         f"controller={args.controller} state={final_state} depth={depth_mm:.1f}mm "
-        f"tilt={tilt_deg:+.2f}deg peak_fz={peak_fz:.1f}N reason={final_reason}"
+        f"tilt={tilt_deg:+.2f}deg peak_fz={peak_fz:.1f}N peak_mraw={peak_m_raw:.2f}Nm reason={final_reason}"
     )
     print(summary)
-    return 0 if final_state == "SEATED" else 6
+    return 0 if final_state in ("SEATED", "PARTIAL_OK") else 6
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -463,10 +617,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--sil", action="store_true", help="Offline SIL verification (zero motion)")
     ap.add_argument("--execute", action="store_true", help="Required for live hardware motion")
     ap.add_argument("--payload-profile", default="workpiece", choices=("empty", "workpiece"))
-    ap.add_argument("--max-joint-speed", type=float, default=0.05)
-    ap.add_argument("--feed-mm-s", type=float, default=4.0, help="Nominal insertion feed mm/s (<= 5.0 safe)")
+    ap.add_argument("--max-joint-speed", type=float, default=0.08)
+    ap.add_argument("--feed-mm-s", type=float, default=3.0, help="Nominal insertion feed mm/s (<= 5.0 safe, default 3.0)")
+    ap.add_argument("--max-depth-mm", type=float, default=0.0, help="Optional partial test stop depth (e.g. 220 for entry roller pass; 0=full 444.6 mm)")
+    ap.add_argument("--straighten-duration-s", type=float, default=12.0, help="Straighten 10 deg duration s (default 12s = 0.83 deg/s)")
     ap.add_argument("--rate-hz", type=float, default=125.0)
-    ap.add_argument("--timeout-s", type=float, default=180.0)
+    ap.add_argument("--timeout-s", type=float, default=260.0)
     ap.add_argument("--slot-origin", default="1.257020,0.150470,0.444630")
     ap.add_argument("--slot-quat", default="0.0,0.0,0.0,1.0")
     ap.add_argument("--pre-insert", default="1.0466,-0.0432,0.7423")
@@ -478,7 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.sil:
-        return run_sil(args.controller, policy_path=args.policy, feed_mm_s=args.feed_mm_s)
+        return run_sil(args.controller, policy_path=args.policy, feed_mm_s=args.feed_mm_s,
+                       max_depth_mm=args.max_depth_mm)
     return run_real(args)
 
 

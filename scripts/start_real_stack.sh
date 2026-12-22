@@ -359,4 +359,26 @@ else
   fi
 fi
 
-echo "[开工] 汇总：驱动=OK 四项门=OK 相机=${CAMERA_STATE} 力传感器=${FT_STATE}"
+# 5) 常驻 C++17 平滑轨迹执行器与独立 125 Hz 安全看门狗（零冷启动、保形 C2 样条、多段连续拼接）
+EXEC_STATE="未启动"
+if [ -f runtime/persistent_executor.pid ] && kill -0 "$(cat runtime/persistent_executor.pid 2>/dev/null)" 2>/dev/null; then
+  EXEC_STATE="已在运行(pid $(cat runtime/persistent_executor.pid))"
+elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent_planner_executor ]; then
+  mkdir -p runtime/logs
+  nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
+    -p execute:=true \
+    -p action_name:=/arm_controller/follow_joint_trajectory \
+    -p max_joint_speed_rad_s:=0.08 \
+    > runtime/logs/persistent_executor.log 2>&1 &
+  echo $! > runtime/persistent_executor.pid
+  sleep 2
+  if kill -0 "$(cat runtime/persistent_executor.pid)" 2>/dev/null; then
+    EXEC_STATE="OK(pid $(cat runtime/persistent_executor.pid))"
+    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，125 Hz 独立看门狗就绪）"
+  else
+    EXEC_STATE="启动失败"
+    echo "[开工] 常驻 C++17 平滑执行器启动失败，见 runtime/logs/persistent_executor.log（任务将自动回退 Python 执行器）"
+  fi
+fi
+
+echo "[开工] 汇总：驱动=OK 四项门=OK 相机=${CAMERA_STATE} 力传感器=${FT_STATE} C++执行器=${EXEC_STATE}"

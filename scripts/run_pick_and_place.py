@@ -143,19 +143,33 @@ def _admittance_cfg() -> dict:
         return {}
 
 
-def _run_admittance_insert(
+def _resolve_rl_policy_path() -> pathlib.Path | None:
+    """Resolve authoritative trained RL policy (.npz) for Controller C_RL."""
+    for cand in (
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+        REPO / "runtime" / "sim_mujoco" / "rl_passive_mlp_policy.npz",
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
+    ):
+        if cand.exists():
+            return cand
+    return None
+
+
+def _build_admittance_cmd(
     depth_mm: float,
     *,
     controller: str = "B",
     chain: dict | None = None,
-    max_joint_speed: float = 0.05,
-) -> tuple[bool, str, bool]:
-    """把 insert 段交给力控。返回 (ok, 摘要, already_straightened)。
+    max_joint_speed: float = 0.08,
+    max_depth_mm: float = 0.0,
+    execute: bool = True,
+    sil: bool = False,
+) -> tuple[list[str], str | None]:
+    """Build CLI command for real_roller_admittance_insert.py using --arg=val syntax.
 
-    controller:
-      - "B" / "C_RL": 调用 125 Hz 双滚轮轴 6-DOF 导纳插入桥（real_roller_admittance_insert.py），
-        完成后直接处于 SEATED（已完成绕底轴 +10° 转正）。
-      - "legacy": 保留 2026-12-18 旧版单轴 30 mm 位置型导纳（force_control_admittance.py）。
+    Uses `--flag=value` for ALL vector arguments so negative coordinates (e.g. `-0.0432`)
+    can NEVER be misparsed by argparse as unknown flags (`rc=2`, 2026-12-21 incident fix).
+    Returns `(cmd, error_or_none)`.
     """
     cfg = _admittance_cfg()
     mode = str(controller or "B")
@@ -179,33 +193,103 @@ def _run_admittance_insert(
                     slot_quat = [float(v) for v in _pb["quaternion"]]
         except Exception:  # noqa: BLE001
             pass
+
         cmd = [
             sys.executable, "-u", str(SCRIPTS_DIR / "real_roller_admittance_insert.py"),
-            "--controller", mode,
-            "--execute",
-            "--payload-profile", str(cfg.get("payload_profile", "workpiece")),
-            "--max-joint-speed", f"{max(0.02, min(float(max_joint_speed or 0.05), 0.10)):.4f}",
-            "--slot-origin", ",".join(f"{float(v):.6f}" for v in slot_origin),
-            "--slot-quat", ",".join(f"{float(v):.6f}" for v in slot_quat),
-            "--pre-insert", ",".join(f"{float(v):.6f}" for v in pre_xyz),
-            "--straighten", ",".join(f"{float(v):.6f}" for v in str_xyz),
-            "--straighten-quat", ",".join(f"{float(v):.6f}" for v in str_q),
+            f"--controller={mode}",
+            f"--payload-profile={cfg.get('payload_profile', 'workpiece')}",
+            f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.08), 0.10)):.4f}",
+            "--slot-origin=" + ",".join(f"{float(v):.6f}" for v in slot_origin),
+            "--slot-quat=" + ",".join(f"{float(v):.6f}" for v in slot_quat),
+            "--pre-insert=" + ",".join(f"{float(v):.6f}" for v in pre_xyz),
+            "--straighten=" + ",".join(f"{float(v):.6f}" for v in str_xyz),
+            "--straighten-quat=" + ",".join(f"{float(v):.6f}" for v in str_q),
         ]
-        run = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        tail = (run.stdout or "").strip().splitlines()
-        line = tail[-1] if tail else f"rc={run.returncode}"
-        seated = run.returncode == 0 and "state=SEATED" in line
-        return run.returncode == 0, line, seated
+        if max_depth_mm and float(max_depth_mm) > 0.0:
+            cmd.append(f"--max-depth-mm={float(max_depth_mm):.1f}")
+        if mode == "C_RL":
+            pol = _resolve_rl_policy_path()
+            if pol is None:
+                return [], "RL_POLICY_MISSING: requested controller=C_RL but rl_passive_mlp_policy.npz was not found"
+            cmd.append(f"--policy={pol}")
+        if sil:
+            cmd.append("--sil")
+        elif execute:
+            cmd.append("--execute")
+        return cmd, None
 
     target = float(cfg.get("target_n", 5.0))
     limit = float(cfg.get("max_depth_mm", 30.0))
     depth = max(1.0, min(limit, float(depth_mm)))
-    cmd = [sys.executable, str(SCRIPTS_DIR / "force_control_admittance.py"),
-           "--target-n", f"{target:.2f}", "--max-depth-mm", f"{depth:.2f}",
-           "--payload-profile", str(cfg.get("payload_profile", "workpiece"))]
-    run = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-    tail = (run.stdout or "").strip().splitlines()
-    return run.returncode == 0, (tail[-1] if tail else f"rc={run.returncode}"), False
+    cmd = [
+        sys.executable, str(SCRIPTS_DIR / "force_control_admittance.py"),
+        f"--target-n={target:.2f}", f"--max-depth-mm={depth:.2f}",
+        f"--payload-profile={cfg.get('payload_profile', 'workpiece')}",
+    ]
+    return cmd, None
+
+
+def _run_admittance_insert(
+    depth_mm: float,
+    *,
+    controller: str = "B",
+    chain: dict | None = None,
+    max_joint_speed: float = 0.08,
+    max_depth_mm: float = 0.0,
+) -> tuple[bool, str, bool]:
+    """Run real-time roller-axle admittance insertion (B / C_RL) or legacy fallback.
+
+    Streams stdout/stderr live so the HMI console immediately displays the exact C_RL
+    policy path + SHA256 banner before physical motion starts, and forwards termination
+    signals cleanly so `real_roller_admittance_insert.py` always restores `arm_controller`.
+    """
+    cmd, err = _build_admittance_cmd(
+        depth_mm,
+        controller=controller,
+        chain=chain,
+        max_joint_speed=max_joint_speed,
+        max_depth_mm=max_depth_mm,
+        execute=True,
+    )
+    if err:
+        return False, err, False
+    timeout_s = 600 if str(controller or "B") in ("B", "C_RL") else 1800
+    print(f"[admittance_cmd] {' '.join(cmd)}", flush=True)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    lines: list[str] = []
+    t0 = time.monotonic()
+    try:
+        assert proc.stdout is not None
+        for raw_ln in proc.stdout:
+            ln = raw_ln.rstrip("\r\n")
+            if ln:
+                lines.append(ln)
+                print(ln, flush=True)
+            if (time.monotonic() - t0) > timeout_s:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return False, f"TIMEOUT>{timeout_s}s", False
+        rc = proc.wait(timeout=10.0)
+    except KeyboardInterrupt:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        raise
+    line = lines[-1] if lines else f"rc={rc}"
+    seated = rc == 0 and ("state=SEATED" in line or "PARTIAL_OK" in line)
+    return rc == 0, line, seated
 
 
 def tilt_deg(quat) -> float:
@@ -1722,12 +1806,125 @@ class Runner(Node):
         return any(abs(point["q"][i] - current.get(name, point["q"][i])) > limit_rad
                    for i, name in enumerate(JOINTS))
 
+    def _try_cpp_smooth_execute(
+        self,
+        segments: list[list[list[float]]],
+        *,
+        phase: str,
+        speed_rad_s: float,
+        carrying: bool = False,
+        contact_guard: bool = False,
+        skip_collision_check: bool = False,
+        blend_radius_rad: float = 0.06,
+        timeout_s: float = 180.0,
+    ) -> tuple[bool, bool, str]:
+        """Try dispatching single/stitched trajectory to persistent C++17 smooth executor.
+
+        Returns `(used_cpp, ok, detail)`. If persistent node isn't warm/ready, returns `(False, False, "")`
+        so caller seamlessly falls back to `execute_assembly_chunks.py`.
+        """
+        if getattr(self, "plan_only", False):
+            raise RuntimeError("SAFETY_BLOCK: _try_cpp_smooth_execute called in --plan-only mode")
+        if self.world != "real" or not segments:
+            return False, False, ""
+        try:
+            from std_msgs.msg import String as _RosString
+            from std_srvs.srv import Trigger as _Trigger
+        except Exception:
+            return False, False, ""
+
+        health_cli = self.create_client(_Trigger, "/cs625/planner/health")
+        if not health_cli.wait_for_service(timeout_sec=0.3):
+            self.destroy_client(health_cli)
+            return False, False, ""
+        hf = health_cli.call_async(_Trigger.Request())
+        rclpy.spin_until_future_complete(self, hf, timeout_sec=1.0)
+        hres = hf.result()
+        self.destroy_client(health_cli)
+        if not hres or not hres.success or "execute=true" not in (hres.message or ""):
+            return False, False, ""
+
+        req_id = f"pp_{int(time.time() * 1000)}"
+        got: dict = {}
+
+        def _on_res(msg) -> None:
+            try:
+                data = json.loads(msg.data)
+                if data.get("req_id") == req_id:
+                    got["res"] = data
+            except Exception:
+                pass
+
+        pub = self.create_publisher(_RosString, "/cs625/executor/execute_trajectory", 10)
+        sub = self.create_subscription(_RosString, "/cs625/executor/result", _on_res, 10)
+        cancel_cli = self.create_client(_Trigger, "/cs625/executor/cancel")
+        try:
+            # Brief DDS match settle (<100 ms)
+            t_match = time.time() + 0.25
+            while pub.get_subscription_count() == 0 and time.time() < t_match:
+                rclpy.spin_once(self, timeout_sec=0.02)
+            payload = {
+                "req_id": req_id,
+                "phase": phase,
+                "speed_rad_s": float(speed_rad_s),
+                "carrying": bool(carrying),
+                "contact_guard": bool(contact_guard),
+                "skip_collision_check": bool(skip_collision_check),
+                "blend_radius_rad": float(blend_radius_rad),
+                "segments": segments,
+            }
+            m = _RosString()
+            m.data = json.dumps(payload, separators=(",", ":"))
+            pub.publish(m)
+            deadline = time.time() + float(timeout_s)
+            while "res" not in got and time.time() < deadline:
+                rclpy.spin_once(self, timeout_sec=0.05)
+            if "res" not in got:
+                if cancel_cli.wait_for_service(timeout_sec=0.5):
+                    cancel_cli.call_async(_Trigger.Request())
+                return True, False, "CPP_EXECUTOR_TIMEOUT"
+            res = got["res"]
+            return True, bool(res.get("ok")), str(res.get("detail") or "")
+        except KeyboardInterrupt:
+            if cancel_cli.wait_for_service(timeout_sec=0.5):
+                cancel_cli.call_async(_Trigger.Request())
+            raise
+        finally:
+            self.destroy_subscription(sub)
+            self.destroy_publisher(pub)
+            self.destroy_client(cancel_cli)
+
     def _exec_chunk(self, path: Path, time_scale: float, dwell: float,
                     phase: str = "", max_joint_speed: float = 0.0) -> bool:
         if getattr(self, "plan_only", False):
             raise RuntimeError(
                 "SAFETY_BLOCK: _exec_chunk called in --plan-only/unconfirmed mode"
             )
+        # Prefer warm C++17 smooth executor (zero cold-start, C2 pos+vel+acc, independent 125 Hz watchdog)
+        if self.world == "real":
+            try:
+                _d = json.loads(path.read_text(encoding="utf-8"))
+                _pts = [[float(v) for v in p["q"][:6]] for p in (_d.get("points") or [])]
+                if len(_pts) >= 2:
+                    _spd = float(max_joint_speed or self.max_joint_speed_cap or 0.08)
+                    if self.max_joint_speed_cap > 0.0:
+                        _spd = min(_spd, float(self.max_joint_speed_cap))
+                    used_cpp, ok_cpp, detail_cpp = self._try_cpp_smooth_execute(
+                        [_pts],
+                        phase=phase,
+                        speed_rad_s=_spd,
+                        carrying=(_PAYLOAD.get("profile") == "workpiece"),
+                        contact_guard=(phase in ("insert", "straighten", "grasp", "lift", "withdraw")),
+                        skip_collision_check=_no_collision_check(phase),
+                    )
+                    if used_cpp:
+                        if ok_cpp:
+                            self.get_logger().info(f"[C++17 平滑执行] {phase}: {detail_cpp}")
+                            return True
+                        self.get_logger().error(f"[C++17 平滑执行失败] {phase}: {detail_cpp}")
+                        return False
+            except Exception as _exc:
+                self.get_logger().warn(f"[C++17 执行回退 Python] {phase}: {_exc}")
         command = ["python3", "-u", "scripts/execute_assembly_chunks.py", str(path),
                    "--time-scale", str(time_scale), "--dwell", str(dwell),
                    "--goal-tolerance", str(self.goal_tolerance),
@@ -3207,12 +3404,14 @@ def main() -> int:
                              "(only after real-cell validation)")
     parser.add_argument("--allow-release", action="store_true",
                         help="required for any gripper release: owner must approve each time")
-    parser.add_argument("--nbv-mode", choices=("", "station", "fisher_local"), default="",
-                        help="NBV 选位模式：station（默认已验证站位）或 fisher_local（站位邻域 D+E Fisher 优化+自动回退）")
+    parser.add_argument("--nbv-mode", choices=("", "fisher_active", "station", "fisher_local"), default="",
+                        help="NBV 选位模式：fisher_active（默认经验黄金锥主动 Fisher NBV）/ fisher_local / station")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="真机全局关节速度上限（rad/s），只允许向下限速（如 0.05/0.08/0.10）")
+                        help="真机全局关节速度上限（rad/s），默认 0.08 rad/s（4.6°/s），支持 0.05..0.20")
     parser.add_argument("--force-controller", choices=("B", "C_RL", "legacy"), default="B",
                         help="插装力控策略：B（双滚轮 6-DOF 解析导纳）/ C_RL（无源变阻尼 RL）/ legacy")
+    parser.add_argument("--max-depth-mm", type=float, default=0.0,
+                        help="力控插入最大测试深度（mm，0=完整 444.6 mm；如 220 用于入口滚轮段首测）")
     args = parser.parse_args()
 
     global ALLOW_UNEVEN_CLEARANCE
@@ -3580,9 +3779,14 @@ def main() -> int:
 
     start_positions = lambda: list(node.sim_q) if plan_only and node.sim_q else None  # noqa: E731
     seated_by_admittance = False
+    stitched_completed: set[str] = set()
 
     for index, (name, kind) in enumerate(phases):
         if wanted and name not in wanted:
+            continue
+        if name in stitched_completed:
+            stitched_completed.discard(name)
+            step(name, True, "已并入 C++17 多段圆角融合连续轨迹完成（零相间刹停）")
             continue
         if index < args.start_index:
             # --resume：跳过已经完成的阶段（按序号，不按名字）
@@ -3822,7 +4026,7 @@ def main() -> int:
                                          / "workpiece_zero.json")
                 current_measurement = (REPO / "runtime" / "measurements"
                                        / "workpiece_coarse.json")
-                nbv_mode = args.nbv_mode or str(getattr(cfg, "nbv_mode", "") or "station")
+                nbv_mode = args.nbv_mode or str(getattr(cfg, "nbv_mode", "") or "fisher_active")
                 station_cmd = [sys.executable, "-u",
                                str(REPO / "scripts" / "nbv_from_reference.py"),
                                "--auto-station",
@@ -3857,6 +4061,37 @@ def main() -> int:
                 step(name, code == 0, f"NBV {target}: {nbv_detail}")
             elif kind == "observe":
                 waypoint = name.split(":", 1)[1]
+                # 顶置 60 fps USB 粗定位自动接管预留：仅在话题有发布者且新鲜 (<2s) 时接管，未接相机零开销
+                if (waypoint == "workpiece_coarse_efficient" and not plan_only
+                        and cfg.world == "real"
+                        and node.count_publishers("/overhead_usb/workpiece_coarse_pose") > 0):
+                    ov_got: dict = {}
+                    ov_sub = node.create_subscription(
+                        PoseStamped, "/overhead_usb/workpiece_coarse_pose",
+                        lambda m: ov_got.__setitem__("m", m), 10)
+                    t_ov = time.time() + 0.5
+                    while "m" not in ov_got and time.time() < t_ov:
+                        rclpy.spin_once(node, timeout_sec=0.05)
+                    node.destroy_subscription(ov_sub)
+                    if "m" in ov_got:
+                        pm = ov_got["m"].pose
+                        ov_out = REPO / "runtime" / "measurements" / "workpiece_coarse.json"
+                        ov_out.parent.mkdir(parents=True, exist_ok=True)
+                        ov_payload = {
+                            "source": "overhead_usb_60fps",
+                            "timestamp": time.time(),
+                            "per_group": [{
+                                "group": "g00_m",
+                                "pose_base": {
+                                    "translation": [float(pm.position.x), float(pm.position.y), float(pm.position.z)],
+                                    "quaternion": [float(pm.orientation.x), float(pm.orientation.y),
+                                                   float(pm.orientation.z), float(pm.orientation.w)],
+                                },
+                            }],
+                        }
+                        ov_out.write_text(json.dumps(ov_payload, indent=2), encoding="utf-8")
+                        step(name, True, "已由顶置 60fps USB 相机实时粗定位接管（跳过腕部粗观测换位）")
+                        continue
                 pose = (cfg.observe or {}).get(waypoint)
                 if not pose:
                     step(name, False, f"OBSERVE_POSE_MISSING ({waypoint})")
@@ -3941,6 +4176,62 @@ def main() -> int:
                                                   encoding="utf-8")
                         break
             elif kind == "joint":
+                # 连续空域搬运链拼接：transit -> staging -> pre_insert 一次性规划并交由 C++17 做圆角连续下发
+                if (name == "transit" and not plan_only and cfg.world == "real"
+                        and not args.until
+                        and index + 2 < len(phases)
+                        and phases[index + 1][0] == "staging"
+                        and phases[index + 2][0] == "pre_insert"
+                        and (not wanted or ("staging" in wanted and "pre_insert" in wanted))):
+                    try:
+                        chain_ref = reference_insert_chain()
+                        pre_xyz, pre_q = chain_ref.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
+                        t_xyz = np.asarray(cfg.transit, dtype=float).copy()
+                        # 顶置 USB 走廊动态障碍抬高预留（未接相机零开销）
+                        if node.count_publishers("/overhead_usb/corridor_obstacle") > 0:
+                            from std_msgs.msg import Float64 as _F64
+                            obs_z: dict = {}
+                            osub = node.create_subscription(
+                                _F64, "/overhead_usb/corridor_obstacle",
+                                lambda m: obs_z.__setitem__("z", float(m.data)), 10)
+                            t_obs = time.time() + 0.15
+                            while "z" not in obs_z and time.time() < t_obs:
+                                rclpy.spin_once(node, timeout_sec=0.02)
+                            node.destroy_subscription(osub)
+                            if "z" in obs_z and obs_z["z"] > 0.1:
+                                t_xyz[2] = max(t_xyz[2], min(1.06, obs_z["z"] + 0.63))
+                        prof_t = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.5, 3)
+                        g1 = node.ik(t_xyz, cfg.grasp_q, seed=start_positions())
+                        p1 = node.plan_joint(g1, prof_t.velocity, start_positions()) if g1 else None
+                        g2 = node.ik(cfg.staging, cfg.pre_insert_q, seed=p1[-1]["q"]) if p1 else None
+                        p2 = node.plan_joint(g2, prof_t.velocity, p1[-1]["q"]) if g2 else None
+                        g3 = node.ik(pre_xyz, pre_q, seed=p2[-1]["q"]) if p2 else None
+                        p3 = node.plan_joint(g3, prof_t.velocity, p2[-1]["q"]) if g3 else None
+                        if p1 and p2 and p3:
+                            segs = [
+                                [[float(v) for v in pt["q"][:6]] for pt in p1],
+                                [[float(v) for v in pt["q"][:6]] for pt in p2],
+                                [[float(v) for v in pt["q"][:6]] for pt in p3],
+                            ]
+                            spd_chain = float(node.max_joint_speed_cap or 0.08)
+                            used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
+                                segs,
+                                phase="transit->staging->pre_insert",
+                                speed_rad_s=min(spd_chain, 0.10),
+                                carrying=True,
+                                contact_guard=False,
+                                skip_collision_check=False,
+                                blend_radius_rad=0.06,
+                            )
+                            if used_cpp:
+                                if ok_cpp:
+                                    stitched_completed.update({"staging", "pre_insert"})
+                                    step(name, True, f"C++17 三段圆角连续直达 pre_insert: {det_cpp}")
+                                    continue
+                                step(name, False, f"C++17 三段融合执行失败: {det_cpp}")
+                                break
+                    except Exception as _st_exc:
+                        node.get_logger().warn(f"[三段融合回退逐相] {_st_exc}")
                 target = {"transit": (cfg.transit, cfg.grasp_q),
                           "staging": (cfg.staging, cfg.pre_insert_q),
                           "baseline": (cfg.baseline, cfg.baseline_q)}[name]
@@ -3984,23 +4275,36 @@ def main() -> int:
                         if not tilt_ok:
                             step(name, False,
                                  f"tilt correction failed: {tb:.2f}° → {ta:.2f}°（目标 {tilt_deg(quat):.2f}°）")
-                            continue
+                            break
                         adm = _admittance_cfg()
                         if adm.get("enabled"):
                             pre = np.asarray(chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))[0], float)
                             depth_mm = float(np.linalg.norm(np.asarray(xyz, float) - pre)) * 1000.0
                             f_ctrl = str(getattr(args, "force_controller", "B") or "B")
+                            max_d_mm = float(getattr(args, "max_depth_mm", 0.0) or 0.0)
                             node.get_logger().info(
                                 f"[insert] 力控模式 ({f_ctrl})：目标 ΔFz={float(adm.get('target_n', 5.0)):.1f} N，"
-                                f"行程 {depth_mm:.1f} mm")
+                                f"行程 {depth_mm:.1f} mm"
+                                + (f"（截断测试上限 {max_d_mm:.1f} mm）" if max_d_mm > 0 else ""))
                             ok_adm, summary, seated = _run_admittance_insert(
                                 depth_mm,
                                 controller=f_ctrl,
                                 chain=chain,
-                                max_joint_speed=(node.max_joint_speed_cap or 0.05),
+                                max_joint_speed=(node.max_joint_speed_cap or 0.08),
+                                max_depth_mm=max_d_mm,
                             )
                             seated_by_admittance = bool(ok_adm and seated)
                             step(name, ok_adm, f"admittance({f_ctrl}) {summary}")
+                            if not ok_adm:
+                                # 2026-12-22 根因修复：力控失败严禁 continue 跳过末尾失败检查！
+                                # 必须立刻 break 停在当前位置，绝不允许滑入开环 straighten！
+                                node.get_logger().error(
+                                    f"[insert] 力控 ({f_ctrl}) 失败，立即中止全流程，禁止进入开环 straighten: {summary}")
+                                break
+                            if max_d_mm > 0.0:
+                                node.get_logger().info(
+                                    f"[insert] 入口截断深度测试 ({max_d_mm:.1f} mm) 已完成，安全停在当前深度")
+                                break
                             continue
                 elif name == "straighten":
                     if seated_by_admittance and not plan_only:

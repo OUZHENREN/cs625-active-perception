@@ -8,7 +8,7 @@
   规则和数值；每个数字都能在原文件对应小节里查到。
 - 需要看某条旧结论的完整上下文、事故经过或旧口径写法时，按小节编号去 history 里查，
   原编号与标题保持不变。
-最后更新：2026-12-20
+最后更新：2026-12-22
 
 
 ## 夹爪跨距口径（所有者 2026-12-19 定案）
@@ -282,3 +282,5 @@
 **插槽位姿以当次实测为准（所有者 2026-12-01 / 2026-12-20）**：插槽/工件绝对位姿会漂移，`config/tasks/common.yaml` 静态位姿**仅作无实测时的兜底参考**；`run_pick_and_place.py:reference_insert_chain()` 已改为有当次实测 `slot_origin` 时一律采用实时推导。
 
 **KWR75 与新末端装机标定（已完成，2026-12-05～12-15）**：新 TCP `(-30.5, 0.0, 99.5) mm`、工件旋转枢轴 `(-46.0, 0.0, 375.5) mm`、下游负载 `5.897 kg`（含上法兰/传感器 `6.409 kg`、工件 `9.85 kg`、带件 `16.259 kg`）；12-14 手眼重标留出 `0.50 mm` 已写入 `config/handeye/tcp_to_camera.json`，12-15 KWR75 六维力与重力辨识已写入 `config/real/ft_sensor_calibration.json`。
+
+**2026-12-22 真机首测复盘后现行硬口径**：① KWR75D 实测安全过载 `54 N·m`（额定 `18 N·m × 300%`），独立 125 Hz 看门狗三级拦截：`soft |ΔM|>6.5 N·m / |M_raw|>17.5 N·m`，3 帧（24 ms）硬停 **`|M_raw|>22.0 N·m`、`|\Delta M|>10.0 N·m`、`|\Delta F|>38.0 N`、腕部电流 `|J4/J5/J6|>10.5`**；② 效率主线默认速度 **`0.08 rad/s`**、精观测 **`2 组 × 2 帧`**、跳过 `observe:slot_coarse` 与 `observe:tables`、默认 **`--nbv-mode fisher_active`**（黄金光学锥 `d∈[0.68,0.85] m`、`elev∈[34°,45°]`、三面入射角 `32°–65°`）与 C++17 `fast_cad_icp_cli`；③ 常驻 C++17 平滑执行器 `cs625_persistent_planner_executor` 随 `start_real_stack.sh` 拉起并支持 3 段连续拐角混合；④ `insert` 失败必须 `break` 严禁滑入开环 `straighten`，`C_RL` 强制加载归档 `C_RL_v2` 权重并实时打印路径与 SHA256；⑤ HMI Tab 03 夹爪与 Tab 04 相机控制独立于机械臂急停，收工统一执行 `bash scripts/stop_all_drivers.sh`。

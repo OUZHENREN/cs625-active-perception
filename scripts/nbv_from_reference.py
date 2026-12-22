@@ -463,6 +463,296 @@ def optimize_local_fisher_view(
             cell.close()
 
 
+# ---------------------------------------------------------------------------
+# 实拍经验黄金锥约束的主动 Fisher NBV（2026-12-22 结合 11 个真机高覆盖站位实测）
+# 11 站实测分布（覆盖率 0.954–0.985、重复性 0.14–0.41 mm）：
+#   工作距离 d ∈ [0.696, 0.831] m (中位 0.748 m)
+#   世界俯角 elev ∈ [37.8°, 42.7°] (中位 38.7°)
+#   三正交面入射角 inc(X/Y/Z) ∈ [46.2°, 61.7°] (避开 <32° 金属镜面反光 & >65° 第三面掠射)
+# ---------------------------------------------------------------------------
+GOLDEN_DIST_MIN_M = 0.68
+GOLDEN_DIST_MAX_M = 0.85
+GOLDEN_DIST_IDEAL_M = 0.748
+GOLDEN_ELEV_MIN_DEG = 34.0
+GOLDEN_ELEV_MAX_DEG = 45.0
+GOLDEN_ELEV_IDEAL_DEG = 39.0
+GOLDEN_INC_MIN_DEG = 32.0   # 拒绝 <32° 近垂直镜面反光空洞
+GOLDEN_INC_MAX_DEG = 65.0   # 拒绝 >65° 第三面掠射点云丢失
+GOLDEN_INC_IDEAL_DEG = 54.7  # 等角三面 arccos(1/sqrt(3))
+# 11 个真机已验证站位在工件坐标系下的相机相对位置中位数 (p_cam_obj - obj_center_local)
+GOLDEN_REL_OBJ_MEDIAN = np.array([0.383, -0.443, -0.487], dtype=float)
+WORKPIECE_CENTER_LOCAL = np.array([-0.2085, 0.0634, -0.0184], dtype=float)
+WORKPIECE_BBOX_MIN = np.array([-0.4358, -0.0220, -0.2400], dtype=float)
+WORKPIECE_BBOX_MAX = np.array([0.0188, 0.1090, 0.2250], dtype=float)
+
+
+def compute_empirical_golden_rel(views: dict, T_tcp_cam: np.ndarray) -> np.ndarray:
+    """从 common.yaml 已验证真机站位中计算相机相对工件中心的中位向量（工件系）。"""
+    rels: list[np.ndarray] = []
+    for entry in (views or {}).values():
+        if not isinstance(entry, dict) or entry.get("validated") is False:
+            continue
+        wp = entry.get("workpiece_pose")
+        if not wp or "tcp" not in entry or "quat" not in entry:
+            continue
+        try:
+            T_b_tcp = np.eye(4)
+            T_b_tcp[:3, 3] = entry["tcp"]
+            T_b_tcp[:3, :3] = R.from_quat(entry["quat"]).as_matrix()
+            T_b_cam = T_b_tcp @ T_tcp_cam
+            T_b_obj = np.eye(4)
+            T_b_obj[:3, 3] = wp["translation"]
+            T_b_obj[:3, :3] = R.from_quat(wp["quaternion"]).as_matrix()
+            T_obj_cam = np.linalg.inv(T_b_obj) @ T_b_cam
+            rels.append(T_obj_cam[:3, 3] - WORKPIECE_CENTER_LOCAL)
+        except Exception:
+            continue
+    if len(rels) >= 3:
+        return np.median(np.asarray(rels, dtype=float), axis=0)
+    return GOLDEN_REL_OBJ_MEDIAN.copy()
+
+
+def check_ps800_optical_golden_cone(
+    cam_pos_world: np.ndarray,
+    cam_rot_world: np.ndarray,
+    est_pos: np.ndarray,
+    est_rot: np.ndarray,
+    *,
+    margin_frac: float = 0.06,
+) -> tuple[bool, dict]:
+    """核验候选相机位姿是否落在 PS800-E1 真机实拍验证的光学黄金锥内。"""
+    target_center = (est_rot @ WORKPIECE_CENTER_LOCAL) + est_pos
+    vec_w = cam_pos_world - target_center
+    dist = float(np.linalg.norm(vec_w))
+    if not (GOLDEN_DIST_MIN_M <= dist <= GOLDEN_DIST_MAX_M):
+        return False, {"reject": "dist_out_of_cone", "dist_m": round(dist, 3)}
+    horiz = math.hypot(float(vec_w[0]), float(vec_w[1]))
+    elev_deg = math.degrees(math.atan2(float(vec_w[2]), max(horiz, 1e-6)))
+    if not (GOLDEN_ELEV_MIN_DEG <= elev_deg <= GOLDEN_ELEV_MAX_DEG):
+        return False, {"reject": "elev_out_of_cone", "elev_deg": round(elev_deg, 1)}
+
+    # 三正交面入射角（防 <32° 镜面反光空洞 + 防 >65° 掠射丢第三面）
+    ray_obj = est_rot.T @ (-vec_w / max(dist, 1e-9))
+    incs = [
+        math.degrees(math.acos(min(1.0, abs(float(ray_obj[0]))))),
+        math.degrees(math.acos(min(1.0, abs(float(ray_obj[1]))))),
+        math.degrees(math.acos(min(1.0, abs(float(ray_obj[2]))))),
+    ]
+    if min(incs) < GOLDEN_INC_MIN_DEG or max(incs) > GOLDEN_INC_MAX_DEG:
+        return False, {"reject": "incidence_glare_or_grazing", "inc_deg": [round(x, 1) for x in incs]}
+
+    # 1280x960 PS800-E1 实测内参满视野留边检查（fx≈1075, fy≈1075, cx=640, cy=480）
+    fx, fy, cx, cy, W, H = 1075.0, 1075.0, 640.0, 480.0, 1280.0, 960.0
+    xs = (WORKPIECE_BBOX_MIN[0], WORKPIECE_BBOX_MAX[0])
+    ys = (WORKPIECE_BBOX_MIN[1], WORKPIECE_BBOX_MAX[1])
+    zs = (WORKPIECE_BBOX_MIN[2], WORKPIECE_BBOX_MAX[2])
+    R_cw = cam_rot_world.T
+    for x in xs:
+        for y in ys:
+            for z in zs:
+                pw = (est_rot @ np.array([x, y, z])) + est_pos
+                pc = R_cw @ (pw - cam_pos_world)
+                if pc[2] < 0.35:
+                    return False, {"reject": "corner_behind_camera"}
+                u = fx * (pc[0] / pc[2]) + cx
+                v = fy * (pc[1] / pc[2]) + cy
+                if (u < W * margin_frac or u > W * (1.0 - margin_frac)
+                        or v < H * margin_frac or v > H * (1.0 - margin_frac)):
+                    return False, {"reject": "fov_margin_clipped"}
+
+    # 高斯经验先验分：越靠近等角三面 54.7° / 0.748 m / 39° 俯角得分越高
+    inc_err = sum(((a - GOLDEN_INC_IDEAL_DEG) / 10.0) ** 2 for a in incs)
+    dist_err = ((dist - GOLDEN_DIST_IDEAL_M) / 0.08) ** 2
+    elev_err = ((elev_deg - GOLDEN_ELEV_IDEAL_DEG) / 5.0) ** 2
+    prior_bonus = float(math.exp(-0.25 * (inc_err + dist_err + elev_err)))
+    return True, {
+        "dist_m": round(dist, 3),
+        "elev_deg": round(elev_deg, 1),
+        "inc_deg": [round(x, 1) for x in incs],
+        "optical_prior": round(prior_bonus, 3),
+    }
+
+
+def optimize_golden_cone_active_nbv(
+    cur_obj_pose: np.ndarray,
+    T_tcp_cam: np.ndarray,
+    views: dict | None = None,
+    *,
+    coarse_tcp: np.ndarray | None = None,
+    coarse_quat: np.ndarray | None = None,
+    max_wrist_deg: float = 45.0,
+    cell=None,
+) -> dict:
+    """实拍经验黄金锥约束的主动 Fisher NBV（解除 200 mm 固定站位死锁，兼顾真实光学质量）。
+
+    以 11 个真机验证站位的中位相对位姿随当前工件位姿刚性变换为种子，在 PS800-E1 真机光学硬窗
+    （d∈[0.68,0.85]m、elev∈[34°,45°]、三面入射角 32°–65°、满视野留边）+ real_strict IK +
+    防翻腕（ΔJ5/6 ≤ max_wrist_deg）内搜索 D+E Fisher 信息增益最优的可达视角。
+    """
+    t0 = time.perf_counter()
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from sim_mujoco.cell_env import CS625MuJoCoCell
+    from sim_mujoco.ik_trajectory import solve_site_ik
+    from sim_mujoco.nbv_perception import (
+        _scale_fisher_6x6,
+        _score_fisher_de_candidate,
+        load_workpiece_cad_template,
+        look_at_optical_rot,
+        predict_view_visibility_and_fisher,
+        sample_cell_occluder_points,
+        wrist_delta_deg,
+    )
+
+    T_tcp_cam = np.asarray(T_tcp_cam, dtype=float).reshape(4, 4)
+    T_cam_tcp = np.linalg.inv(T_tcp_cam)
+    est_pos = np.asarray(cur_obj_pose[:3, 3], dtype=float).reshape(3)
+    est_rot = np.asarray(cur_obj_pose[:3, :3], dtype=float).reshape(3, 3)
+    target_center = (est_rot @ WORKPIECE_CENTER_LOCAL) + est_pos
+
+    rel_obj_seed = compute_empirical_golden_rel(views or {}, T_tcp_cam)
+    cam_seed_pos = target_center + est_rot @ rel_obj_seed
+    rel_w_seed = cam_seed_pos - target_center
+    r_seed = float(np.clip(np.linalg.norm(rel_w_seed), GOLDEN_DIST_MIN_M, GOLDEN_DIST_MAX_M))
+    el_seed = float(np.clip(
+        math.degrees(math.asin(float(np.clip(rel_w_seed[2] / max(np.linalg.norm(rel_w_seed), 1e-6), -0.99, 0.99)))),
+        GOLDEN_ELEV_MIN_DEG, GOLDEN_ELEV_MAX_DEG,
+    ))
+    az_seed = math.degrees(math.atan2(float(rel_w_seed[1]), float(rel_w_seed[0])))
+
+    tpl_pts, tpl_nrms = load_workpiece_cad_template(10000)
+    owns_cell = cell is None
+    if owns_cell:
+        cell = CS625MuJoCoCell(add_dynamic_obstacle=False)
+    try:
+        occ_pts = sample_cell_occluder_points(cell)
+        q_nom = cell.get_arm_joints()
+
+        H_prior = np.diag([1e2, 1e2, 1e2, 1e1, 1e1, 1e1]).astype(float)
+        covered_tpl = np.zeros(len(tpl_pts), dtype=bool)
+        q_ref = q_nom.copy()
+        if coarse_tcp is not None and coarse_quat is not None:
+            T_c_tcp = np.eye(4)
+            T_c_tcp[:3, :3] = R.from_quat(np.asarray(coarse_quat, dtype=float)).as_matrix()
+            T_c_tcp[:3, 3] = np.asarray(coarse_tcp, dtype=float)
+            T_c_cam = T_c_tcp @ T_tcp_cam
+            vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                T_c_cam[:3, 3], T_c_cam[:3, :3], est_pos, est_rot, tpl_pts, tpl_nrms,
+                occluder_pts_world=occ_pts,
+            )
+            if len(vis_c) >= 20:
+                H_prior = H_prior + dH_c
+                covered_tpl[vis_c] = True
+            ik_c = solve_site_ik(cell.model, T_c_tcp[:3, 3], T_c_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=30)
+            if ik_c.success and not ik_c.wrist_flipped:
+                q_ref = ik_c.q.copy()
+
+        H_prior_s = _scale_fisher_6x6(H_prior)
+        logdet_prior = float(np.linalg.slogdet(H_prior_s)[1])
+        eigvals_p, eigvecs_p = np.linalg.eigh(H_prior_s)
+        lmin_prior = max(float(eigvals_p[0]), 1.0)
+        v_min_prior = eigvecs_p[:, 0]
+
+        best: dict | None = None
+        tested = 0
+        optical_ok = 0
+        ik_valid = 0
+
+        for daz in (0.0, -8.0, 8.0, -16.0, 16.0, -24.0, 24.0):
+            for delv in (0.0, -4.0, 4.0):
+                for dr in (0.0, -0.05, 0.05):
+                    rad = float(r_seed + dr)
+                    el = float(el_seed + delv)
+                    az = float(az_seed + daz)
+                    if not (GOLDEN_DIST_MIN_M <= rad <= GOLDEN_DIST_MAX_M):
+                        continue
+                    if not (GOLDEN_ELEV_MIN_DEG <= el <= GOLDEN_ELEV_MAX_DEG):
+                        continue
+                    az_r, el_r = math.radians(az), math.radians(el)
+                    cam_pos = target_center + np.array([
+                        rad * math.cos(el_r) * math.cos(az_r),
+                        rad * math.cos(el_r) * math.sin(az_r),
+                        rad * math.sin(el_r),
+                    ])
+                    if cam_pos[2] < 0.48 or cam_pos[2] > 1.25:
+                        continue
+                    cam_rot = look_at_optical_rot(cam_pos, target_center)
+                    tested += 1
+                    opt_pass, opt_meta = check_ps800_optical_golden_cone(
+                        cam_pos, cam_rot, est_pos, est_rot
+                    )
+                    if not opt_pass:
+                        continue
+                    optical_ok += 1
+
+                    T_w_cam = np.eye(4)
+                    T_w_cam[:3, :3] = cam_rot
+                    T_w_cam[:3, 3] = cam_pos
+                    T_w_tcp = T_w_cam @ T_cam_tcp
+                    tcp_c = T_w_tcp[:3, 3]
+                    if tcp_c[2] < 0.45:
+                        continue
+                    ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
+                    if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
+                        continue
+                    w56, _ = wrist_delta_deg(q_ref, ik.q)
+                    if w56 > max_wrist_deg:
+                        continue
+                    ik_valid += 1
+
+                    vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                        cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
+                        occluder_pts_world=occ_pts, covered_mask=covered_tpl,
+                    )
+                    if len(vis_c) < 60:
+                        continue
+                    de_sc = _score_fisher_de_candidate(
+                        H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q, strict_wrist_guard=True
+                    )
+                    # Blend Fisher D+E information gain with real empirical golden-cone optical prior
+                    total_sc = float(de_sc) + 0.60 * float(opt_meta["optical_prior"])
+                    if best is None or total_sc > best["score"]:
+                        H_c = H_prior + dH_c
+                        H_c_s = _scale_fisher_6x6(H_c)
+                        ld_c = float(np.linalg.slogdet(H_c_s)[1])
+                        lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
+                        cov_c = np.linalg.inv(H_c)
+                        ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
+                        best = {
+                            "score": total_sc,
+                            "tcp": [round(float(v), 5) for v in tcp_c],
+                            "quat": [round(float(v), 6) for v in R.from_matrix(T_w_tcp[:3, :3]).as_quat()],
+                            "fisher_logdet": round(ld_c, 3),
+                            "fisher_lmin": round(lm_c, 1),
+                            "fisher_yaw_sigma_deg": round(ys_c, 4),
+                            "wrist_delta_deg": round(float(w56), 2),
+                            "visible_pts": int(len(vis_c)),
+                            **opt_meta,
+                        }
+
+        if best is None:
+            return {
+                "ok": False,
+                "reason": "no_reachable_golden_cone_view",
+                "candidates_tested": tested,
+                "candidates_optical_ok": optical_ok,
+                "candidates_ik_valid": ik_valid,
+                "elapsed_s": round(time.perf_counter() - t0, 3),
+            }
+        return {
+            "ok": True,
+            "reason": "golden_cone_fisher_active",
+            "candidates_tested": tested,
+            "candidates_optical_ok": optical_ok,
+            "candidates_ik_valid": ik_valid,
+            "elapsed_s": round(time.perf_counter() - t0, 3),
+            **best,
+        }
+    finally:
+        if owns_cell:
+            cell.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reference-measurement", default=str(
@@ -482,9 +772,9 @@ def main() -> int:
                              "2026-11-14 所有者从 40 放宽到 200：相机绕工件转 12-15° "
                              "本身就有 90-120 mm 几何位移，40 mm 会误判；"
                              "工件真被搬走 200 mm 以上仍会被拦住")
-    parser.add_argument("--nbv-mode", choices=("station", "fisher_local"), default="station",
-                        help="station = 已验证预教站位（默认）；"
-                             "fisher_local = 站位邻域 Z-buffer D+E Fisher 局部最优视角（含自动回退站位）")
+    parser.add_argument("--nbv-mode", choices=("fisher_active", "station", "fisher_local"), default="fisher_active",
+                        help="fisher_active = 实拍经验黄金锥约束的主动 Fisher NBV（默认，无 200mm 死锁）；"
+                             "fisher_local = 站位邻域局部最优；station = 传统预教站位查表")
     parser.add_argument("--max-local-shift-mm", type=float, default=180.0,
                         help="fisher_local 相对已验证站位的最大 TCP 偏移上限（mm）")
     parser.add_argument("--max-wrist-twist-deg", type=float, default=30.0,
@@ -506,6 +796,35 @@ def main() -> int:
         except (OSError, json.JSONDecodeError, KeyError, IndexError) as exc:
             print(f"读测量文件失败：{exc}", file=sys.stderr)
             return 2
+        if args.nbv_mode == "fisher_active":
+            obs_coarse = (config.get("observe") or {}).get("workpiece_coarse_efficient") or {}
+            c_tcp = obs_coarse.get("xyz")
+            c_quat = obs_coarse.get("quat")
+            act = optimize_golden_cone_active_nbv(
+                cur_pose,
+                T_tcp_cam,
+                views=views,
+                coarse_tcp=c_tcp,
+                coarse_quat=c_quat,
+                max_wrist_deg=max(45.0, float(args.max_wrist_twist_deg)),
+            )
+            if act.get("ok"):
+                print(
+                    f"经验黄金锥主动 Fisher NBV（tested={act['candidates_tested']}, "
+                    f"opt_ok={act['candidates_optical_ok']}, ik_ok={act['candidates_ik_valid']}, "
+                    f"{act['elapsed_s']:.2f}s）：d={act['dist_m']:.3f}m, elev={act['elev_deg']:.1f}°, "
+                    f"inc={act['inc_deg']}, λ_min={act['fisher_lmin']:.0f}, "
+                    f"yaw_σ={act['fisher_yaw_sigma_deg']:.3f}°, ΔJ5/6={act['wrist_delta_deg']:.1f}°"
+                )
+                print(f"→ 使用经验黄金锥主动 NBV 视角：TCP {np.round(act['tcp'], 4)}")
+                rc = auto_station({"tcp": act["tcp"], "quat": act["quat"]}, args.execute,
+                                  max_joint_speed=args.max_joint_speed)
+                if rc == 0 or not args.execute:
+                    return rc
+                print("→ 主动 NBV MoveIt 规划未通过，尝试回退站位表核对")
+            else:
+                print(f"→ 经验黄金锥内无可直达解 ({act.get('reason')})，尝试回退站位表")
+
         try:
             plan = nbv_views.station_plan(views, ref_pose, cur_pose, T_tcp_cam,
                                           family_gate_mm=args.family_gate_mm)

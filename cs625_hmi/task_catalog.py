@@ -221,6 +221,20 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/ft_latency_probe.py", "--dry-run"],
         "hint": "离线检查 KWR75 延迟辨识参数",
     },
+    "ft_health_check": {
+        "label": "KWR75 过载后只读体检",
+        "group": "maint",
+        "moves_robot": False,
+        "cmd": [sys.executable, "scripts/ft_health_check.py"],
+        "hint": "不动臂采样 3 s 核对 KWR75D 零漂、自重与噪声",
+    },
+    "calibrate_from_force": {
+        "label": "力控轨迹反向标定预览",
+        "group": "maint",
+        "moves_robot": False,
+        "cmd": [sys.executable, "scripts/calibrate_insert_from_force_trace.py"],
+        "hint": "分析最新柔顺插入轨迹并输出最优入口角与位姿差值（只读）",
+    },
     "usb_calib_selftest": {
         "label": "顶置相机标定自检",
         "group": "maint",
@@ -292,14 +306,28 @@ def read_vision_measurements() -> dict[str, Any]:
             d = json.loads(p.read_text(encoding="utf-8"))
             st = p.stat()
             pose = d.get("pose") or d.get("target_pose") or {}
+            per_grp = d.get("per_group") or []
+            if not pose and isinstance(per_grp, list) and per_grp and isinstance(per_grp[0], dict):
+                pose = per_grp[0].get("pose_base") or {}
             t_xyz = pose.get("translation") or pose.get("xyz") or d.get("center_m")
+            rep = d.get("repeatability") if isinstance(d.get("repeatability"), dict) else {}
+            trans_rep = (
+                d.get("translation_repeatability_mm")
+                if d.get("translation_repeatability_mm") is not None
+                else rep.get("translation_mm", d.get("pos_std_mm"))
+            )
+            rot_rep = (
+                d.get("rotation_repeatability_deg")
+                if d.get("rotation_repeatability_deg") is not None
+                else rep.get("rotation_deg", d.get("rot_std_deg"))
+            )
             out[target] = {
                 "verdict": d.get("verdict") or ("OK" if d.get("ok") else "—"),
                 "coverage": d.get("coverage_median") if d.get("coverage_median") is not None else d.get("coverage"),
                 "groups_trusted": d.get("trusted_groups", d.get("groups_ok")),
                 "groups_degraded": d.get("degraded_groups", 0),
-                "trans_rep_mm": d.get("translation_repeatability_mm") or d.get("pos_std_mm"),
-                "rot_rep_deg": d.get("rotation_repeatability_deg") or d.get("rot_std_deg"),
+                "trans_rep_mm": round(float(trans_rep), 3) if isinstance(trans_rep, (int, float)) else trans_rep,
+                "rot_rep_deg": round(float(rot_rep), 3) if isinstance(rot_rep, (int, float)) else rot_rep,
                 "center_mm": [round(float(v) * 1000.0, 1) for v in t_xyz[:3]] if isinstance(t_xyz, (list, tuple)) and len(t_xyz) >= 3 else None,
                 "updated_at": time.strftime("%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
                 "age_min": round((time.time() - st.st_mtime) / 60.0, 1),
@@ -351,10 +379,11 @@ def detect_drive_channels() -> int:
 def probe_cpp_nodes() -> list[dict[str, Any]]:
     """Verify real compiled C++17 executables under install/ (never hardcoded)."""
     specs = [
-        ("常驻运动规划执行器", "cs625_motion_adapter", "cs625_persistent_planner_executor", "/compute_ik · /check_state_validity · FollowJT"),
+        ("常驻平滑执行器与125Hz卫士", "cs625_motion_adapter", "cs625_persistent_planner_executor", "/cs625/executor/execute_trajectory · C2圆角融合 · |M|≤22Nm"),
         ("实时导纳与拖拽节点", "cs625_motion_adapter", "cs625_realtime_admittance_node", "125–1000 Hz · FK+雅可比 · /force_control/state"),
         ("KWR75 串口与重力补偿", "cs625_sensor_adapter", "kwr75_rt_driver_node", "RS485 460800 · TF2 · /ft_sensor/wrench_compensated"),
-        ("快速点对面 CAD-ICP", "cs625_target_perception", "fast_cad_icp_node", "PCA法向 · 6×6 Fisher · /perception/target_pose"),
+        ("快速点对面 CAD-ICP (节点)", "cs625_target_perception", "fast_cad_icp_node", "PCA法向 · 6×6 Fisher · /perception/target_pose"),
+        ("快速点对面 CAD-ICP (CLI)", "cs625_target_perception", "fast_cad_icp_cli", "fine_pose.py 毫秒级配准加速 (<20 ms/组)"),
         ("顶置 USB 粗定位与避障", "cs625_sensor_adapter", "overhead_usb_observer_node", "OpenCV4 单应性 · 走廊差分 · 60 fps"),
     ]
     rows = []

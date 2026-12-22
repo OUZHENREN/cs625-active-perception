@@ -358,7 +358,7 @@
       state.world = b.dataset.world;
       const sel = $("#speedTierSel");
       if (state.world === "real" && sel && parseFloat(sel.value) > 0.20) {
-        sel.value = "0.05";
+        sel.value = "0.08";
       }
     });
   });
@@ -405,6 +405,8 @@
         world: state.world,
         action: state.action,
         speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+        nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
+        max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
         controller_mode: state.controllerMode,
         replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
         phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
@@ -613,6 +615,30 @@
   $("#btnGripExpand").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: 292.0 }));
   $("#btnGripRelease").addEventListener("click", () => sendGripper({ cmd: "pos", span_mm: 240.0 }));
   $("#btnGripInit").addEventListener("click", () => sendGripper({ cmd: "init", span_mm: 240.0 }));
+  if ($("#btnGripRefresh")) {
+    $("#btnGripRefresh").addEventListener("click", async () => {
+      const r = await apiJson("/api/gripper/status");
+      if (r.ok && r.data.ok) {
+        state.gripperSpanMm = r.data.gripper_span_mm;
+        $("#gripperSpanBig").textContent = `${r.data.gripper_span_mm.toFixed(1)} mm`;
+        setFeedback($("#gripperFeedback"), `实测开度 (${r.data.source})：${r.data.gripper_span_mm.toFixed(1)} mm（电机 ${r.data.motor_mm} mm）`);
+      } else {
+        setFeedback($("#gripperFeedback"), r.data.error || "夹爪状态查询失败", true);
+      }
+    });
+  }
+  if ($("#btnCamHealth")) {
+    $("#btnCamHealth").addEventListener("click", async () => {
+      const r = await apiJson("/api/camera/action", { method: "POST", body: JSON.stringify({ action: "health" }) });
+      setFeedback($("#missionFeedback"), r.ok && r.data.ok ? "腕部相机健康 (modeling 1280×960)" : `相机体检异常：${(r.data.output || r.data.error || "").slice(0, 120)}`, !(r.ok && r.data.ok));
+    });
+  }
+  if ($("#btnCamStart")) {
+    $("#btnCamStart").addEventListener("click", async () => {
+      const r = await apiJson("/api/camera/action", { method: "POST", body: JSON.stringify({ action: "modeling" }) });
+      setFeedback($("#missionFeedback"), r.ok && r.data.ok ? "正在独立启动腕部相机 modeling 档（详见终端）" : (r.data.error || r.data.message || "启动失败"), !(r.ok && r.data.ok));
+    });
+  }
 
   /* ==================== Tab 04 & 05: Vision & Benchmarks ==================== */
   function fmtVal(v, suffix = "") {
@@ -724,6 +750,11 @@
         const h = d.rl_ablation.harsh_ood_unknown_floor_n30;
         if (h.fixed_B) rows.push(["未知底面 ±4mm + 高摩擦 · B", h.fixed_B]);
         if (h.passive_mlp_C_RL) rows.push(["未知底面 ±4mm + 高摩擦 · C_RL", h.passive_mlp_C_RL]);
+      }
+      if (d.rl_ablation.wide_calib_error_n30) {
+        const w = d.rl_ablation.wide_calib_error_n30;
+        if (w.fixed_B) rows.push(["宽标定偏差 ±5.5mm/±2.5° · B", w.fixed_B]);
+        if (w.passive_mlp_C_RL) rows.push(["宽标定偏差 ±5.5mm/±2.5° · C_RL", w.passive_mlp_C_RL]);
       }
       if (!rows.length && d.rl_ablation.fixed_damping_baseline && d.rl_ablation.variable_damping_rl) {
         rows.push(["固定导纳阻尼基线 B", d.rl_ablation.fixed_damping_baseline]);
