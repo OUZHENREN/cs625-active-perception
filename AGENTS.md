@@ -31,6 +31,7 @@ Speed, joint travel, workspace bounds, collision validity, and force/effort guar
 4. **Parallel delegation**: proactively fan out independent read-only audits or non-overlapping file edits to subagents, then cross-verify key claims firsthand before reporting.
 5. **Real-hardware execution cadence**: one tool call per action; run real-arm actions in the background, report immediately upon dispatch and completion (metrics table + next step); abort/report if any real-arm action has no feedback for >1 minute; distinguish agent reasoning latency from robot latency.
 6. **Dates & ledgers**: overnight work (00:00–06:00) belongs to the starting date; tasks live only in `docs/TODO.md` (not mirrored to Obsidian); worklogs live in `docs/worklogs/YYYY-MM/` and mirror via `scripts/sync_worklog.sh`.
+7. **Real-hardware-anchored analysis & end-to-end-first priority (owner 2026-12-22)**: always anchor every performance, NBV, speed, cycle-time, and force-control analysis to actual measured real-machine logs (`~/cs625_experiment_archive/*/phases.json`, real servo lag, speed slider, real captured clouds) — never extrapolate end-to-end real-cell timing from offline algorithm runtime alone. Prioritize getting the full physical end-to-end milestone working first (e.g., complete 450 mm seated insertion) before refining secondary details.
 
 ## 3. Project Goal, Environment Entry & Architecture
 
