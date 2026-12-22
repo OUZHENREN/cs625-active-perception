@@ -534,6 +534,7 @@ class MuJoCoSimRuntime:
         inject_obstacle: bool = True,
         pose_id: str | None = None,
         controller_mode: str = "B",
+        real_lag_mirror: bool = False,
     ) -> bool:
         if scope not in ("load", "unload", "full"):
             scope = "load"
@@ -586,6 +587,7 @@ class MuJoCoSimRuntime:
                     inject_slot_perturbation=True,
                     transit_speed_rad_s=speed_rad_s,
                     controller_mode=ctrl_mode,
+                    real_lag_mirror=bool(real_lag_mirror),
                     existing_cell=cell,
                     on_step=_on_step,
                     stop_event=self._demo_stop,

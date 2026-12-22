@@ -616,10 +616,11 @@ def _build_candidate_pool_for_arm(
             "real_strict",
         )
     # global_nbv_reachable / dual_cam_free_nbv / visible_area_nbv:
-    # Try real_strict FIRST so even free-placement poses achieve ~100% real_strict safety!
-    az_wide = (-145.0, -125.0, -105.0, -85.0, -65.0, -45.0, -25.0, 5.0, 35.0)
-    el_wide = (34.0, 46.0, 56.0)
-    r_wide = (0.62, 0.72)
+    # Synced 1:1 with real PS800-E1 brushed-Al golden cone (elev 35-42.5 deg, r 0.69-0.84 m,
+    # avoiding <32 deg specular glare & >50 deg steep top-down grazing loss of narrow side face).
+    az_wide = (-150.0, -135.0, -120.0, -105.0, -90.0, -75.0, -60.0, -45.0, -30.0, 0.0, 30.0)
+    el_wide = (35.5, 39.0, 42.0)
+    r_wide = (0.71, 0.75, 0.80)
     if arm in ("dual_cam_free_nbv", "global_nbv_reachable"):
         strict_pool = generate_reachable_view_pool(
             cell, target_center, q_seed, mode="real_strict",

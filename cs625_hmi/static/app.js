@@ -459,6 +459,7 @@
         inject_obstacle: true,
         pose_id: poseId,
         controller_mode: state.controllerMode,
+        real_lag_mirror: Boolean($("#chkRealLagMirror")?.checked),
       }),
     });
     if (!r.ok) {

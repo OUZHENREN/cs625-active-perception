@@ -454,6 +454,7 @@ def run_full_thesis_pipeline(
     slot_dyaw_deg: float = 0.4,
     transit_speed_rad_s: float = 0.50,
     controller_mode: str = "B",
+    real_lag_mirror: bool = False,
     floor_dz_mm: float = 0.0,
     existing_cell: CS625MuJoCoCell | None = None,
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
@@ -710,6 +711,9 @@ def run_full_thesis_pipeline(
             else:
                 active_mode = "B"
 
+        adm_params = PivotAdmittanceParams(k_lat_zero=False)
+        if real_lag_mirror:
+            adm_params.straighten_duration_s = max(adm_params.straighten_duration_s, 5.0)
         ctrl = PivotAdmittanceController(
             slot_origin_pos=s_pos_est,
             slot_origin_rot=s_rot_est,
@@ -717,16 +721,19 @@ def run_full_thesis_pipeline(
             straighten_tcp_pos=str_pos,
             straighten_tcp_rot=str_rot,
             tcp_to_pivot_m=np.array([v / 1000.0 for v in piv_mm]),
-            params=PivotAdmittanceParams(k_lat_zero=True),
+            params=adm_params,
             admittance_policy_fn=rl_policy,
         )
         ctrl_dt = 0.02
         substeps = int(round(ctrl_dt / cell.dt))
         q_cur = cell.get_arm_joints()
+        q_servo_state = q_cur.copy()
+        servo_tau_s = 0.25 if real_lag_mirror else 0.0
         ins_steps = 0
         peak_fz = 0.0
         last_out = None
-        for step_idx in range(int(round(30.0 / ctrl_dt))):
+        max_ins_s = 70.0 if real_lag_mirror else 30.0
+        for step_idx in range(int(round(max_ins_s / ctrl_dt))):
             if stop_event is not None and stop_event.is_set():
                 return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
             ins_steps += 1
@@ -740,10 +747,16 @@ def run_full_thesis_pipeline(
             # IMPORTANT: Execute the final 0.0 deg command into MuJoCo physics BEFORE breaking on out.done!
             ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=30)
             if ik.success:
+                if servo_tau_s > 1e-4:
+                    alpha_lag = 1.0 - math.exp(-ctrl_dt / servo_tau_s)
+                    q_target_step = q_servo_state + alpha_lag * (ik.q - q_servo_state)
+                else:
+                    q_target_step = ik.q
                 for sub in range(substeps):
                     a = (sub + 1) / substeps
-                    cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                    cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_servo_state + a * q_target_step
                     cell.step_physics(1)
+                q_servo_state = q_target_step.copy()
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)

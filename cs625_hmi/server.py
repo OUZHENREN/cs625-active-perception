@@ -747,8 +747,14 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         ctrl_mode = str(body.get("controller_mode", "B"))
         if ctrl_mode not in ("B", "C_RL"):
             ctrl_mode = "B"
+        real_lag = bool(body.get("real_lag_mirror", False))
         ok = ctrl.sim.start_full_demo(
-            scope=scope, speed_rad_s=vmax, inject_obstacle=obs, pose_id=pose_id, controller_mode=ctrl_mode
+            scope=scope,
+            speed_rad_s=vmax,
+            inject_obstacle=obs,
+            pose_id=pose_id,
+            controller_mode=ctrl_mode,
+            real_lag_mirror=real_lag,
         )
         return JSONResponse(
             {"ok": ok, "running": ctrl.sim.demo_running, "scope": scope, "controller_mode": ctrl_mode},

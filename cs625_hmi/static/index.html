@@ -201,6 +201,10 @@
                 </select>
                 <button class="btn btn-sm hidden" id="btnStopPlanReplay" title="停止预演动画并立刻切回真机实时关节姿态">回真机姿态</button>
                 <button class="btn" id="btnToggleObstacle">注入障碍</button>
+                <label class="check-row" style="margin:0 4px;" title="按需在仿真演示中注入真机 0.25s 伺服滞后（默认关闭保持标准流畅演示）">
+                  <input type="checkbox" id="chkRealLagMirror" />
+                  <span>真机滞后镜像</span>
+                </label>
                 <button class="btn" id="btnFullscreen3d" style="margin-left:auto;">全屏 3D</button>
                 <button class="btn" id="btnLaunchStudioTop" title="打开支持鼠标自由旋转缩放的 60 FPS 独立 WebGL 窗口">自由旋转窗 :8766</button>
               </div>
