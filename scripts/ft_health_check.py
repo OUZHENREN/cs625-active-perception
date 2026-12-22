@@ -62,6 +62,8 @@ def evaluate_static_samples(
 
     if rate_hz < min_rate_hz:
         reasons.append(f"采样率偏低 {rate_hz:.1f} Hz (< {min_rate_hz:.0f} Hz)")
+    if max_f_std < 1e-6 and max_m_std < 1e-6:
+        reasons.append("检测到连续帧数值完全锁死（std=0），KWR75 数据流疑似冻结或串口已断开")
     if max_f_std > 1.2:
         reasons.append(f"力噪声标准差过高 {max_f_std:.3f} N (> 1.2 N)")
     if max_m_std > 0.12:
@@ -153,15 +155,18 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.interactive_push and report["ok"] and not args.synthetic:
-        print("\n[交互轻推检查] 请在 4 秒内轻推末端夹爪（±X / ±Y / 向上各 10–20 N）后松手静止...")
+        print("\n[交互轻推检查 1/2] 请在 4 秒内轻推末端夹爪（±X / ±Y / 向上各 10–20 N）...")
         push_samples, push_dt = _collect_ros_samples(args.topic, 4.0)
-        if len(push_samples) >= 20:
+        print("[交互轻推检查 2/2] 请立刻松手并保持静止 2 秒，正在测回零残差...")
+        time.sleep(0.6)
+        rest_samples, rest_dt = _collect_ros_samples(args.topic, 2.0)
+        if len(push_samples) >= 20 and len(rest_samples) >= 20:
             base_f = np.asarray(report["mean_force_n"], dtype=float)
             base_m = np.asarray(report["mean_moment_nm"], dtype=float)
             df = np.linalg.norm(push_samples[:, :3] - base_f, axis=1)
             dm = np.linalg.norm(push_samples[:, 3:] - base_m, axis=1)
-            tail_f = float(np.linalg.norm(np.mean(push_samples[-15:, :3], axis=0) - base_f))
-            tail_m = float(np.linalg.norm(np.mean(push_samples[-15:, 3:], axis=0) - base_m))
+            tail_f = float(np.linalg.norm(np.mean(rest_samples[:, :3], axis=0) - base_f))
+            tail_m = float(np.linalg.norm(np.mean(rest_samples[:, 3:], axis=0) - base_m))
             push_ok = (float(np.max(df)) >= 5.0) and (tail_f < 2.0) and (tail_m < 0.25)
             report["interactive_push"] = {
                 "ok": push_ok,
@@ -169,13 +174,16 @@ def main(argv: list[str] | None = None) -> int:
                 "peak_delta_m_nm": round(float(np.max(dm)), 3),
                 "zero_return_f_n": round(tail_f, 2),
                 "zero_return_m_nm": round(tail_m, 3),
-                "duration_s": round(push_dt, 2),
+                "duration_s": round(push_dt + rest_dt, 2),
             }
             if not push_ok:
                 report["ok"] = False
                 report["reasons"].append(
                     f"轻推回零检查未通过: peakΔF={np.max(df):.1f}N, 回零残差 ΔF={tail_f:.2f}N / ΔM={tail_m:.3f}N·m"
                 )
+        else:
+            report["ok"] = False
+            report["reasons"].append("轻推回零检查采样不足（请确认 /ft_sensor/wrench 数据流未中断）")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

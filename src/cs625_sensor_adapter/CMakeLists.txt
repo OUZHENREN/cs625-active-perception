@@ -14,6 +14,7 @@ find_package(tf2_ros REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 
@@ -40,7 +41,7 @@ ament_target_dependencies(kwr75_rt_driver_node rclcpp tf2_ros geometry_msgs std_
 add_executable(overhead_usb_observer_node src/overhead_usb_observer_node.cpp)
 target_link_libraries(overhead_usb_observer_node ${OpenCV_LIBS})
 target_include_directories(overhead_usb_observer_node PUBLIC ${OpenCV_INCLUDE_DIRS})
-ament_target_dependencies(overhead_usb_observer_node rclcpp geometry_msgs std_msgs std_srvs)
+ament_target_dependencies(overhead_usb_observer_node rclcpp geometry_msgs sensor_msgs std_msgs std_srvs)
 
 # C++17 standalone protocol & throughput benchmark
 add_executable(test_kwr75_protocol_cpp test/test_kwr75_protocol_cpp.cpp)

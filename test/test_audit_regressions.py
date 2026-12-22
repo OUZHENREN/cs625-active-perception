@@ -58,7 +58,7 @@ def test_slot_check_passes_and_refuses(tmp_path):
     quat = [-0.000398, 0.006012, -0.00728, 0.999955]
     _write_pose(baseline, pose, quat)
     _write_pose(measurement, pose, quat)
-    moved_pose = [p + d for p, d in zip(pose, (0.015, 0.0, 0.0))]
+    moved_pose = [p + d for p, d in zip(pose, (0.020, 0.0, 0.0))]
     _write_pose(moved, moved_pose, quat)
 
     saved = check.BASELINE

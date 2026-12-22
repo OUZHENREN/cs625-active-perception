@@ -380,8 +380,8 @@ def main() -> int:
                         help="NBV 选位模式：fisher_active = 实拍经验黄金锥约束的主动 Fisher NBV（默认）；"
                              "fisher_local = 站位邻域局部最优；station = 传统预教站位查表")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="用户自选单关节速度上限（rad/s，默认真机 0.08 rad/s [4.6°/s]；"
-                             "可选 0.05/0.08/0.10/0.15/0.20，受 0.10 负载/0.20 白名单硬上限约束）")
+                        help="用户自选单关节速度上限（rad/s，默认真机 0.10 rad/s [5.7°/s]；"
+                             "空载白名单支持 0.15/0.20 rad/s，带件搬运仍受 0.10 rad/s 上限保护）")
     parser.add_argument("--force-controller", default="B",
                         choices=("B", "C_RL", "legacy"),
                         help="插装力控策略：B = 6-DOF 双滚轮轴解析分段导纳（默认）；"

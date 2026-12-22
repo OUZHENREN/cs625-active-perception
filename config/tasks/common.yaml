@@ -865,9 +865,14 @@ insert_guard:
 insert_admittance:
   enabled: true
   target_n: 5.0          # 目标 ΔFz（相对自由悬垂基线）
-  max_depth_mm: 30.0     # 本段最大下压量（再大就应改位姿，不是加力）
+  max_depth_mm: 30.0     # 旧版单轴回退下压量上限
   deadband_n: 0.3
   payload_profile: workpiece
+  # 2026-12-22 真机首测后口径：pre_insert 直接对齐全程 -10° 导槽延伸线（451.5 mm / ΔZ=444.6 mm），
+  # 消除旧版 +100 mm 竖直折点在槽口偏进 +13.8 mm 顶撞上滚轮的问题；正值沿传感器 +X（世界 -X）再额外远离上滚轮。
+  entry_sensor_x_offset_m: 0.0
+  air_feed_mm_s: 5.0     # 前 100 mm 无接触空程进给 (mm/s)
+  slot_feed_mm_s: 3.0    # 入槽滚轮段标称进给 (mm/s)
 
 # 力控判据的唯一阈值表（2026-12-18）。所有状态的目标/通过/回退/ABORT 都从这里读，
 # 代码里不许再散落魔法数字。比例判据一律带噪声地板（传感器 40 min 漂 1.5 N）。

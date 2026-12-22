@@ -512,37 +512,66 @@ def compute_empirical_golden_rel(views: dict, T_tcp_cam: np.ndarray) -> np.ndarr
     return GOLDEN_REL_OBJ_MEDIAN.copy()
 
 
+_CAM_INTRINSICS_PATH = REPO / "config" / "real" / "camera_intrinsics.json"
+_CAM_INTRINSICS_CACHE: tuple[float, float, float, float, float, float] | None = None
+
+
+def _load_ps800_intrinsics() -> tuple[float, float, float, float, float, float]:
+    """从唯一权威文件 config/real/camera_intrinsics.json 读取 PS800-E1 内参。"""
+    global _CAM_INTRINSICS_CACHE
+    if _CAM_INTRINSICS_CACHE is None:
+        try:
+            d = json.loads(_CAM_INTRINSICS_PATH.read_text(encoding="utf-8"))
+            _CAM_INTRINSICS_CACHE = (
+                float(d["fx"]),
+                float(d["fy"]),
+                float(d["cx"]),
+                float(d["cy"]),
+                float(d["width"]),
+                float(d["height"]),
+            )
+        except Exception:
+            _CAM_INTRINSICS_CACHE = (931.473, 931.595, 648.695, 449.319, 1280.0, 960.0)
+    return _CAM_INTRINSICS_CACHE
+
+
 def check_ps800_optical_golden_cone(
     cam_pos_world: np.ndarray,
     cam_rot_world: np.ndarray,
     est_pos: np.ndarray,
     est_rot: np.ndarray,
     *,
-    margin_frac: float = 0.06,
+    margin_frac: float = 0.03,
+    d_min: float = GOLDEN_DIST_MIN_M,
+    d_max: float = GOLDEN_DIST_MAX_M,
+    el_min: float = GOLDEN_ELEV_MIN_DEG,
+    el_max: float = GOLDEN_ELEV_MAX_DEG,
+    inc_min: float = GOLDEN_INC_MIN_DEG,
+    inc_max: float = GOLDEN_INC_MAX_DEG,
 ) -> tuple[bool, dict]:
     """核验候选相机位姿是否落在 PS800-E1 真机实拍验证的光学黄金锥内。"""
     target_center = (est_rot @ WORKPIECE_CENTER_LOCAL) + est_pos
     vec_w = cam_pos_world - target_center
     dist = float(np.linalg.norm(vec_w))
-    if not (GOLDEN_DIST_MIN_M <= dist <= GOLDEN_DIST_MAX_M):
+    if not (d_min <= dist <= d_max):
         return False, {"reject": "dist_out_of_cone", "dist_m": round(dist, 3)}
     horiz = math.hypot(float(vec_w[0]), float(vec_w[1]))
     elev_deg = math.degrees(math.atan2(float(vec_w[2]), max(horiz, 1e-6)))
-    if not (GOLDEN_ELEV_MIN_DEG <= elev_deg <= GOLDEN_ELEV_MAX_DEG):
+    if not (el_min <= elev_deg <= el_max):
         return False, {"reject": "elev_out_of_cone", "elev_deg": round(elev_deg, 1)}
 
-    # 三正交面入射角（防 <32° 镜面反光空洞 + 防 >65° 掠射丢第三面）
+    # 三正交面入射角（防近垂直镜面反光空洞 + 防第三面掠射点云丢失）
     ray_obj = est_rot.T @ (-vec_w / max(dist, 1e-9))
     incs = [
         math.degrees(math.acos(min(1.0, abs(float(ray_obj[0]))))),
         math.degrees(math.acos(min(1.0, abs(float(ray_obj[1]))))),
         math.degrees(math.acos(min(1.0, abs(float(ray_obj[2]))))),
     ]
-    if min(incs) < GOLDEN_INC_MIN_DEG or max(incs) > GOLDEN_INC_MAX_DEG:
+    if min(incs) < inc_min or max(incs) > inc_max:
         return False, {"reject": "incidence_glare_or_grazing", "inc_deg": [round(x, 1) for x in incs]}
 
-    # 1280x960 PS800-E1 实测内参满视野留边检查（fx≈1075, fy≈1075, cx=640, cy=480）
-    fx, fy, cx, cy, W, H = 1075.0, 1075.0, 640.0, 480.0, 1280.0, 960.0
+    # 1280x960 PS800-E1 权威内参（config/real/camera_intrinsics.json）满视野留边检查
+    fx, fy, cx, cy, W, H = _load_ps800_intrinsics()
     xs = (WORKPIECE_BBOX_MIN[0], WORKPIECE_BBOX_MAX[0])
     ys = (WORKPIECE_BBOX_MIN[1], WORKPIECE_BBOX_MAX[1])
     zs = (WORKPIECE_BBOX_MIN[2], WORKPIECE_BBOX_MAX[2])
@@ -658,77 +687,121 @@ def optimize_golden_cone_active_nbv(
         optical_ok = 0
         ik_valid = 0
 
-        for daz in (0.0, -8.0, 8.0, -16.0, 16.0, -24.0, 24.0):
-            for delv in (0.0, -4.0, 4.0):
-                for dr in (0.0, -0.05, 0.05):
-                    rad = float(r_seed + dr)
-                    el = float(el_seed + delv)
-                    az = float(az_seed + daz)
-                    if not (GOLDEN_DIST_MIN_M <= rad <= GOLDEN_DIST_MAX_M):
-                        continue
-                    if not (GOLDEN_ELEV_MIN_DEG <= el <= GOLDEN_ELEV_MAX_DEG):
-                        continue
-                    az_r, el_r = math.radians(az), math.radians(el)
-                    cam_pos = target_center + np.array([
-                        rad * math.cos(el_r) * math.cos(az_r),
-                        rad * math.cos(el_r) * math.sin(az_r),
-                        rad * math.sin(el_r),
-                    ])
-                    if cam_pos[2] < 0.48 or cam_pos[2] > 1.25:
-                        continue
-                    cam_rot = look_at_optical_rot(cam_pos, target_center)
-                    tested += 1
-                    opt_pass, opt_meta = check_ps800_optical_golden_cone(
-                        cam_pos, cam_rot, est_pos, est_rot
-                    )
-                    if not opt_pass:
-                        continue
-                    optical_ok += 1
+        search_stages = [
+            # Stage A: 紧致实拍经验黄金锥（优先最小腕部改动与最佳三面入射角）
+            (
+                "A",
+                (0.0, -8.0, 8.0, -16.0, 16.0, -24.0, 24.0),
+                (0.0, -4.0, 4.0),
+                (0.0, -0.05, 0.05),
+                float(max_wrist_deg),
+                False,
+            ),
+            # Stage B: ±200 mm / ±45° 大范围移件兜底宽锥（仍严守 real_strict 限位、防翻腕与无反光光学门）
+            (
+                "B",
+                (-48.0, -36.0, -24.0, -12.0, 0.0, 12.0, 24.0, 36.0, 48.0),
+                (-8.0, -4.0, 0.0, 4.0, 8.0),
+                (-0.10, -0.05, 0.0, 0.05, 0.10),
+                max(float(max_wrist_deg), 75.0),
+                True,
+            ),
+        ]
 
-                    T_w_cam = np.eye(4)
-                    T_w_cam[:3, :3] = cam_rot
-                    T_w_cam[:3, 3] = cam_pos
-                    T_w_tcp = T_w_cam @ T_cam_tcp
-                    tcp_c = T_w_tcp[:3, 3]
-                    if tcp_c[2] < 0.45:
-                        continue
-                    ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
-                    if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
-                        continue
-                    w56, _ = wrist_delta_deg(q_ref, ik.q)
-                    if w56 > max_wrist_deg:
-                        continue
-                    ik_valid += 1
+        for stage_tag, daz_list, delv_list, dr_list, stage_wrist_cap, relaxed_cone in search_stages:
+            if best is not None:
+                break
+            d_min = GOLDEN_DIST_MIN_M - (0.06 if relaxed_cone else 0.0)
+            d_max = GOLDEN_DIST_MAX_M + (0.08 if relaxed_cone else 0.0)
+            el_min = GOLDEN_ELEV_MIN_DEG - (6.0 if relaxed_cone else 0.0)
+            el_max = GOLDEN_ELEV_MAX_DEG + (7.0 if relaxed_cone else 0.0)
+            inc_min = GOLDEN_INC_MIN_DEG - (6.0 if relaxed_cone else 0.0)
+            inc_max = GOLDEN_INC_MAX_DEG + (8.0 if relaxed_cone else 0.0)
+            margin_f = 0.015 if relaxed_cone else 0.03
+            for daz in daz_list:
+                for delv in delv_list:
+                    for dr in dr_list:
+                        rad = float(r_seed + dr)
+                        el = float(el_seed + delv)
+                        az = float(az_seed + daz)
+                        if not (d_min <= rad <= d_max):
+                            continue
+                        if not (el_min <= el <= el_max):
+                            continue
+                        az_r, el_r = math.radians(az), math.radians(el)
+                        cam_pos = target_center + np.array([
+                            rad * math.cos(el_r) * math.cos(az_r),
+                            rad * math.cos(el_r) * math.sin(az_r),
+                            rad * math.sin(el_r),
+                        ])
+                        if cam_pos[2] < 0.44 or cam_pos[2] > 1.30:
+                            continue
+                        cam_rot = look_at_optical_rot(cam_pos, target_center)
+                        tested += 1
+                        opt_pass, opt_meta = check_ps800_optical_golden_cone(
+                            cam_pos,
+                            cam_rot,
+                            est_pos,
+                            est_rot,
+                            margin_frac=margin_f,
+                            d_min=d_min,
+                            d_max=d_max,
+                            el_min=el_min,
+                            el_max=el_max,
+                            inc_min=inc_min,
+                            inc_max=inc_max,
+                        )
+                        if not opt_pass:
+                            continue
+                        optical_ok += 1
 
-                    vis_c, _, dH_c = predict_view_visibility_and_fisher(
-                        cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
-                        occluder_pts_world=occ_pts, covered_mask=covered_tpl,
-                    )
-                    if len(vis_c) < 60:
-                        continue
-                    de_sc = _score_fisher_de_candidate(
-                        H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q, strict_wrist_guard=True
-                    )
-                    # Blend Fisher D+E information gain with real empirical golden-cone optical prior
-                    total_sc = float(de_sc) + 0.60 * float(opt_meta["optical_prior"])
-                    if best is None or total_sc > best["score"]:
-                        H_c = H_prior + dH_c
-                        H_c_s = _scale_fisher_6x6(H_c)
-                        ld_c = float(np.linalg.slogdet(H_c_s)[1])
-                        lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
-                        cov_c = np.linalg.inv(H_c)
-                        ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
-                        best = {
-                            "score": total_sc,
-                            "tcp": [round(float(v), 5) for v in tcp_c],
-                            "quat": [round(float(v), 6) for v in R.from_matrix(T_w_tcp[:3, :3]).as_quat()],
-                            "fisher_logdet": round(ld_c, 3),
-                            "fisher_lmin": round(lm_c, 1),
-                            "fisher_yaw_sigma_deg": round(ys_c, 4),
-                            "wrist_delta_deg": round(float(w56), 2),
-                            "visible_pts": int(len(vis_c)),
-                            **opt_meta,
-                        }
+                        T_w_cam = np.eye(4)
+                        T_w_cam[:3, :3] = cam_rot
+                        T_w_cam[:3, 3] = cam_pos
+                        T_w_tcp = T_w_cam @ T_cam_tcp
+                        tcp_c = T_w_tcp[:3, 3]
+                        if tcp_c[2] < 0.44:
+                            continue
+                        ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
+                        if (not ik.success or ik.wrist_flipped or not ik.in_real_limits) and relaxed_cone:
+                            ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=35)
+                        if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
+                            continue
+                        w56, _ = wrist_delta_deg(q_ref, ik.q)
+                        if w56 > stage_wrist_cap:
+                            continue
+                        ik_valid += 1
+
+                        vis_c, _, dH_c = predict_view_visibility_and_fisher(
+                            cam_pos, cam_rot, est_pos, est_rot, tpl_pts, tpl_nrms,
+                            occluder_pts_world=occ_pts, covered_mask=covered_tpl,
+                        )
+                        if len(vis_c) < 60:
+                            continue
+                        de_sc = _score_fisher_de_candidate(
+                            H_prior_s, logdet_prior, lmin_prior, v_min_prior, dH_c, q_ref, ik.q,
+                            strict_wrist_guard=(not relaxed_cone),
+                        )
+                        total_sc = float(de_sc) + 0.60 * float(opt_meta["optical_prior"])
+                        if best is None or total_sc > best["score"]:
+                            H_c = H_prior + dH_c
+                            H_c_s = _scale_fisher_6x6(H_c)
+                            ld_c = float(np.linalg.slogdet(H_c_s)[1])
+                            lm_c = max(float(np.linalg.eigvalsh(H_c_s)[0]), 1.0)
+                            cov_c = np.linalg.inv(H_c)
+                            ys_c = float(math.degrees(math.sqrt(max(0.0, float(cov_c[5, 5])))))
+                            best = {
+                                "score": total_sc,
+                                "search_stage": stage_tag,
+                                "tcp": [round(float(v), 5) for v in tcp_c],
+                                "quat": [round(float(v), 6) for v in R.from_matrix(T_w_tcp[:3, :3]).as_quat()],
+                                "fisher_logdet": round(ld_c, 3),
+                                "fisher_lmin": round(lm_c, 1),
+                                "fisher_yaw_sigma_deg": round(ys_c, 4),
+                                "wrist_delta_deg": round(float(w56), 2),
+                                "visible_pts": int(len(vis_c)),
+                                **opt_meta,
+                            }
 
         if best is None:
             return {

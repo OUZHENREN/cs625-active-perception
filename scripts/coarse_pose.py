@@ -189,10 +189,33 @@ def prior_register(points: np.ndarray, cad_points: np.ndarray, init: np.ndarray,
             "valid": bool(coverage >= POSE_MIN_COVERAGE)}
 
 
+def _is_upright_workpiece(
+    T_cam_obj: np.ndarray,
+    T_base_cam: np.ndarray,
+    bbox_min: np.ndarray,
+    bbox_max: np.ndarray,
+    *,
+    max_tilt_deg: float = 22.0,
+    z_min_m: float = 0.04,
+    z_max_m: float = 0.24,
+) -> tuple[bool, float, float]:
+    """物理重力与桌面高度约束：弹仓立放于桌面，局部 -Z 对齐世界 +Z，中心 Z ≈ 0.128 m。"""
+    T_base_obj = T_base_cam @ T_cam_obj
+    # workpiece_zero_quat 下对象 +Z 指向世界 -Z，因此对象 -Z 在世界系 Z 分量应接近 +1.0
+    up_dot = float(-T_base_obj[2, 2])
+    tilt_deg = float(np.degrees(np.arccos(np.clip(up_dot, -1.0, 1.0))))
+    centre_local = (np.asarray(bbox_min, float) + np.asarray(bbox_max, float)) / 2.0
+    z_centre = float((T_base_obj[:3, :3] @ centre_local + T_base_obj[:3, 3])[2])
+    ok = (tilt_deg <= max_tilt_deg) and (z_min_m <= z_centre <= z_max_m)
+    return ok, tilt_deg, z_centre
+
+
 def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
                           inits: list[np.ndarray], bbox_min: np.ndarray, bbox_max: np.ndarray,
                           required_handle: float = 0.5, feature_region=None,
-                          use_feature: bool = True) -> dict:
+                          use_feature: bool = True,
+                          T_base_cam: np.ndarray | None = None,
+                          upright_prior: bool = False) -> dict:
     """多起点求解：每个初值 × 四个对称候选各配准一次，**用扶手覆盖率选解**。
 
     为什么要多起点：实测 4 组里只有 1 组从单一初值收敛到正解，其余都掉进了错误盆地，
@@ -208,18 +231,39 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
     attempts = []
     for index, init in enumerate(inits):
         for name, relative in variants:
-            refined = multiscale_icp(cad_points, points, init @ relative)
+            cand_init = init @ relative
+            if upright_prior and T_base_cam is not None:
+                ok_up, _, _ = _is_upright_workpiece(cand_init, T_base_cam, bbox_min, bbox_max, max_tilt_deg=30.0, z_min_m=-0.02, z_max_m=0.32)
+                if not ok_up:
+                    continue
+            refined = multiscale_icp(cad_points, points, cand_init)
             overall = _coverage(points, cad_points, refined)
             feature = (handle_coverage(points, cad_points, refined, bbox_min, bbox_max,
                                        feature_region=feature_region) if use_feature else overall)
+            up_ok = True
+            if upright_prior and T_base_cam is not None:
+                up_ok, _, _ = _is_upright_workpiece(refined, T_base_cam, bbox_min, bbox_max)
             attempts.append({
                 "start": index,
                 "variant": name,
+                "upright": up_ok,
                 "handle": feature,
                 "overall": overall,
                 "matrix": refined,
             })
-    attempts.sort(key=lambda item: (item["handle"], item["overall"]), reverse=True)
+    if not attempts:
+        # Fallback without upright filter only if all inits were tilted
+        for index, init in enumerate(inits):
+            for name, relative in variants:
+                refined = multiscale_icp(cad_points, points, init @ relative)
+                overall = _coverage(points, cad_points, refined)
+                feature = (handle_coverage(points, cad_points, refined, bbox_min, bbox_max,
+                                           feature_region=feature_region) if use_feature else overall)
+                attempts.append({
+                    "start": index, "variant": name, "upright": False,
+                    "handle": feature, "overall": overall, "matrix": refined,
+                })
+    attempts.sort(key=lambda item: (1 if item.get("upright", True) else 0, item["handle"], item["overall"]), reverse=True)
     # 前几名再做一次"更细"的精修，缩小姿态的随机差异
     for item in attempts[:3]:
         item["matrix"] = multiscale_icp(cad_points, points, item["matrix"],
@@ -227,7 +271,9 @@ def solve_pose_multistart(points: np.ndarray, cad_points: np.ndarray,
         item["overall"] = _coverage(points, cad_points, item["matrix"])
         item["handle"] = (handle_coverage(points, cad_points, item["matrix"], bbox_min, bbox_max,
                                           feature_region=feature_region) if use_feature else item["overall"])
-    attempts.sort(key=lambda item: (item["handle"], item["overall"]), reverse=True)
+        if upright_prior and T_base_cam is not None:
+            item["upright"], _, _ = _is_upright_workpiece(item["matrix"], T_base_cam, bbox_min, bbox_max)
+    attempts.sort(key=lambda item: (1 if item.get("upright", True) else 0, item["handle"], item["overall"]), reverse=True)
     best = attempts[0]
     second = attempts[1]["handle"] if len(attempts) > 1 else 0.0
     valid = bool(best["handle"] >= required_handle)
@@ -729,17 +775,16 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
             return result
         init = None
         if len(planes) >= 2 and template is not None:
-            init = guided_two_plane(planes, points, template[0], template[1], cad_points)
+            init = guided_two_plane(
+                planes, points, template[0], template[1], cad_points,
+                T_base_cam=T_base_cam, upright_prior=use_feature,
+                table_height_m=LAST_TABLE_HEIGHT[0],
+            )
         if init is None:
             init = global_register(cad_points, points)
         if init is None:
             result["error"] = "全局配准（FPFH+RANSAC）失败"
             return result
-        # 2026-11-19 修正（11-18 精观测失败的软件根因之一）：
-        # 剔点是为了几何拟合，**不能**用来判断"扶手是否可见"。两平面回退的初值可能偏
-        # 180°（正方形截面的镜像分支），用它 reject_with_pose 会删掉 84% 的扶手点；
-        # 随后在同一份被删空的云上算扶手分，就得到 0.18 的假阴性。这里保留原始云，
-        # 对称性判别（solve_pose_multistart）一律用原始云。
         points_original = points
         refined = multiscale_icp(cad_points, points, init)
         for _ in range(2):                     # 与三平面路径一致：剔点后重跑，覆盖率按剩下的点算
@@ -749,7 +794,11 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
             planes_k = filter_planes(dedup_planes(segment_planes(kept)), kept.mean(axis=0))
             init_k = None
             if len(planes_k) >= 2:
-                init_k = guided_two_plane(planes_k, kept, template[0], template[1], cad_points)
+                init_k = guided_two_plane(
+                    planes_k, kept, template[0], template[1], cad_points,
+                    T_base_cam=T_base_cam, upright_prior=use_feature,
+                    table_height_m=LAST_TABLE_HEIGHT[0],
+                )
             if init_k is None:
                 init_k = refined
             refined = multiscale_icp(cad_points, kept, init_k)
@@ -758,7 +807,9 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
             solved = solve_pose_multistart(points_original, cad_points, [refined],
                                            template[0], template[1],
                                            feature_region=feature_region,
-                                           use_feature=use_feature)
+                                           use_feature=use_feature,
+                                           T_base_cam=T_base_cam,
+                                           upright_prior=use_feature)
             refined = solved["matrix"]
             result["symmetry_check"] = {
                 "chosen": solved["chosen"],
@@ -832,7 +883,9 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                 inits.append(init)
             solved = solve_pose_multistart(points, cad_points, inits, template[0], template[1],
                                            feature_region=feature_region,
-                                           use_feature=use_feature)
+                                           use_feature=use_feature,
+                                           T_base_cam=T_base_cam,
+                                           upright_prior=use_feature)
             matrix = solved["matrix"]
             if progress:
                 progress("register", {"group": directory.name,
@@ -994,12 +1047,15 @@ def multiscale_icp(template_points: np.ndarray, observed_points: np.ndarray,
 
 def guided_two_plane(planes: list[dict], points: np.ndarray, bbox_min: np.ndarray,
                     bbox_max: np.ndarray, cad_points: np.ndarray,
-                    lam_range=0.35, lam_steps=9) -> np.ndarray | None:
+                    lam_range=0.35, lam_steps=9,
+                    T_base_cam: np.ndarray | None = None,
+                    upright_prior: bool = False,
+                    table_height_m: float | None = None) -> np.ndarray | None:
     """只有两个可见面时的定向搜索：两个面固定两条轴，第三条轴用叉积，沿自由方向扫平移。
 
-    两平面能给出：哪两条对象轴、各自的符号（共 3 种"缺哪条轴" × 2 种指派 × 4 种符号组合），
-    以及三个平移分量中的两个；剩下一个沿两法向的叉积方向自由。
-    这里把这个自由度扫一遍，用"观测点落在 CAD 附近的比例"粗筛，再交给多尺度 ICP。
+    2026-12-22 增强：当提供 T_base_cam 且启用 upright_prior（工件竖直立放于桌面）时，
+    先剪除倾角 > 20° 的倒立/侧躺假候选，再按桌面高度（table_z + 0.232 m ≈ 0.128 m）
+    锚定自由轴平移，彻底根治远距低仰角只见 2 面时算翻/漂高至 Z=358 mm 的问题。
     """
     from itertools import product
     from scipy.spatial import cKDTree
@@ -1008,6 +1064,12 @@ def guided_two_plane(planes: list[dict], points: np.ndarray, bbox_min: np.ndarra
     coarse_cad = cad_points[::max(1, len(cad_points) // 6000)]
     tree = cKDTree(coarse_cad)
     observed = points[::max(1, len(points) // 12000)]
+    bbox_centre = (np.asarray(bbox_min, float) + np.asarray(bbox_max, float)) / 2.0
+    half_h = float(bbox_max[2] - bbox_min[2]) * 0.5
+    target_z_base = (float(table_height_m) + half_h) if table_height_m is not None else 0.128
+    R_bc = T_base_cam[:3, :3] if T_base_cam is not None else None
+    t_bc = T_base_cam[:3, 3] if T_base_cam is not None else None
+    min_up_cos = float(np.cos(np.radians(20.0)))
 
     best = None
     axes = [0, 1, 2]
@@ -1027,9 +1089,14 @@ def guided_two_plane(planes: list[dict], points: np.ndarray, bbox_min: np.ndarra
                 e2 /= np.linalg.norm(e2)
                 e3 = np.cross(e1, e2)
                 rotation = np.zeros((3, 3))
-                rotation[:, i1], rotation[:, i2], rotation[:, i3 if False else missing] = e1, e2, e3
+                rotation[:, i1], rotation[:, i2], rotation[:, missing] = e1, e2, e3
                 if np.linalg.det(rotation) < 0:
                     continue
+                if upright_prior and R_bc is not None:
+                    # 工件立放约束：对象 -Z 轴在 base_link 中必须朝上 (+Z)
+                    up_z_base = float(-(R_bc @ rotation[:, 2])[2])
+                    if up_z_base < min_up_cos:
+                        continue
                 c1 = bbox_max[i1] if s1 > 0 else bbox_min[i1]
                 c2 = bbox_max[i2] if s2 > 0 else bbox_min[i2]
                 matrix = np.stack([n1, n2])
@@ -1040,8 +1107,20 @@ def guided_two_plane(planes: list[dict], points: np.ndarray, bbox_min: np.ndarra
                 if norm < 1e-9:
                     continue
                 direction /= norm
+                # 优先将自由轴扫描中心直接锚定到桌面高度 target_z_base，消除远距 Z 漂移
+                lam_center = 0.0
+                if upright_prior and R_bc is not None and t_bc is not None:
+                    dir_z = float((R_bc @ direction)[2])
+                    if abs(dir_z) > 0.35:
+                        z0 = float((R_bc @ (rotation @ bbox_centre + base) + t_bc)[2])
+                        lam_center = (target_z_base - z0) / dir_z
                 for step in range(-lam_steps, lam_steps + 1):
-                    translation = base + direction * (lam_range * step / lam_steps)
+                    lam = lam_center + (0.12 if (upright_prior and lam_center != 0.0) else lam_range) * step / lam_steps
+                    translation = base + direction * lam
+                    if upright_prior and R_bc is not None and t_bc is not None:
+                        zc = float((R_bc @ (rotation @ bbox_centre + translation) + t_bc)[2])
+                        if not (0.04 <= zc <= 0.24):
+                            continue
                     points_obj = (observed - translation) @ rotation
                     distance, _ = tree.query(points_obj, k=1)
                     score = float((distance < 0.02).mean())

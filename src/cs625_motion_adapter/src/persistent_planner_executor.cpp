@@ -163,7 +163,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     declare_parameter<std::string>("planning_group", "cs625_arm");
     declare_parameter<std::string>("tool_frame", "my_end_effector_link");
     declare_parameter<std::string>("action_name", "/arm_controller/follow_joint_trajectory");
-    declare_parameter<double>("max_joint_speed_rad_s", 0.08);
+    declare_parameter<double>("max_joint_speed_rad_s", 0.10);
     declare_parameter<double>("abs_moment_hard_nm", 22.0);
     declare_parameter<double>("delta_moment_guard_nm", 10.0);
     declare_parameter<double>("delta_force_guard_n", 38.0);
@@ -408,8 +408,10 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       return;
     }
 
-    // 2. Hard speed clamp (non-whitelist phases capped <= 0.10, hard absolute cap <= 0.20)
-    const double speed_cap = std::clamp(req_speed, 0.01, limits_.hard_max_joint_speed_rad_s);
+    // 2. Hard speed clamp (loaded carrying capped <= 0.10 rad/s; unloaded whitelist <= 0.20 rad/s)
+    const double max_allowed =
+        carrying ? limits_.default_joint_speed_rad_s : limits_.hard_max_joint_speed_rad_s;
+    const double speed_cap = std::clamp(req_speed, 0.01, max_allowed);
     auto retimed = arc_length_smooth_retime(merged, speed_cap, 0.02, 0.20);
     if (retimed.size() < 2) {
       publish_exec_result(req_id, false, "RETIME_FAILED", 0.0, 0, elapsed_ms(t0));
@@ -737,7 +739,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   std::string group_;
   std::string tool_frame_;
   std::string action_name_;
-  double max_speed_ = 0.08;
+  double max_speed_ = 0.10;
 
   mutable std::mutex state_mtx_;
   bool has_js_ = false;

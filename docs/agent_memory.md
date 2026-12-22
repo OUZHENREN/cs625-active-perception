@@ -147,8 +147,8 @@
 | 项目 | 当前权威值 | 出处 |
 |---|---|---|
 | 插槽与插入位姿权威 | **预插入 / 插入 / 转正一律以当次实测 `slot_origin` 实时推导为准**（所有者 2026-12-20 最终拍板）；`config/tasks/common.yaml` 静态位姿仅作无当次实测兜底参考，不再硬复制旧坐标 | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、`pose_trust_hierarchy.md` |
-| 插入行程与枢轴 | 450 mm 路径 / **ΔZ = 444.6 mm**（`pre_insert` → 竖直降 100 mm → 沿 −10° 倾斜轴边转边插 350 mm → 绕独立旋转枢轴 `(-46.0, 0.0, 375.5) mm` 转 `+10°` 至 `straighten`）；`INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`docs/reference/insertion_craft_to_force_control.md` |
-| 持件与插入限速 | 接触/装配段 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（近工件/近槽 `--max-joint-speed 0.02` rad/s，插入段 0.005 m/s）；示教侧 `CARRY_SPEED_CAP = 0.013` 已停用 | `scripts/execute_assembly_chunks.py`、`config/tasks/load_efficient.yaml` |
+| 插入行程与枢轴 | 451.46 mm 纯 `−10°` 通道延伸线 / **ΔZ = 444.6 mm**（`pre_insert` 自 `insert` 沿 `−10°` 工具 Z 纯回退 `451.46 mm`，前 100 mm 空域 `5 mm/s` + 槽内 `3 mm/s` 6-DOF 双滚轮轴导纳 → 槽底绕独立枢轴 `(-46.0, 0.0, 375.5) mm` 转 `+10°` 至 `straighten`）；`INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、`scripts/real_roller_admittance_insert.py` |
+| 持件与插入限速 | 真机默认单关节上限 **`0.10 rad/s`（5.7°/s）**，空载白名单段可提速至 **`0.15 / 0.20 rad/s`**，带件 `16.26 kg` 搬运硬夹紧 `≤ 0.10 rad/s`（实测 `0.08 rad/s` 抬升峰值 `Σ|τ|=37.12/45 N·m`）；近工件/近槽 `0.02 rad/s`，插入段 `5/3 mm/s` | `scripts/run_pick_and_place.py`、`persistent_planner_executor.cpp`、`config/tasks/load_efficient.yaml` |
 | 安全高度 | `SAFE_HEIGHT_Z = 0.53` | 原 §4（2026-11-05 险情），代码 `lift_before_lateral()` |
 | 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（**2026-12-14 彩色光学系重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**；`T_tcp_cam = [125.74, 43.01, 18.44] mm`） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
 | 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py --mode efficient` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）+ 统一 MuJoCo 4.1 仿真（`sim_mujoco/`）+ C++17 实时核心与统一 Web 控制台（见 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`） | ADR-006、2026-12-20 总计划 |

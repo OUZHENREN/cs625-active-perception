@@ -280,7 +280,7 @@ def main() -> int:
         "workpiece": {
             "template": str(pathlib.Path.home()
                             / "cs625_rvs_archive/models_20261023/弹仓_装配导出.STL"),
-            "window": (0.41, 1.10),      # frame_check(workpiece_fine) 建议值
+            "window": (0.41, 1.40),      # 2026-12-22 放宽至 1.40 m 覆盖 ±200 mm 大范围移远工件
         },
         "slot": {
             "template": str(REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture"
@@ -335,14 +335,25 @@ def main() -> int:
     focus = None
     prior_pose_base = None
     if args.preset == "workpiece":
-        # 工件侧也可能出现"桌面/背景与工件连成一片"（实测 738k 点的连通域覆盖整张桌子）。
-        # 在已知工件附近做球裁最稳；中心/半径由 config 的 workpiece_focus 提供。
+        # 2026-12-22 适配 ±200 mm / ±45° 大范围移件：
+        # 粗观测半径放宽至 0.55 m（旧 0.30 m 会切掉移远工件本体与扶手）；
+        # 精观测若有当次粗测中心，自动以当次粗测中心为中心做 0.36 m 紧球裁。
         import yaml
         config = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text()) or {}
         spec = config.get("workpiece_focus")
         if spec and len(spec) >= 4:
-            focus = (np.array(spec[:3], dtype=float), float(spec[3]))
-            print(f"工件球裁：中心 {np.round(focus[0], 3)}，半径 {focus[1]:.2f} m")
+            f_center = np.array(spec[:3], dtype=float)
+            f_radius = max(float(spec[3]), 0.55) if args.stage == "coarse" else max(float(spec[3]), 0.36)
+            if args.stage == "fine" and args.prior and args.prior != "auto":
+                try:
+                    _pp = json.loads(pathlib.Path(args.prior).read_text(encoding="utf-8"))
+                    _cm = _pp.get("pose_base_centre_mm")
+                    if _cm and len(_cm) == 3:
+                        f_center = np.array([float(v) / 1000.0 for v in _cm], dtype=float)
+                except Exception:  # noqa: BLE001
+                    pass
+            focus = (f_center, f_radius)
+            print(f"工件球裁({args.stage})：中心 {np.round(focus[0], 3)}，半径 {focus[1]:.2f} m")
     if args.preset == "slot":
         # 夹具比工件大得多，深度窗内的最大连通域往往是桌面/背景，必须按已知位置球裁。
         # 夹具模型原点就是 config 的 slot_origin，姿态是 slot_origin_q。
@@ -434,7 +445,9 @@ def main() -> int:
                 (_sst.Rotation.from_quat(row["pose_base"]["quaternion"]) * prior_pose[1].inv())
                 .magnitude()))
             row["prior_delta"] = {"mm": round(delta_mm, 1), "deg": round(delta_deg, 1)}
-            if delta_mm > args.prior_tol_mm or delta_deg > args.prior_tol_deg:
+            # 2026-12-22：coarse 阶段本职就是发现大范围移动后的新位姿，不再用旧先验 40 mm/15° 拒收并白拍两遍；
+            # 仅 fine 阶段保留相对当次粗测先验的一致性护栏。
+            if (not coarse_stage) and (delta_mm > args.prior_tol_mm or delta_deg > args.prior_tol_deg):
                 row["symmetry_check"] = dict(row.get("symmetry_check") or {},
                                              valid=False, prior_rejected=True)
                 print(f"   [prior] {row['group']} 偏离先验 {delta_mm:.0f} mm / {delta_deg:.1f}° "

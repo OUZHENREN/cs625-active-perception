@@ -75,3 +75,11 @@
   - 在 `scripts/nbv_from_reference.py`、`scripts/run_pick_and_place.py` 与 `scripts/run_task.py` 新增 `--nbv-mode {station,fisher_local}`（默认保持 `station` 兼容）；`fisher_local` 在已验证站位邻域（`ΔTCP ≤ 180 mm`、`r ∈ [0.58, 0.78] m`、`z ≥ 0.45 m`、`real_strict` IK 与 `|ΔJ5/J6| ≤ 30°`）执行 Z-buffer D+E Fisher 寻优，MoveIt 规划不通过或增益 `< 2%` 自动回退已验证站位；实拍 `eff2_coarse.json` 离线 `0.32 s` 求解得 `Δlogdet=+0.736`、`λ_min ×1.19`、`ΔJ5/6=27.2°`。
   - 升级 `sim_mujoco/nbv_perception.py`、`run_full_pipeline_demo.py` 与 `cs625_hmi/sim_runtime.py` 实时回放：粗观测驻留 `0.5 s`，各 NBV 视角平滑摆位 + `0.8 s` 拍摄/ICP 驻留并实时打印 `λ_min/σ_yaw/Δ腕/定位误差`，新增 `observe:slot_fine` 插槽复核动画（无头基准保持全速）。
 - **C++17 重编与全仓验收**：重编 `cs625_motion_adapter` 并将 `test_admittance_cpp` 改为 Release 生效断言（含防早转正与 `Rx/Rz` 符号验证），三项 C++17 测试全通（`p50=0.118 µs, p99=0.126 µs`、`1.54 ms`、`4.32 ms`）；新增四机制/手册 #72 互锁单测与 `fisher_local` 单测，`pytest test/ -q` **594 passed**、`check_docs.py`、`contract_checks.py`、`run_task.py`（sim 与 real `fisher_local` dry-run）及 `colcon list == 12` 全部通过。
+
+## 20:15 阶段 8：晚间首次真机效率主线试运行与故障复盘
+
+- **预演动画升级与首次 `0.05 rad/s` 上机**：
+  - 将 `run_pick_and_place.py --plan-only` 升级为自动导出完整关节轨迹 `runtime/last_plan_trajectory.json` 并在 Web 控制台 `:7800` / `:8766` 直接 3D 动画重播（支持 1×/2×/4×/8× 倍速）；归档腕部相机抓取后切 `fast` 档的旧逻辑；首次真机采用 `0.05 rad/s` 低速全流程试跑，永久去除轨迹分段。
+- **现场暴露问题与根因定位**：
+  - 抓取、抬升、转运与槽前就位全线正常，但进入 `insert` 阶段时旧版单轴导纳未能接入 6-DOF 滚轮轴解析/RL 力控，且旧 `pre_insert` 轨迹相对 `-10°` 通道偏置导致工件限位长边触碰插槽上滚轮，引起 J4 过载保护停机及 KWR75D 瞬时力矩尖峰（实测最高逼近 60 N·m）；
+  - 同步暴露了另外 4 项工程缺陷：机械臂保护停机后控制台无法独立控制夹爪与相机（已紧急补齐独立串口夹爪点动与相机控制接口）、感知阶段仍包含旧版桌面观测与插槽粗观测冗余、相间停止导致运动不够连贯、以及 KWR75D 缺乏独立高频看门狗与实时力控回溯记录。当晚安全关闭全部真机驱动并转入次日系统整改。

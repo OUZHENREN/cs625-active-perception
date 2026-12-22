@@ -160,7 +160,7 @@ def _build_admittance_cmd(
     *,
     controller: str = "B",
     chain: dict | None = None,
-    max_joint_speed: float = 0.08,
+    max_joint_speed: float = 0.10,
     max_depth_mm: float = 0.0,
     execute: bool = True,
     sil: bool = False,
@@ -194,11 +194,15 @@ def _build_admittance_cmd(
         except Exception:  # noqa: BLE001
             pass
 
+        air_feed = float(cfg.get("air_feed_mm_s", 5.0) or 5.0)
+        slot_feed = float(cfg.get("slot_feed_mm_s", 3.0) or 3.0)
         cmd = [
             sys.executable, "-u", str(SCRIPTS_DIR / "real_roller_admittance_insert.py"),
             f"--controller={mode}",
             f"--payload-profile={cfg.get('payload_profile', 'workpiece')}",
-            f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.08), 0.10)):.4f}",
+            f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.10), 0.10)):.4f}",
+            f"--air-feed-mm-s={air_feed:.2f}",
+            f"--feed-mm-s={slot_feed:.2f}",
             "--slot-origin=" + ",".join(f"{float(v):.6f}" for v in slot_origin),
             "--slot-quat=" + ",".join(f"{float(v):.6f}" for v in slot_quat),
             "--pre-insert=" + ",".join(f"{float(v):.6f}" for v in pre_xyz),
@@ -234,7 +238,7 @@ def _run_admittance_insert(
     *,
     controller: str = "B",
     chain: dict | None = None,
-    max_joint_speed: float = 0.08,
+    max_joint_speed: float = 0.10,
     max_depth_mm: float = 0.0,
 ) -> tuple[bool, str, bool]:
     """Run real-time roller-axle admittance insertion (B / C_RL) or legacy fallback.
@@ -1906,15 +1910,21 @@ class Runner(Node):
                 _d = json.loads(path.read_text(encoding="utf-8"))
                 _pts = [[float(v) for v in p["q"][:6]] for p in (_d.get("points") or [])]
                 if len(_pts) >= 2:
-                    _spd = float(max_joint_speed or self.max_joint_speed_cap or 0.08)
+                    _carrying_now = (_PAYLOAD.get("profile") == "workpiece")
+                    _is_fast_wl = (not _carrying_now) and (
+                        phase in ("baseline", "pre_grasp") or phase.startswith(("observe:", "nbv:"))
+                    )
+                    _phase_ceil = 0.20 if _is_fast_wl else 0.10
+                    _spd = float(max_joint_speed or self.max_joint_speed_cap or 0.10)
                     if self.max_joint_speed_cap > 0.0:
                         _spd = min(_spd, float(self.max_joint_speed_cap))
+                    _spd = min(_spd, _phase_ceil)
                     used_cpp, ok_cpp, detail_cpp = self._try_cpp_smooth_execute(
                         [_pts],
                         phase=phase,
                         speed_rad_s=_spd,
-                        carrying=(_PAYLOAD.get("profile") == "workpiece"),
-                        contact_guard=(phase in ("insert", "straighten", "grasp", "lift", "withdraw")),
+                        carrying=_carrying_now,
+                        contact_guard=(phase in ("insert", "straighten", "grasp", "withdraw")),
                         skip_collision_check=_no_collision_check(phase),
                     )
                     if used_cpp:
@@ -1933,8 +1943,13 @@ class Runner(Node):
             command += ["--phase", phase]
         eff_speed = float(max_joint_speed or 0.0)
         if self.world == "real" and self.max_joint_speed_cap > 0.0:
-            base_req = eff_speed if eff_speed > 0.0 else 0.10
-            eff_speed = min(base_req, float(self.max_joint_speed_cap))
+            _carrying_fb = (_PAYLOAD.get("profile") == "workpiece")
+            _is_fast_fb = (not _carrying_fb) and (
+                phase in ("baseline", "pre_grasp") or phase.startswith(("observe:", "nbv:"))
+            )
+            _fb_ceil = 0.20 if _is_fast_fb else 0.10
+            base_req = eff_speed if eff_speed > 0.0 else float(self.max_joint_speed_cap)
+            eff_speed = min(base_req, float(self.max_joint_speed_cap), _fb_ceil)
         if eff_speed > 0.0:
             command += ["--max-joint-speed", f"{eff_speed:.4f}"]
         if self.action_name:
@@ -3203,9 +3218,17 @@ def reference_insert_chain() -> dict:
         import sys as _sys
         _sys.path.insert(0, str(REPO / "scripts" / "teaching"))
         import pose_math as _pm
-        flat, tilted, pre = _pm.insert_from_slot(
+        flat, tilted, _pre_legacy = _pm.insert_from_slot(
             slot_xyz, slot_quat,
-            tilt_deg=SLOT_TILT_DEG, extra_height_m=PRE_INSERT_EXTRA_M)
+            tilt_deg=SLOT_TILT_DEG, extra_height_m=0.0)
+        # 2026-12-22 真机首测后对齐全程 -10° 导槽延伸线：
+        # 沿 tilted(-10°) 工具 -Z 轴反推 0.4446/cos(10°) = 0.45146 m，消除旧版 +100 mm 竖直折点造成的
+        # 起点 -21.5 mm X 跳变与槽口偏进 +13.8 mm 顶撞上滚轮风险；可选叠加传感器 +X（世界 -X）安全偏置。
+        _adm_cfg = (_common or {}).get("insert_admittance") or {}
+        _entry_x_off = float(_adm_cfg.get("entry_sensor_x_offset_m", 0.0) or 0.0)
+        _stroke_along_axis = 0.4446 / math.cos(math.radians(abs(SLOT_TILT_DEG)))
+        _T_tilted = _pm.to_matrix(tilted[0], tilted[1])
+        pre = _pm.to_pose(_pm.translation(_T_tilted, _entry_x_off, 0.0, -_stroke_along_axis))
     except Exception as error:  # noqa: BLE001 - 推导失败回落常量，但要说清楚
         print(f"[insert] 参考位姿推导失败（{error}），回落 config 常量")
         return {}
@@ -3407,7 +3430,7 @@ def main() -> int:
     parser.add_argument("--nbv-mode", choices=("", "fisher_active", "station", "fisher_local"), default="",
                         help="NBV 选位模式：fisher_active（默认经验黄金锥主动 Fisher NBV）/ fisher_local / station")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="真机全局关节速度上限（rad/s），默认 0.08 rad/s（4.6°/s），支持 0.05..0.20")
+                        help="真机全局关节速度上限（rad/s），默认 0.10 rad/s（5.7°/s），空载白名单支持至 0.15/0.20")
     parser.add_argument("--force-controller", choices=("B", "C_RL", "legacy"), default="B",
                         help="插装力控策略：B（双滚轮 6-DOF 解析导纳）/ C_RL（无源变阻尼 RL）/ legacy")
     parser.add_argument("--max-depth-mm", type=float, default=0.0,
@@ -4002,6 +4025,12 @@ def main() -> int:
                 if plan_only:
                     step(name, True, f"measure {target} (planned only)")
                     continue
+                settle_s = max(float(getattr(cfg, "observe_settle_sec", 3.0) or 3.0), 3.0)
+                node.get_logger().info(f"[{name}] 等待 {settle_s:.1f} s 稳定并等新帧后精测")
+                stamp_before = node.camera_stamp_ns()
+                time.sleep(settle_s)
+                if stamp_before > 0:
+                    node.wait_camera_frame_after(stamp_before, timeout=12.0)
                 chk = run_observation_check_detailed(
                     check, {}, attempts=MEASURE_ATTEMPTS)
                 step(name, chk["ok"], f"measure {target}: {chk['detail']}")
@@ -4213,7 +4242,7 @@ def main() -> int:
                                 [[float(v) for v in pt["q"][:6]] for pt in p2],
                                 [[float(v) for v in pt["q"][:6]] for pt in p3],
                             ]
-                            spd_chain = float(node.max_joint_speed_cap or 0.08)
+                            spd_chain = float(node.max_joint_speed_cap or 0.10)
                             used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
                                 segs,
                                 phase="transit->staging->pre_insert",
@@ -4257,6 +4286,63 @@ def main() -> int:
                     xyz = current_tcp() + np.array([0, 0, cfg.lift_total_mm / 1000.0])
                     quat = cfg.grasp_q
                     speed = cfg.assembly_velocity_scale
+                    # 2026-12-22 效率升级：四段圆角融合 lift(155mm纯垂直笛卡尔) -> transit -> staging -> pre_insert
+                    if (not plan_only and cfg.world == "real" and not args.until
+                            and index + 3 < len(phases)
+                            and phases[index + 1][0] == "transit"
+                            and phases[index + 2][0] == "staging"
+                            and phases[index + 3][0] == "pre_insert"
+                            and (not wanted or {"transit", "staging", "pre_insert"}.issubset(wanted))):
+                        try:
+                            pre_xyz, pre_q = chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
+                            t_xyz = np.asarray(cfg.transit, dtype=float).copy()
+                            if node.count_publishers("/overhead_usb/corridor_obstacle") > 0:
+                                from std_msgs.msg import Float64 as _F64
+                                obs_z: dict = {}
+                                osub = node.create_subscription(
+                                    _F64, "/overhead_usb/corridor_obstacle",
+                                    lambda m: obs_z.__setitem__("z", float(m.data)), 10)
+                                t_obs = time.time() + 0.15
+                                while "z" not in obs_z and time.time() < t_obs:
+                                    rclpy.spin_once(node, timeout_sec=0.02)
+                                node.destroy_subscription(osub)
+                                if "z" in obs_z and obs_z["z"] > 0.1:
+                                    t_xyz[2] = max(t_xyz[2], min(1.06, obs_z["z"] + 0.63))
+                            prof_t = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.5, 3)
+                            p0 = node.plan_cartesian(xyz, quat, speed, start_positions(), avoid_collisions=False)
+                            g1 = node.ik(t_xyz, cfg.grasp_q, seed=p0[-1]["q"]) if p0 else None
+                            p1 = node.plan_joint(g1, prof_t.velocity, p0[-1]["q"]) if g1 else None
+                            g2 = node.ik(cfg.staging, cfg.pre_insert_q, seed=p1[-1]["q"]) if p1 else None
+                            p2 = node.plan_joint(g2, prof_t.velocity, p1[-1]["q"]) if g2 else None
+                            g3 = node.ik(pre_xyz, pre_q, seed=p2[-1]["q"]) if p2 else None
+                            p3 = node.plan_joint(g3, prof_t.velocity, p2[-1]["q"]) if g3 else None
+                            if p0 and p1 and p2 and p3:
+                                segs4 = [
+                                    [[float(v) for v in pt["q"][:6]] for pt in p0],
+                                    [[float(v) for v in pt["q"][:6]] for pt in p1],
+                                    [[float(v) for v in pt["q"][:6]] for pt in p2],
+                                    [[float(v) for v in pt["q"][:6]] for pt in p3],
+                                ]
+                                spd_chain = float(node.max_joint_speed_cap or 0.10)
+                                mark_exec(name)
+                                used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
+                                    segs4,
+                                    phase="lift->transit->staging->pre_insert",
+                                    speed_rad_s=min(spd_chain, 0.10),
+                                    carrying=True,
+                                    contact_guard=False,
+                                    skip_collision_check=False,
+                                    blend_radius_rad=0.05,
+                                )
+                                if used_cpp:
+                                    if ok_cpp:
+                                        stitched_completed.update({"transit", "staging", "pre_insert"})
+                                        step(name, True, f"C++17 四段圆角连续抬升直达 pre_insert: {det_cpp}")
+                                        continue
+                                    step(name, False, f"C++17 四段融合执行失败: {det_cpp}")
+                                    break
+                        except Exception as _st4_exc:
+                            node.get_logger().warn(f"[四段融合回退逐相] {_st4_exc}")
                 elif name == "pre_insert":
                     xyz, quat = chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
@@ -4290,7 +4376,7 @@ def main() -> int:
                                 depth_mm,
                                 controller=f_ctrl,
                                 chain=chain,
-                                max_joint_speed=(node.max_joint_speed_cap or 0.08),
+                                max_joint_speed=(node.max_joint_speed_cap or 0.10),
                                 max_depth_mm=max_d_mm,
                             )
                             seated_by_admittance = bool(ok_adm and seated)

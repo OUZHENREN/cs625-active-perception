@@ -26,7 +26,7 @@ struct RealSafetyLimits {
        160.0 * kDegToRad,  160.0 * kDegToRad,  160.0 * kDegToRad};
   double wrist3_flip_deg = 170.0;
   double flip_travel_deg = 90.0;
-  double default_joint_speed_rad_s = 0.08;
+  double default_joint_speed_rad_s = 0.10;
   double hard_max_joint_speed_rad_s = 0.20;
   double max_hand_guide_linear_m_s = 0.08;
   double max_hand_guide_angular_rad_s = 0.25;

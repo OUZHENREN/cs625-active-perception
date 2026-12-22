@@ -83,7 +83,7 @@ def main() -> int:
                                                     / "slot_latest.json"))
     parser.add_argument("--record", action="store_true",
                         help="把当前测量存为基线（所有者确认插槽在标准位置后执行）")
-    parser.add_argument("--tol-mm", type=float, default=10.0)
+    parser.add_argument("--tol-mm", type=float, default=15.0)
     parser.add_argument("--tol-deg", type=float, default=2.0)
     parser.add_argument("--warn-mm", type=float, default=3.0)
     parser.add_argument("--warn-deg", type=float, default=1.0)

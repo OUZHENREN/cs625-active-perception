@@ -368,7 +368,7 @@ elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent
   nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
     -p execute:=true \
     -p action_name:=/arm_controller/follow_joint_trajectory \
-    -p max_joint_speed_rad_s:=0.08 \
+    -p max_joint_speed_rad_s:=0.10 \
     > runtime/logs/persistent_executor.log 2>&1 &
   echo $! > runtime/persistent_executor.pid
   sleep 2

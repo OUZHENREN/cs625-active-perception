@@ -82,6 +82,11 @@ class MuJoCoSimRuntime:
         self._render_stop = threading.Event()
         self._render_thread: threading.Thread | None = None
         self._render_fps: float = 0.0
+        self._ros_only_overview: bool = False
+        self._last_ros_q: np.ndarray | None = None
+        self._last_ros_carrying: bool = False
+        self._last_ros_span: float = 240.0
+        self._T_tcp_wp_default: np.ndarray | None = None
 
         self._overview_cam = mujoco.MjvCamera()
         mujoco.mjv_defaultCamera(self._overview_cam)
@@ -165,6 +170,29 @@ class MuJoCoSimRuntime:
     def set_event_callback(self, cb) -> None:
         self._event_cb = cb
 
+    def set_ros_mode(self, enabled: bool) -> None:
+        self._ros_only_overview = bool(enabled)
+
+    def _get_default_T_tcp_wp(self) -> np.ndarray:
+        if self._T_tcp_wp_default is None:
+            T_wp_tcp = np.eye(4, dtype=float)
+            try:
+                import yaml
+
+                cfg_p = REPO_ROOT / "config" / "tasks" / "common.yaml"
+                data = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+                g = data.get("grasp_in_workpiece_frame") or {}
+                t = g.get("translation")
+                q = g.get("quaternion")
+                if isinstance(t, list) and len(t) == 3 and isinstance(q, list) and len(q) == 4:
+                    T_wp_tcp[:3, 3] = [float(v) for v in t]
+                    T_wp_tcp[:3, :3] = R.from_quat([float(v) for v in q]).as_matrix()
+            except Exception:
+                T_wp_tcp[:3, 3] = [-0.206742, 0.012464, -0.096751]
+                T_wp_tcp[:3, :3] = R.from_quat([0.004255, -0.000836, -0.705708, 0.708489]).as_matrix()
+            self._T_tcp_wp_default = np.linalg.inv(T_wp_tcp)
+        return self._T_tcp_wp_default
+
     def _emit(self, level: str, msg: str) -> None:
         if self._event_cb is not None:
             self._event_cb(level, msg)
@@ -218,9 +246,10 @@ class MuJoCoSimRuntime:
                         if h_st is not None and (not self._studio_model_set or ver != self._studio_synced_version):
                             need_studio = True
 
-                    need_jpeg = ver != self._rendered_version and (time.monotonic() - last_jpeg_t) >= 0.055
+                    jpeg_interval = 0.10 if self._ros_only_overview else 0.055
+                    need_jpeg = ver != self._rendered_version and (time.monotonic() - last_jpeg_t) >= jpeg_interval
                     if not need_jpeg and not need_studio:
-                        time.sleep(0.015)
+                        time.sleep(0.025 if self._ros_only_overview else 0.015)
                         continue
 
                     qpos, mpos, mquat = snap
@@ -252,25 +281,25 @@ class MuJoCoSimRuntime:
                             ".jpg", cv2.cvtColor(rgb_ov, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92]
                         )
 
-                        r_cam.update_scene(rdata, camera="wrist_rgbd", scene_option=opt)
-                        rgb_w = r_cam.render()
-                        ok_w, b_w = cv2.imencode(
-                            ".jpg", cv2.cvtColor(rgb_w, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
-                        )
-
-                        r_cam.update_scene(rdata, camera="overhead_usb", scene_option=opt)
-                        rgb_o = r_cam.render()
-                        ok_o, b_o = cv2.imencode(
-                            ".jpg", cv2.cvtColor(rgb_o, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
-                        )
-
                         new_frames = dict(self._frames)
                         if ok_ov:
                             new_frames["overview"] = b_ov.tobytes()
-                        if ok_w:
-                            new_frames["wrist"] = b_w.tobytes()
-                        if ok_o:
-                            new_frames["overhead"] = b_o.tobytes()
+                        if not self._ros_only_overview:
+                            r_cam.update_scene(rdata, camera="wrist_rgbd", scene_option=opt)
+                            rgb_w = r_cam.render()
+                            ok_w, b_w = cv2.imencode(
+                                ".jpg", cv2.cvtColor(rgb_w, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+                            )
+
+                            r_cam.update_scene(rdata, camera="overhead_usb", scene_option=opt)
+                            rgb_o = r_cam.render()
+                            ok_o, b_o = cv2.imencode(
+                                ".jpg", cv2.cvtColor(rgb_o, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+                            )
+                            if ok_w:
+                                new_frames["wrist"] = b_w.tobytes()
+                            if ok_o:
+                                new_frames["overhead"] = b_o.tobytes()
                         self._frames = new_frames
                         self._rendered_version = ver
                         self._frames_ready.set()
@@ -393,15 +422,48 @@ class MuJoCoSimRuntime:
             self._frames_ready.wait(timeout=3.0)
         return self._frames.get(cam, self._frames.get("overview", b""))
 
-    def sync_from_ros_joints(self, q_rad: np.ndarray, span_mm: float = 240.0) -> None:
-        """Mirror live ROS 2 joint angles into the MuJoCo digital twin renderer AND live Studio :8766."""
+    def sync_from_ros_joints(
+        self,
+        q_rad: np.ndarray,
+        span_mm: float = 240.0,
+        carrying: bool = False,
+    ) -> None:
+        """Mirror live ROS 2 joint angles + carrying workpiece attachment into MuJoCo twin & Studio :8766."""
         cell = self._ensure_cell()
+        q_arr = np.asarray(q_rad, dtype=float).reshape(6)
+        span_eff = 292.0 if carrying else float(span_mm)
         with self._lock:
-            q_f = float(np.clip((span_mm - 240.0) / 2000.0, 0.0, 0.030))
-            cell.data.qpos[cell.arm_qpos_idx] = q_rad
+            if (
+                self._last_ros_q is not None
+                and float(np.max(np.abs(q_arr - self._last_ros_q))) < 0.001
+                and bool(carrying) == self._last_ros_carrying
+                and abs(span_eff - self._last_ros_span) < 0.5
+            ):
+                return
+            q_f = float(np.clip((span_eff - 240.0) / 2000.0, 0.0, 0.030))
+            cell.data.qpos[cell.arm_qpos_idx] = q_arr
             cell.data.qpos[cell.j_fl] = q_f
             cell.data.qpos[cell.j_fr] = q_f
             mujoco.mj_forward(cell.model, cell.data)
+            tcp_p, tcp_r = cell.get_tcp_pose()
+            piv_p, _ = cell.get_pivot_pose()
+            if carrying:
+                T_w_tcp = np.eye(4, dtype=float)
+                T_w_tcp[:3, :3] = tcp_r
+                T_w_tcp[:3, 3] = tcp_p
+                T_w_wp = T_w_tcp @ self._get_default_T_tcp_wp()
+                qx, qy, qz, qw = R.from_matrix(T_w_wp[:3, :3]).as_quat()
+                cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = T_w_wp[:3, 3]
+                cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = [qw, qx, qy, qz]
+                mujoco.mj_forward(cell.model, cell.data)
+            self.joints_deg = [round(math.degrees(float(v)), 2) for v in q_arr]
+            self.tcp_xyz_m = [round(float(v), 4) for v in tcp_p]
+            self.pivot_xyz_m = [round(float(v), 4) for v in piv_p]
+            self.gripper_span_mm = round(span_eff, 1)
+            self.carrying_workpiece = bool(carrying)
+            self._last_ros_q = q_arr.copy()
+            self._last_ros_carrying = bool(carrying)
+            self._last_ros_span = span_eff
             self._publish_render_snapshot(cell)
 
     def tare_ft(self) -> list[float]:

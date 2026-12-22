@@ -79,7 +79,7 @@ class HMIController:
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.08
+        self.speed_tier_rad_s: float = 0.10
         self.nbv_mode: str = "fisher_active"
 
         # Gripper & hand-guiding safety flags
@@ -101,6 +101,7 @@ class HMIController:
 
         self.sim = MuJoCoSimRuntime(studio_port=studio_port)
         self.sim.set_event_callback(self.log_event)
+        self.sim.set_ros_mode(self.source == "ros2")
         self.ros = Ros2TelemetryBridge(on_joints_cb=self._on_ros_joints)
         if self.source == "ros2":
             self.ros.start()
@@ -110,7 +111,10 @@ class HMIController:
     def _on_ros_joints(self, q_rad: np.ndarray) -> None:
         if self.source == "ros2" and not self.sim.plan_replay_running:
             try:
-                self.sim.sync_from_ros_joints(q_rad, span_mm=self.sim.gripper_span_mm)
+                inferred = self.ros.inferred_carrying()
+                carrying = self.carrying_workpiece if inferred is None else bool(inferred)
+                span_mm = 292.0 if carrying else self.sim.gripper_span_mm
+                self.sim.sync_from_ros_joints(q_rad, span_mm=span_mm, carrying=carrying)
             except Exception:
                 pass
 
@@ -168,6 +172,7 @@ class HMIController:
         if mode not in ("sim", "ros2"):
             return {"ok": False, "error": "invalid source"}
         self.source = mode
+        self.sim.set_ros_mode(mode == "ros2")
         if mode == "ros2":
             ok = self.ros.start()
             self.log_event("INFO" if ok else "WARN", f"切换至真机 ROS 2 模式（rclpy={'在线' if ok else self.ros.error}）")
@@ -198,10 +203,28 @@ class HMIController:
             self.log_event("INFO", f"启动命令：{label}")
 
             def _reader() -> None:
+                t_started = time.time()
                 assert proc.stdout is not None
                 for ln in proc.stdout:
                     self.append_console(ln)
                 code = proc.wait()
+                # Append crisp end-of-run vision summary if measurement JSONs were updated during this run
+                for tag_zh, fname in (("工件", "workpiece_latest.json"), ("插槽", "slot_latest.json")):
+                    mp = REPO_ROOT / "runtime" / "measurements" / fname
+                    try:
+                        if mp.is_file() and mp.stat().st_mtime >= t_started - 1.0:
+                            md = json.loads(mp.read_text(encoding="utf-8"))
+                            rep = md.get("repeatability") or {}
+                            c_mm = md.get("pose_base_centre_mm")
+                            c_str = f"[{c_mm[0]:.1f}, {c_mm[1]:.1f}, {c_mm[2]:.1f}] mm" if isinstance(c_mm, list) and len(c_mm) == 3 else "—"
+                            self.append_console(
+                                f"[视觉汇总] {tag_zh}: verdict={md.get('verdict', '?')} "
+                                f"覆盖率={float(md.get('coverage_median', 0.0)):.3f} "
+                                f"重复性={rep.get('translation_range_mm', '?')}mm/{rep.get('rotation_range_deg', '?')}° "
+                                f"中心={c_str}"
+                            )
+                    except Exception:
+                        pass
                 self.append_console(f"[完成] {label} (exit={code})")
                 self.log_event("INFO" if code == 0 else "WARN", f"命令结束：{label} (exit={code})")
                 if on_complete is not None:
@@ -256,6 +279,9 @@ class HMIController:
                 "protect_alive": False,
                 "contact_class": "OFFLINE",
             }
+            inferred_carry = ros_snap.get("inferred_carrying")
+            if inferred_carry is not None:
+                self.carrying_workpiece = bool(inferred_carry)
             carrying = self.carrying_workpiece
             # Strict real-hardware health: require live /joint_states + all 3 drive sockets + non-stale safety/robot mode!
             hw_online = bool(ros_snap["js_fresh"] and drive_chans >= 3 and not self.estop_active)

@@ -207,7 +207,7 @@ def acceptable(candidate: list[float], names=None) -> bool:
       · 危险组合：肩抬接近水平（> −20°）且肘大角度伸展（|肘| > 100°）→ 手臂横在桌面高度；
       · 危险组合：腕部三个关节都接近极限（任两个 |角度| > 140°）。
     """
-    _sd = str(Path(__file__).resolve().parent)
+    _sd = str(pathlib.Path(__file__).resolve().parent)
     if _sd not in sys.path:
         sys.path.insert(0, _sd)
     from safety_limits import load_joint_limits_deg

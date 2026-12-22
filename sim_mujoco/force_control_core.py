@@ -151,6 +151,8 @@ class PivotAdmittanceParams:
     entry_tilt_deg: float = -10.0
     bottom_play_tilt_deg: float = -1.5
     nominal_feed_m_s: float = 0.030       # smooth 30 mm/s sim feed (15 s for 444.6 mm!)
+    air_lead_depth_m: float = 0.100       # free-air lead-in above slot mouth (0..100 mm)
+    air_feed_m_s: float = 0.0             # optional faster free-air feed (0.0 = use nominal_feed_m_s)
     straighten_duration_s: float = 2.20   # sim default 2.2 s; real hardware overrides to >= 12.0 s (0.83 deg/s)
     # 6-DOF admittance parameters (K_z = 0 strictly preserved!)
     M_xyz: tuple[float, float, float] = (8.0, 8.0, 10.0)
@@ -344,6 +346,7 @@ class PivotAdmittanceController:
         *,
         vision_confidence: float = 0.9,
         raw_moment_norm_nm: float | None = None,
+        pause_feed: bool = False,
     ) -> AdmittanceStepOutput:
         """Advance piecewise admittance one control cycle."""
         # 1. Transform external contact force into slot frame & transport torque to pivot!
@@ -539,18 +542,26 @@ class PivotAdmittanceController:
                 # K_z = 0 axial admittance with gentle tactile-search crawl in bottom zone (>= 432 mm)
                 # so contacting a rigid aluminum floor (solref=0.0012) under 60 ms delay stays well below 35 N!
                 f_res = max(0.0, fz_up_signed - self.p.desired_fz_n)
-                base_feed = self.p.nominal_feed_m_s * beta_feed
+                ext_m_mag = float(np.linalg.norm(ext_wrench_sensor[3:]))
+                if (
+                    self.p.air_feed_m_s > 0.0
+                    and self.depth_m < self.p.air_lead_depth_m
+                    and f_mag < 3.0
+                    and ext_m_mag < 1.5
+                ):
+                    base_feed = self.p.air_feed_m_s * min(beta_feed, 1.0)
+                else:
+                    base_feed = self.p.nominal_feed_m_s * beta_feed
                 if self.depth_m >= self.p.bottom_depth_min_m:
                     base_feed = min(base_feed, 0.0095 * min(beta_feed, 1.15))
                 elif self.depth_m >= self.p.bottom_depth_min_m - 0.010:
                     base_feed = min(base_feed, 0.016 * min(beta_feed, 1.15))
                 # Higher axial damping alpha_z makes feed respond more cautiously to upward force
                 denom = max(12.0, 22.0 / max(a_z, 0.5))
-                feed = base_feed * max(0.05, 1.0 - f_res / denom)
+                feed = 0.0 if pause_feed else base_feed * max(0.05, 1.0 - f_res / denom)
                 # Entry/roller-guide soft relief: when side-limiting-long-edge touches slot top roller
                 # (|Fx| > 12 N or |dM| > 6.5 Nm or |M_raw| > 17 Nm), pause downward feed or gently back off
                 # so roller-axle pitch (Ry) and lateral X compliance align smoothly without building high moment!
-                ext_m_mag = float(np.linalg.norm(ext_wrench_sensor[3:]))
                 raw_m_high = raw_moment_norm_nm is not None and float(raw_moment_norm_nm) > self.p.soft_relief_m_raw_nm
                 if self.depth_m < self.p.bottom_depth_min_m:
                     if abs(float(f_slot[0])) > 30.0 or ext_m_mag > self.p.soft_relief_dm_nm + 2.0 or (raw_m_high and ext_m_mag > 4.5):

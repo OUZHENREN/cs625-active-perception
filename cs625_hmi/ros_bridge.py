@@ -86,9 +86,17 @@ class Ros2TelemetryBridge:
 
         self.has_ft: bool = False
         self.last_ft_ts: float = 0.0
+        self.last_ft_comp_ts: float = 0.0
         self.wrench_n_nm: list[float] = [0.0] * 6
         self.ft_diag: dict[str, Any] = {"rate_hz": 0.0, "bad": 0, "resyncs": 0, "frames": 0}
         self.ft_buf: deque[list[float]] = deque(maxlen=200)
+
+        # Auto carrying-state inference (/cs625/grasp_state_event + raw KWR75 gravity hysteresis)
+        self.grasp_event_carrying: bool | None = None
+        self.last_grasp_event_ts: float = 0.0
+        self._ft_carry_hi: int = 0
+        self._ft_carry_lo: int = 0
+        self._ft_inferred_carrying: bool | None = None
 
         self.force_state: dict[str, Any] | None = None
         self.last_fc_ts: float = 0.0
@@ -133,6 +141,32 @@ class Ros2TelemetryBridge:
     def stop(self) -> None:
         self._stop.set()
         self.running = False
+
+    def update_carrying_from_raw_wrench(self, w: list[float] | tuple[float, ...]) -> bool | None:
+        """Pure hysteresis detector on gravity-included KWR75 raw force norm (empty ~63 N vs loaded ~159 N)."""
+        f_norm = math.sqrt(float(w[0]) ** 2 + float(w[1]) ** 2 + float(w[2]) ** 2)
+        with self._lock:
+            if f_norm > 115.0:
+                self._ft_carry_hi += 1
+                self._ft_carry_lo = 0
+                if self._ft_carry_hi >= 5:
+                    self._ft_inferred_carrying = True
+            elif f_norm < 90.0:
+                self._ft_carry_lo += 1
+                self._ft_carry_hi = 0
+                if self._ft_carry_lo >= 5:
+                    self._ft_inferred_carrying = False
+            return self._ft_inferred_carrying
+
+    def inferred_carrying(self, now: float | None = None) -> bool | None:
+        t_now = time.time() if now is None else float(now)
+        with self._lock:
+            ft_fresh = self.has_ft and (t_now - self.last_ft_ts) < TOPIC_STALE_SEC
+            if ft_fresh and self._ft_inferred_carrying is not None:
+                return bool(self._ft_inferred_carrying)
+            if self.grasp_event_carrying is not None and (t_now - self.last_grasp_event_ts) < 600.0:
+                return bool(self.grasp_event_carrying)
+            return None
 
     def get_wrist_jpeg(self) -> tuple[bytes, bool]:
         now = time.time()
@@ -200,7 +234,7 @@ class Ros2TelemetryBridge:
                     if self._on_joints_cb is not None:
                         self._on_joints_cb(q_rad)
 
-            def _on_wrench(msg: WrenchStamped) -> None:
+            def _on_wrench_comp(msg: WrenchStamped) -> None:
                 w = [
                     round(float(msg.wrench.force.x), 3),
                     round(float(msg.wrench.force.y), 3),
@@ -209,11 +243,43 @@ class Ros2TelemetryBridge:
                     round(float(msg.wrench.torque.y), 3),
                     round(float(msg.wrench.torque.z), 3),
                 ]
+                now = time.time()
                 with self._lock:
                     self.has_ft = True
-                    self.last_ft_ts = time.time()
+                    self.last_ft_ts = now
+                    self.last_ft_comp_ts = now
                     self.wrench_n_nm = w
                     self.ft_buf.append(w)
+
+            def _on_wrench_raw(msg: WrenchStamped) -> None:
+                w = [
+                    round(float(msg.wrench.force.x), 3),
+                    round(float(msg.wrench.force.y), 3),
+                    round(float(msg.wrench.force.z), 3),
+                    round(float(msg.wrench.torque.x), 3),
+                    round(float(msg.wrench.torque.y), 3),
+                    round(float(msg.wrench.torque.z), 3),
+                ]
+                self.update_carrying_from_raw_wrench(w)
+                now = time.time()
+                with self._lock:
+                    self.has_ft = True
+                    self.last_ft_ts = now
+                    # Prefer compensated wrench if actively publishing; otherwise display raw wrench
+                    if (now - self.last_ft_comp_ts) > 1.0:
+                        self.wrench_n_nm = w
+                        self.ft_buf.append(w)
+
+            def _on_grasp_event(msg: RosString) -> None:
+                ev = (msg.data or "").strip().lower()
+                now = time.time()
+                with self._lock:
+                    if "grasp" in ev and "release" not in ev:
+                        self.grasp_event_carrying = True
+                        self.last_grasp_event_ts = now
+                    elif "release" in ev:
+                        self.grasp_event_carrying = False
+                        self.last_grasp_event_ts = now
 
             def _on_diag(msg: RosString) -> None:
                 try:
@@ -281,8 +347,9 @@ class Ros2TelemetryBridge:
                     pass
 
             node.create_subscription(JointState, "/joint_states", _on_js, qos_profile_sensor_data)
-            node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", _on_wrench, qos_profile_sensor_data)
-            node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench, qos_profile_sensor_data)
+            node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", _on_wrench_comp, qos_profile_sensor_data)
+            node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench_raw, qos_profile_sensor_data)
+            node.create_subscription(RosString, "/cs625/grasp_state_event", _on_grasp_event, 10)
             node.create_subscription(RosString, "/ft_sensor/diagnostics", _on_diag, 10)
             node.create_subscription(RosString, "/force_control/state", _on_fc, 10)
             node.create_subscription(Image, "/camera/color/image_raw", _on_color, qos_profile_sensor_data)
@@ -385,5 +452,6 @@ class Ros2TelemetryBridge:
                 "ft_diag": dict(self.ft_diag) if ft_fresh else {"rate_hz": 0.0, "bad": 0, "resyncs": 0, "frames": 0},
                 "ft_stats": stats,
                 "force_state": dict(self.force_state) if fc_fresh else None,
+                "inferred_carrying": self.inferred_carrying(now),
                 "camera_info": camera_info,
             }

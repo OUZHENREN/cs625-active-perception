@@ -44,31 +44,110 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO / "runtime" / "vision_dataset"
 
 
-def grab_frames(count: int, timeout: float) -> dict:
-    """采 count 帧（彩色 + 深度 + 内参）；只收新帧，按 header 时间去重。"""
+def grab_frames(count: int, timeout: float, *, _shared=None) -> dict:
+    """采 count 帧（彩色 + 深度 + 内参）；只收新帧，按 header 时间去重。
+
+    2026-12-22 修复：
+      1) 等待条件必须同时满足 `len(depth) >= count` 且 `info is not None`（此前深度先到即退出导致误报缺内参）；
+      2) 支持复用同一 ROS 2 节点连续采多组，避免每组重复 DDS 发现耗时。
+    """
     import rclpy
-    from rclpy.node import Node
+    from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import CameraInfo, Image
+
+    owns_node = _shared is None
+    if owns_node:
+        rclpy.init(args=None)
+        node = rclpy.create_node("vision_capture")
+        qos = QoSProfile(depth=3, history=HistoryPolicy.KEEP_LAST)
+        qos.reliability = ReliabilityPolicy.RELIABLE
+        shared = {"node": node, "info": None, "seen": set(), "cur": None}
+
+        def on_info(message):
+            if shared["info"] is None:
+                shared["info"] = {"k": list(message.k), "width": message.width, "height": message.height}
+
+        def on_depth(message):
+            cur = shared["cur"]
+            if cur is None or len(cur["depth"]) >= cur["want"]:
+                return
+            key = int(message.header.stamp.sec) * 1_000_000_000 + int(message.header.stamp.nanosec)
+            if key in shared["seen"]:
+                return
+            shared["seen"].add(key)
+            cur["encoding"] = message.encoding
+            if message.encoding == "16UC1":
+                depth = np.frombuffer(bytes(message.data), dtype=np.uint16).reshape(
+                    message.height, message.width).astype(np.float32) / 1000.0
+            elif message.encoding == "32FC1":
+                depth = np.frombuffer(bytes(message.data), dtype=np.float32).reshape(
+                    message.height, message.width).copy()
+            else:
+                return
+            cur["depth"].append(depth)
+            cur["stamps"].append(float(message.header.stamp.sec)
+                                 + float(message.header.stamp.nanosec) * 1e-9)
+
+        def on_colour(message):
+            cur = shared["cur"]
+            if cur is None or len(cur["colour"]) >= 1:
+                return
+            try:
+                cur["colour"].append(np.frombuffer(bytes(message.data), dtype=np.uint8).reshape(
+                    message.height, message.width, 3).copy())
+            except ValueError:
+                pass
+
+        node.create_subscription(Image, "/camera/depth/image_raw", on_depth, qos)
+        node.create_subscription(Image, "/camera/color/image_raw", on_colour, qos)
+        node.create_subscription(CameraInfo, "/camera/color/camera_info", on_info, qos)
+    else:
+        shared = _shared
+        node = shared["node"]
+
+    cur = {"depth": [], "colour": [], "stamps": [], "encoding": "", "want": int(count)}
+    shared["cur"] = cur
+    deadline = time.time() + max(float(timeout), max(20.0, float(count) * 8.0))
+    while time.time() < deadline and (len(cur["depth"]) < count or shared["info"] is None):
+        rclpy.spin_once(node, timeout_sec=0.15)
+    shared["cur"] = None
+    state = {
+        "depth": cur["depth"],
+        "colour": cur["colour"],
+        "stamps": cur["stamps"],
+        "info": shared["info"],
+        "encoding": cur["encoding"],
+    }
+    if owns_node:
+        node.destroy_node()
+        rclpy.shutdown()
+    return state
+
+
+def _open_shared_capture():
+    import rclpy
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CameraInfo, Image
 
     rclpy.init(args=None)
     node = rclpy.create_node("vision_capture")
     qos = QoSProfile(depth=3, history=HistoryPolicy.KEEP_LAST)
-    qos.reliability = ReliabilityPolicy.RELIABLE      # 大图必须 reliable，否则被静默丢弃
-
-    state: dict = {"depth": [], "colour": [], "stamps": [], "info": None, "encoding": ""}
-    seen: set[int] = set()
+    qos.reliability = ReliabilityPolicy.RELIABLE
+    shared = {"node": node, "info": None, "seen": set(), "cur": None}
 
     def on_info(message):
-        if state["info"] is None:
-            state["info"] = {"k": list(message.k), "width": message.width, "height": message.height}
+        if shared["info"] is None:
+            shared["info"] = {"k": list(message.k), "width": message.width, "height": message.height}
 
     def on_depth(message):
-        key = int(message.header.stamp.sec) * 1_000_000_000 + int(message.header.stamp.nanosec)
-        if key in seen:
+        cur = shared["cur"]
+        if cur is None or len(cur["depth"]) >= cur["want"]:
             return
-        seen.add(key)
-        state["encoding"] = message.encoding
+        key = int(message.header.stamp.sec) * 1_000_000_000 + int(message.header.stamp.nanosec)
+        if key in shared["seen"]:
+            return
+        shared["seen"].add(key)
+        cur["encoding"] = message.encoding
         if message.encoding == "16UC1":
             depth = np.frombuffer(bytes(message.data), dtype=np.uint16).reshape(
                 message.height, message.width).astype(np.float32) / 1000.0
@@ -77,15 +156,16 @@ def grab_frames(count: int, timeout: float) -> dict:
                 message.height, message.width).copy()
         else:
             return
-        state["depth"].append(depth)
-        state["stamps"].append(float(message.header.stamp.sec)
-                               + float(message.header.stamp.nanosec) * 1e-9)
+        cur["depth"].append(depth)
+        cur["stamps"].append(float(message.header.stamp.sec)
+                             + float(message.header.stamp.nanosec) * 1e-9)
 
     def on_colour(message):
-        if len(state["colour"]) >= 1:
+        cur = shared["cur"]
+        if cur is None or len(cur["colour"]) >= 1:
             return
         try:
-            state["colour"].append(np.frombuffer(bytes(message.data), dtype=np.uint8).reshape(
+            cur["colour"].append(np.frombuffer(bytes(message.data), dtype=np.uint8).reshape(
                 message.height, message.width, 3).copy())
         except ValueError:
             pass
@@ -93,13 +173,16 @@ def grab_frames(count: int, timeout: float) -> dict:
     node.create_subscription(Image, "/camera/depth/image_raw", on_depth, qos)
     node.create_subscription(Image, "/camera/color/image_raw", on_colour, qos)
     node.create_subscription(CameraInfo, "/camera/color/camera_info", on_info, qos)
+    return shared
 
-    deadline = time.time() + timeout
-    while time.time() < deadline and len(state["depth"]) < count:
-        rclpy.spin_once(node, timeout_sec=0.2)
-    node.destroy_node()
-    rclpy.shutdown()
-    return state
+
+def _close_shared_capture(shared) -> None:
+    import rclpy
+    try:
+        shared["node"].destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 def group_metrics(frames: list[np.ndarray], k: list[float]) -> dict:
@@ -141,32 +224,36 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
 
     rows: list[dict] = []
-    for index in range(args.groups):
-        state = grab_frames(args.frames, args.timeout)
-        if not state["depth"] or state["info"] is None:
-            print(f"[{index:02d}] 没收到深度或内参（相机没起 / QoS 不匹配），停止")
-            break
-        metrics = group_metrics(state["depth"], state["info"]["k"])
-        directory = root / f"g{index:02d}_{args.tag}"
-        directory.mkdir(exist_ok=True)
-        reference = np.median(np.stack(state["depth"]), axis=0).astype(np.float32)
-        np.save(directory / "depth.npy", reference)
-        points = pab.back_project(reference, state["info"]["k"])
-        np.save(directory / "cloud.npy", points.astype(np.float32))
-        if state["colour"]:
-            import cv2
-            cv2.imwrite(str(directory / "color.png"), state["colour"][0])
-        meta = dict(metrics)
-        meta.update(camera_info=state["info"], encoding=state["encoding"],
-                    stamps=state["stamps"], captured_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-        (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-        row = {"group": directory.name, **metrics}
-        rows.append(row)
-        print(f"[{index:02d}] 有效 {metrics['valid_ratio'] * 100:5.1f}%  "
-              f"中位 {metrics['median_m']} m  点距 {metrics.get('spacing_mm')} mm  "
-              f"重复性 {metrics.get('repeatability_mm')} mm", flush=True)
-        if index + 1 < args.groups and args.delay > 0:
-            time.sleep(args.delay)
+    shared = _open_shared_capture()
+    try:
+        for index in range(args.groups):
+            state = grab_frames(args.frames, args.timeout, _shared=shared)
+            if not state["depth"] or state["info"] is None:
+                print(f"[{index:02d}] 没收到深度或内参（depth={len(state['depth'])}, has_info={state['info'] is not None}），停止")
+                break
+            metrics = group_metrics(state["depth"], state["info"]["k"])
+            directory = root / f"g{index:02d}_{args.tag}"
+            directory.mkdir(exist_ok=True)
+            reference = np.median(np.stack(state["depth"]), axis=0).astype(np.float32)
+            np.save(directory / "depth.npy", reference)
+            points = pab.back_project(reference, state["info"]["k"])
+            np.save(directory / "cloud.npy", points.astype(np.float32))
+            if state["colour"]:
+                import cv2
+                cv2.imwrite(str(directory / "color.png"), state["colour"][0])
+            meta = dict(metrics)
+            meta.update(camera_info=state["info"], encoding=state["encoding"],
+                        stamps=state["stamps"], captured_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+            (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+            row = {"group": directory.name, **metrics}
+            rows.append(row)
+            print(f"[{index:02d}] 有效 {metrics['valid_ratio'] * 100:5.1f}%  "
+                  f"中位 {metrics['median_m']} m  点距 {metrics.get('spacing_mm')} mm  "
+                  f"重复性 {metrics.get('repeatability_mm')} mm", flush=True)
+            if index + 1 < args.groups and args.delay > 0:
+                time.sleep(args.delay)
+    finally:
+        _close_shared_capture(shared)
 
     if not rows:
         return 1

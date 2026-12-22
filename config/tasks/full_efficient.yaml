@@ -143,7 +143,6 @@ phases:
 - nbv:workpiece
 - measure:workpiece_fine
 - observe:slot_fine
-- baseline
 - pre_grasp
 - gripper_init
 - grasp
@@ -162,7 +161,6 @@ phases_load:
 - nbv:workpiece
 - measure:workpiece_fine
 - observe:slot_fine
-- baseline
 - pre_grasp
 - gripper_init
 - grasp
@@ -202,11 +200,11 @@ phases_unload:
 - observe:workpiece_coarse
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --stage fine
-    --groups 2 --frames 2 --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
+    --groups 3 --frames 2 --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
     --stage coarse --groups 2 --frames 2 --out runtime/measurements/slot_coarse.json
   slot_fine: python3 scripts/measure_object.py --preset slot --observe-pose slot_fine
-    --stage fine --groups 2 --frames 2 --prior auto
+    --stage fine --groups 2 --frames 2
     --out runtime/measurements/slot_latest.json && python3 scripts/check_slot_reference.py
     --measurement runtime/measurements/slot_latest.json
   workpiece_coarse: python3 scripts/measure_object.py --preset workpiece --stage coarse
@@ -217,7 +215,7 @@ observe_checks:
     --frames 2 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
     --prior-max-age-min 0
   tables: none
-observe_settle_sec: 1.0
+observe_settle_sec: 3.0
 process_images: false
 environment_gate: measurement
 measurement_targets:

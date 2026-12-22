@@ -59,3 +59,12 @@
 | 20261219_170046_sim_load_safe | 2026-12-19 | sim | load | safe | 297.81 | ok | /home/oy/cs625_experiment_archive/20261219_170046_sim_load_safe |
 | 20261219_171352_sim_load_safe | 2026-12-19 | sim | load | safe | 379.74 | ok | /home/oy/cs625_experiment_archive/20261219_171352_sim_load_safe |
 | 2026-12-21_thesis_mujoco_rl_nbv_archive | 2026-12-21 | mujoco | thesis_rl_nbv_force | 4mech_3seed_rl | 836.00 | ok | ~/cs625_experiment_archive/2026-12-21_thesis_mujoco_rl_nbv_archive |
+| 20261222_125902_real_load_efficient | 2026-12-22 | real | load | efficient | 150.62 | ok | /home/oy/cs625_experiment_archive/20261222_125902_real_load_efficient |
+| 20261222_130456_real_load_efficient | 2026-12-22 | real | load | efficient | 176.59 | ok | /home/oy/cs625_experiment_archive/20261222_130456_real_load_efficient |
+| 20261222_130955_real_load_efficient | 2026-12-22 | real | load | efficient | 96.87 | ok | /home/oy/cs625_experiment_archive/20261222_130955_real_load_efficient |
+| 20261222_131400_real_load_efficient | 2026-12-22 | real | load | efficient | 60.23 | ok | /home/oy/cs625_experiment_archive/20261222_131400_real_load_efficient |
+| 20261222_131824_real_load_efficient | 2026-12-22 | real | load | efficient | 187.44 | ok | /home/oy/cs625_experiment_archive/20261222_131824_real_load_efficient |
+| 20261222_132455_real_load_efficient | 2026-12-22 | real | load | efficient | 285.15 | ok | /home/oy/cs625_experiment_archive/20261222_132455_real_load_efficient |
+| 20261222_133549_real_load_efficient | 2026-12-22 | real | load | efficient | 85.40 | ok | /home/oy/cs625_experiment_archive/20261222_133549_real_load_efficient |
+| 20261222_134052_real_load_efficient | 2026-12-22 | real | load | efficient | 254.78 | ok | /home/oy/cs625_experiment_archive/20261222_134052_real_load_efficient |
+| 20261222_134903_real_load_efficient | 2026-12-22 | real | load | efficient | 138.48 | ok | /home/oy/cs625_experiment_archive/20261222_134903_real_load_efficient |

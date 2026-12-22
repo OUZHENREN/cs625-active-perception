@@ -193,7 +193,21 @@ def windows_frames(port: str = "COM7", baud: int = 460800):
             if d.get("ok"):
                 yield d
     finally:
-        proc.terminate()
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 BAD_EVENTS_WARN_PER_MIN = 30.0    # 坏帧+重同步 合计超过它 → 告警（约 0.05% 帧；正常 3–6/min）
@@ -396,10 +410,20 @@ def main() -> int:
 
 
 def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: float = 0.0) -> int:
+    import signal as _signal
     import rclpy
     from geometry_msgs.msg import WrenchStamped
     from rclpy.node import Node
     from std_msgs.msg import String
+
+    def _handle_stop(signum, _frame):
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    try:
+        _signal.signal(_signal.SIGTERM, _handle_stop)
+        _signal.signal(_signal.SIGINT, _handle_stop)
+    except ValueError:
+        pass
 
     rclpy.init(args=None)
     node = Node("ft_sensor_node")

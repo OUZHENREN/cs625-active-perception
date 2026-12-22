@@ -36,9 +36,12 @@ import pose_math as pm                 # noqa: E402
 
 
 def _manual_chain(slot_xyz, slot_quat):
-    """按示教链的口径手算一遍，作为独立对照（2026-11-29 起工具 x 偏置为 0）。"""
-    flat, tilted, pre = pm.insert_from_slot(slot_xyz, slot_quat,
-                                            tilt_deg=-10.0, extra_height_m=0.100)
+    """按 2026-12-22 全程 -10° 导槽延伸线口径手算对照（451.46 mm 沿 -10° 轴反推，无竖直折点）。"""
+    import math
+    flat, tilted, _pre_legacy = pm.insert_from_slot(slot_xyz, slot_quat,
+                                                    tilt_deg=-10.0, extra_height_m=0.0)
+    stroke_along_axis = 0.4446 / math.cos(math.radians(10.0))
+    pre = pm.to_pose(pm.translation(pm.to_matrix(tilted[0], tilted[1]), 0.0, 0.0, -stroke_along_axis))
     return (
         np.asarray(pre[0], float),
         np.asarray(tilted[0], float),
