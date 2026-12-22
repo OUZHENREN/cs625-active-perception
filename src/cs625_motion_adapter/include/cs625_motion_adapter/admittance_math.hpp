@@ -560,6 +560,7 @@ enum class ContactState {
   STRAIGHTEN = 5,
   SEATED = 6,
   JAM_ABORT = 7,
+  RIM_SEARCH = 8,
 };
 
 inline const char* contact_state_name(ContactState s) {
@@ -572,15 +573,17 @@ inline const char* contact_state_name(ContactState s) {
     case ContactState::STRAIGHTEN: return "STRAIGHTEN";
     case ContactState::SEATED: return "SEATED";
     case ContactState::JAM_ABORT: return "JAM_ABORT";
+    case ContactState::RIM_SEARCH: return "RIM_SEARCH";
   }
   return "UNKNOWN";
 }
 
-// Map internal ContactState to HMI 8-state convention
+// Map internal ContactState to HMI state convention
 inline const char* hmi_force_state_name(ContactState s) {
   switch (s) {
     case ContactState::FREE: return "APPROACH";
     case ContactState::ENTRY_GUIDE: return "ENTRY";
+    case ContactState::RIM_SEARCH: return "RIM_SEARCH";
     case ContactState::WEDGE_SLIDE: return "SLIDE";
     case ContactState::BOTTOM_CONTACT: return "BOTTOM";
     case ContactState::Y_RELIEF: return "RELAX";
@@ -682,9 +685,9 @@ struct PivotAdmittanceConfig {
   Vec3 B_xyz{663.9, 494.5, 726.9};
   Vec3 K_xyz{19.5, 19.5, 0.0};       // 24-core real-lag optimized B; K_z = 0 strictly!
   double M_rx = 3.0;
-  double B_rx = 210.6;
-  double K_rx = 36.3;
-  double max_corr_rx_deg = 1.2;
+  double B_rx = 165.0;
+  double K_rx = 3.0;
+  double max_corr_rx_deg = 2.0;
   double M_ry = 0.45;
   double B_ry = 34.9;
   double K_ry = 7.2;
@@ -697,8 +700,19 @@ struct PivotAdmittanceConfig {
   double deadband_m_nm = 0.25;
   double max_corr_x_m = 0.014;       // +14 mm max +X compliance (absorbs slot pitch bottom shift)
   double max_corr_x_neg_m = 0.018;   // -18 mm max -X away from vertical back wall
-  double max_corr_y_m = 0.0085;
+  double max_corr_y_m = 0.014;       // +-14 mm passive Y compliance (absorbs +-7 mm rim + +-1.5 deg roll shift)
   double max_corr_ry_deg = 5.0;
+  bool rim_search_enabled = true;
+  double rim_search_max_depth_m = 0.145;
+  double rim_search_fz_trigger_n = 10.0;
+  double rim_search_lift_m = 0.004;
+  double rim_search_step_m = 0.002;
+  double rim_search_max_x_m = 0.010;
+  double rim_search_max_y_m = 0.008;
+  int rim_search_max_attempts = 4;
+  double bottom_level_mx_threshold_nm = 3.5;
+  double bottom_level_mx_release_nm = 3.0;
+  double bottom_level_max_s = 2.0;
   double bottom_fz_trigger_n = 13.0;
   double bottom_depth_min_m = 0.432;
   double max_search_depth_m = 0.4536;
@@ -784,8 +798,8 @@ class PivotAdmittanceCore {
                              const Mat3& R_world_sensor,
                              double dt,
                              double damping_scale = 1.0) {
-    return step_multi(ext_wrench_sensor, R_world_sensor, dt,
-                      damping_scale, damping_scale, damping_scale, damping_scale, 1.0);
+    return step_multi6(ext_wrench_sensor, R_world_sensor, dt,
+                       damping_scale, damping_scale, damping_scale, damping_scale, damping_scale, 1.0);
   }
 
   PivotAdmittanceOutput step_multi(const Vec6& ext_wrench_sensor,
@@ -796,6 +810,19 @@ class PivotAdmittanceCore {
                                    double alpha_ry,
                                    double alpha_rxz,
                                    double beta_feed = 1.0) {
+    return step_multi6(ext_wrench_sensor, R_world_sensor, dt,
+                       alpha_xy, alpha_z, alpha_ry, alpha_rxz, alpha_rxz, beta_feed);
+  }
+
+  PivotAdmittanceOutput step_multi6(const Vec6& ext_wrench_sensor,
+                                    const Mat3& R_world_sensor,
+                                    double dt,
+                                    double alpha_xy,
+                                    double alpha_z,
+                                    double alpha_ry,
+                                    double alpha_rx,
+                                    double alpha_rz,
+                                    double beta_feed = 1.0) {
     const Vec6 w_piv = transport_wrench_to_pivot(ext_wrench_sensor);
     const Vec3 f_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.head<3>());
     const Vec3 m_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.tail<3>());
@@ -828,7 +855,8 @@ class PivotAdmittanceCore {
     const double a_xy = std::clamp(alpha_xy, 0.35, 3.00);
     const double a_z = std::clamp(alpha_z, 0.35, 3.00);
     const double a_ry = std::clamp(alpha_ry, 0.35, 3.00);
-    const double a_rxz = std::clamp(alpha_rxz, 0.35, 3.00);
+    const double a_rx = std::clamp(alpha_rx, 0.35, 3.00);
+    const double a_rz = std::clamp(alpha_rz, 0.35, 3.00);
     const double b_feed = std::clamp(beta_feed, 0.35, 1.35);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
     const double fy = deadband(f_slot.y(), cfg_.deadband_f_n);
@@ -837,14 +865,22 @@ class PivotAdmittanceCore {
     const double mz = deadband(m_slot.z(), cfg_.deadband_m_nm);
     const double blend = std::clamp(depth_m_ / std::max(cfg_.vision_blend_end_m, 1e-4), 0.75, 1.0);
 
-    // During STRAIGHTEN/SEATED, lock lateral X/Y 100% (ZERO horizontal translation inside slot!)
-    // so the workpiece executes a PURE +10.0 deg rotation strictly around the locked bottom pivot!
-    if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+    if (state_ == ContactState::RIM_SEARCH) {
+      v_xyz_.setZero();
+      v_rx_ = 0.0;
+      v_ry_ = 0.0;
+      v_rz_ = 0.0;
+      e_rx_ = pre_rim_e_rx_;
+    } else if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
       v_xyz_.x() = 0.0;
       v_xyz_.y() = 0.0;
     } else {
       const double fn_x = blend * fx - cfg_.K_xyz.x() * e_xyz_.x();
-      const double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
+      double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
+      if (cfg_.rim_search_enabled && depth_m_ >= 0.360 && depth_m_ < cfg_.bottom_depth_min_m &&
+          f_slot.z() > 9.0 && std::abs(m_slot.x()) > 1.2) {
+        fn_y += -std::copysign(std::min(0.75 * f_slot.z(), 16.0), m_slot.x());
+      }
       const double bx_e = cfg_.B_xyz.x() * a_xy;
       const double by_e = cfg_.B_xyz.y() * a_xy;
       v_xyz_.x() = (v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
@@ -855,28 +891,36 @@ class PivotAdmittanceCore {
       e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
     }
 
-    const bool in_str = (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED);
-    const double mn_rx = blend * mx - cfg_.K_rx * e_rx_;
-    const double brx_e = cfg_.B_rx * a_rxz * (in_str ? 1.6 : 1.0);
-    const double rx_v_cap = in_str ? 0.05 : 0.12;
-    v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -rx_v_cap, rx_v_cap);
-    const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
-    e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
+    if (state_ != ContactState::RIM_SEARCH) {
+      const bool above_floor_shelf_guard =
+          (cfg_.rim_search_enabled && depth_m_ < cfg_.bottom_depth_min_m && f_slot.z() > 6.5);
+      if (above_floor_shelf_guard) {
+        v_rx_ = 0.0;
+      } else {
+        const bool in_str = (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED);
+        const double mn_rx = blend * mx - cfg_.K_rx * e_rx_;
+        const double brx_e = cfg_.B_rx * a_rx * (in_str ? 1.6 : 1.0);
+        const double rx_v_cap = in_str ? 0.035 : 0.06;
+        v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -rx_v_cap, rx_v_cap);
+        const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
+        e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
+      }
 
-    const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
-    const double bry_e = cfg_.B_ry * a_ry;
-    v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
-    const double max_ry_rad = std::min(cfg_.max_corr_ry_deg, max_rotational_play_deg(depth_m_)) * RealSafetyLimits::kDegToRad;
-    e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
+      const double mn_ry = blend * my - cfg_.K_ry * e_ry_;
+      const double bry_e = cfg_.B_ry * a_ry;
+      v_ry_ = std::clamp((v_ry_ + (mn_ry / cfg_.M_ry) * dt) / (1.0 + (bry_e / cfg_.M_ry) * dt), -0.35, 0.35);
+      const double max_ry_rad = std::min(cfg_.max_corr_ry_deg, max_rotational_play_deg(depth_m_)) * RealSafetyLimits::kDegToRad;
+      e_ry_ = std::clamp(e_ry_ + v_ry_ * dt, -max_ry_rad, max_ry_rad);
 
-    if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
-      v_rz_ = 0.0;
-    } else {
-      const double mn_rz = blend * mz - cfg_.K_rz * e_rz_;
-      const double brz_e = cfg_.B_rz * a_rxz;
-      v_rz_ = std::clamp((v_rz_ + (mn_rz / cfg_.M_rz) * dt) / (1.0 + (brz_e / cfg_.M_rz) * dt), -0.25, 0.25);
-      const double max_rz_rad = cfg_.max_corr_rz_deg * RealSafetyLimits::kDegToRad;
-      e_rz_ = std::clamp(e_rz_ + v_rz_ * dt, -max_rz_rad, max_rz_rad);
+      if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+        v_rz_ = 0.0;
+      } else {
+        const double mn_rz = blend * mz - cfg_.K_rz * e_rz_;
+        const double brz_e = cfg_.B_rz * a_rz;
+        v_rz_ = std::clamp((v_rz_ + (mn_rz / cfg_.M_rz) * dt) / (1.0 + (brz_e / cfg_.M_rz) * dt), -0.25, 0.25);
+        const double max_rz_rad = cfg_.max_corr_rz_deg * RealSafetyLimits::kDegToRad;
+        e_rz_ = std::clamp(e_rz_ + v_rz_ * dt, -max_rz_rad, max_rz_rad);
+      }
     }
 
     // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
@@ -889,64 +933,160 @@ class PivotAdmittanceCore {
     };
 
     const double fz_up = f_slot.z();
-    if (state_ == ContactState::FREE || state_ == ContactState::ENTRY_GUIDE || state_ == ContactState::WEDGE_SLIDE) {
-      if (depth_m_ < 0.050 && f_mag < 3.0) {
-        state_ = ContactState::FREE;
-      } else if (depth_m_ < 0.120) {
-        state_ = ContactState::ENTRY_GUIDE;
+    if (state_ == ContactState::RIM_SEARCH) {
+      if (rim_substate_ == 1) {  // LIFT
+        depth_m_ = std::max(rim_lift_target_depth_, depth_m_ - 0.015 * dt);
+        if (depth_m_ <= rim_lift_target_depth_ + 1e-5) {
+          rim_lift_settle_s_ += dt;
+          if (fz_up < 3.5 || rim_lift_settle_s_ >= 0.08) rim_substate_ = 2;
+        }
+      } else if (rim_substate_ == 2) {  // SHIFT
+        const double step_d = 0.012 * dt;
+        const double dx_m = std::clamp(rim_shift_rem_x_, -step_d, step_d);
+        const double dy_m = std::clamp(rim_shift_rem_y_, -step_d, step_d);
+        e_xyz_.x() = std::clamp(e_xyz_.x() + dx_m, -cfg_.max_corr_x_neg_m, cfg_.max_corr_x_m);
+        e_xyz_.y() = std::clamp(e_xyz_.y() + dy_m, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
+        rim_cum_x_ += dx_m;
+        rim_cum_y_ += dy_m;
+        rim_shift_rem_x_ -= dx_m;
+        rim_shift_rem_y_ -= dy_m;
+        if (std::abs(rim_shift_rem_x_) < 1e-6 && std::abs(rim_shift_rem_y_) < 1e-6) {
+          state_ = ContactState::ENTRY_GUIDE;
+          rim_substate_ = 0;
+          rim_hit_hold_ = 0;
+          rim_slow_until_depth_ = depth_m_ + 0.014;
+        }
+      }
+    } else if (state_ == ContactState::FREE || state_ == ContactState::ENTRY_GUIDE || state_ == ContactState::WEDGE_SLIDE) {
+      if (depth_m_ < cfg_.rim_search_max_depth_m && fz_up < 4.5) pre_rim_e_rx_ = e_rx_;
+
+      bool rim_triggered = false;
+      if (cfg_.rim_search_enabled && depth_m_ < cfg_.rim_search_max_depth_m && fz_up > cfg_.rim_search_fz_trigger_n) {
+        if (++rim_hit_hold_ >= 2) {
+          rim_hit_hold_ = 0;
+          if (rim_search_attempts_ >= cfg_.rim_search_max_attempts) {
+            state_ = ContactState::JAM_ABORT;
+            compose_tcp(depth_m_, tilt_deg_, e_xyz_, e_rz_ / RealSafetyLimits::kDegToRad, pre_rim_e_rx_ / RealSafetyLimits::kDegToRad,
+                        out.target_tcp_pos, out.target_tcp_rot);
+            out.state = state_;
+            out.contact_class = "JAM_ABORT";
+            out.depth_m = depth_m_;
+            out.tilt_deg = tilt_deg_;
+            out.corr_xyz_m = e_xyz_;
+            out.corr_ry_deg = e_ry_ / RealSafetyLimits::kDegToRad;
+            out.aborted = true;
+            out.done = true;
+            out.reason = "rim_search_exhausted";
+            return out;
+          }
+          e_rx_ = pre_rim_e_rx_;
+          v_rx_ = 0.0;
+          v_xyz_.setZero();
+          ++rim_search_attempts_;
+          double dy_step = 0.0;
+          if (std::abs(m_slot.x()) >= 0.8) {
+            dy_step = -std::copysign(cfg_.rim_search_step_m, m_slot.x());
+          } else if (std::abs(f_slot.y()) >= 1.5) {
+            dy_step = std::copysign(cfg_.rim_search_step_m, f_slot.y());
+          }
+          double dx_step = (std::abs(f_slot.x()) >= 2.5) ? std::copysign(cfg_.rim_search_step_m, f_slot.x()) : 0.0;
+          if (dx_step == 0.0 && dy_step == 0.0) {
+            const int idx = (rim_search_attempts_ - 1) % 4;
+            if (idx == 0) dy_step = cfg_.rim_search_step_m;
+            else if (idx == 1) dy_step = -cfg_.rim_search_step_m;
+            else if (idx == 2) dx_step = -cfg_.rim_search_step_m;
+            else dx_step = cfg_.rim_search_step_m;
+          }
+          const double tgt_x = std::clamp(rim_cum_x_ + dx_step, -cfg_.rim_search_max_x_m, cfg_.rim_search_max_x_m);
+          const double tgt_y = std::clamp(rim_cum_y_ + dy_step, -cfg_.rim_search_max_y_m, cfg_.rim_search_max_y_m);
+          rim_shift_rem_x_ = tgt_x - rim_cum_x_;
+          rim_shift_rem_y_ = tgt_y - rim_cum_y_;
+          rim_lift_target_depth_ = std::max(0.0, depth_m_ - cfg_.rim_search_lift_m);
+          rim_lift_settle_s_ = 0.0;
+          rim_substate_ = 1;
+          state_ = ContactState::RIM_SEARCH;
+          rim_triggered = true;
+        }
       } else {
-        state_ = ContactState::WEDGE_SLIDE;
+        rim_hit_hold_ = 0;
       }
 
-      const bool tactile_floor_hit = (depth_m_ >= cfg_.bottom_depth_min_m && fz_up >= cfg_.bottom_fz_trigger_n);
-      const bool tactile_pocket_hit = (depth_m_ >= (cfg_.bottom_depth_min_m + 0.004) && fz_up >= 10.5 && std::abs(f_slot.x()) >= 5.0);
-      const bool tactile_hit = tactile_floor_hit || tactile_pocket_hit;
-      if (tactile_hit || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
-        if (fz_up > cfg_.fz_seat_target_n + 4.0) step_axial_relief();
-        if (++bottom_hold_ >= 3 || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
-          state_ = ContactState::STRAIGHTEN;
-          tilt_at_straighten_start_ = tilt_deg_;
-          straighten_progress_ = 0.0;
-          flat_settle_steps_ = 0;
+      if (!rim_triggered) {
+        if (depth_m_ < 0.050 && f_mag < 3.0) {
+          state_ = ContactState::FREE;
+        } else if (depth_m_ < 0.120) {
+          state_ = ContactState::ENTRY_GUIDE;
+        } else {
+          state_ = ContactState::WEDGE_SLIDE;
         }
-      } else {
-        bottom_hold_ = 0;
-        const double f_res = std::max(0.0, fz_up - cfg_.desired_fz_n);
-        const double ext_m_mag = ext_wrench_sensor.tail<3>().norm();
-        double target_base_feed = cfg_.nominal_feed_m_s * b_feed;
-        if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m &&
-            f_mag < 4.0 && ext_m_mag < cfg_.contact_slow_moment_nm) {
-          target_base_feed = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
-        } else if (cfg_.slot_cruise_feed_m_s > 0.0 && depth_m_ < cfg_.deep_slow_depth_m &&
-                   f_mag < cfg_.contact_slow_force_n && ext_m_mag < cfg_.contact_slow_moment_nm) {
-          target_base_feed = cfg_.slot_cruise_feed_m_s * std::min(b_feed, 1.15);
-        }
-        double base_feed = target_base_feed;
-        if (cfg_.air_feed_m_s > 0.0 || cfg_.slot_cruise_feed_m_s > 0.0) {
-          if (target_base_feed < smooth_base_feed_) {
-            const double max_dec = std::max(0.06, 3.0 * cfg_.max_feed_accel_m_s2) * dt;
-            smooth_base_feed_ = std::max(target_base_feed, smooth_base_feed_ - max_dec);
-          } else {
-            const double max_inc = std::max(0.01, cfg_.max_feed_accel_m_s2) * dt;
-            smooth_base_feed_ = std::min(target_base_feed, smooth_base_feed_ + max_inc);
+
+        const bool tactile_floor_hit = (depth_m_ >= cfg_.bottom_depth_min_m && fz_up >= cfg_.bottom_fz_trigger_n);
+        const bool tactile_pocket_hit = (depth_m_ >= (cfg_.bottom_depth_min_m + 0.004) && fz_up >= 10.5 && std::abs(f_slot.x()) >= 5.0);
+        const bool tactile_hit = tactile_floor_hit || tactile_pocket_hit;
+        if (tactile_hit || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
+          if (fz_up > cfg_.fz_seat_target_n + 4.0) step_axial_relief();
+          if (++bottom_hold_ >= 3 || depth_m_ >= cfg_.max_search_depth_m - 0.0005) {
+            state_ = ContactState::BOTTOM_CONTACT;
+            bottom_hold_ = 0;
+            bottom_level_elapsed_s_ = 0.0;
+            was_unlevel_bottom_ = false;
+            flat_settle_steps_ = 0;
           }
-          base_feed = smooth_base_feed_;
+        } else {
+          bottom_hold_ = 0;
+          const double f_res = std::max(0.0, fz_up - cfg_.desired_fz_n);
+          const double ext_m_mag = ext_wrench_sensor.tail<3>().norm();
+          double target_base_feed = cfg_.nominal_feed_m_s * b_feed;
+          if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m &&
+              f_mag < 4.0 && ext_m_mag < cfg_.contact_slow_moment_nm) {
+            target_base_feed = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
+          } else if (cfg_.slot_cruise_feed_m_s > 0.0 && depth_m_ < cfg_.deep_slow_depth_m &&
+                     f_mag < cfg_.contact_slow_force_n && ext_m_mag < cfg_.contact_slow_moment_nm) {
+            target_base_feed = cfg_.slot_cruise_feed_m_s * std::min(b_feed, 1.15);
+          }
+          double base_feed = target_base_feed;
+          if (cfg_.air_feed_m_s > 0.0 || cfg_.slot_cruise_feed_m_s > 0.0) {
+            if (target_base_feed < smooth_base_feed_) {
+              const double max_dec = std::max(0.06, 3.0 * cfg_.max_feed_accel_m_s2) * dt;
+              smooth_base_feed_ = std::max(target_base_feed, smooth_base_feed_ - max_dec);
+            } else {
+              const double max_inc = std::max(0.01, cfg_.max_feed_accel_m_s2) * dt;
+              smooth_base_feed_ = std::min(target_base_feed, smooth_base_feed_ + max_inc);
+            }
+            base_feed = smooth_base_feed_;
+          }
+          if (depth_m_ < rim_slow_until_depth_) base_feed = std::min(base_feed, 0.004);
+          if (depth_m_ >= cfg_.bottom_depth_min_m - 0.007) {
+            base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.15));
+          }
+          const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
+          double feed = base_feed * std::max(0.05, 1.0 - f_res / denom);
+          if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
+          depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
         }
-        if (depth_m_ >= cfg_.bottom_depth_min_m - 0.007) {
-          base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.15));
-        }
-        const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
-        double feed = base_feed * std::max(0.05, 1.0 - f_res / denom);
-        if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
-        depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
+        const double max_allowed_tilt = (depth_m_ < cfg_.bottom_depth_min_m) ? -6.5 : 1.5;
+        const double nom_tilt = nominal_tilt_deg(depth_m_);
+        const double min_allowed_tilt = std::max(-14.5, std::min(cfg_.entry_tilt_deg, nom_tilt) - 2.5);
+        tilt_deg_ = std::clamp(
+            nom_tilt + e_ry_ / RealSafetyLimits::kDegToRad,
+            min_allowed_tilt, max_allowed_tilt);
       }
-      // Anti-early-straighten interlock: keep tilt <= -6.5 deg until depth >= 432 mm so middle lugs clear upper rollers!
-      const double max_allowed_tilt = (depth_m_ < cfg_.bottom_depth_min_m) ? -6.5 : 1.5;
-      const double nom_tilt = nominal_tilt_deg(depth_m_);
-      const double min_allowed_tilt = std::max(-14.5, std::min(cfg_.entry_tilt_deg, nom_tilt) - 2.5);
-      tilt_deg_ = std::clamp(
-          nom_tilt + e_ry_ / RealSafetyLimits::kDegToRad,
-          min_allowed_tilt, max_allowed_tilt);
+    } else if (state_ == ContactState::BOTTOM_CONTACT) {
+      step_axial_relief();
+      const double mx_abs = std::abs(m_slot.x());
+      if (mx_abs > cfg_.bottom_level_mx_threshold_nm && bottom_level_elapsed_s_ < cfg_.bottom_level_max_s) {
+        was_unlevel_bottom_ = true;
+        bottom_level_elapsed_s_ += dt;
+      } else if (was_unlevel_bottom_ && mx_abs <= cfg_.bottom_level_mx_release_nm && depth_m_ < cfg_.stroke_m - 0.004) {
+        was_unlevel_bottom_ = false;
+        bottom_hold_ = 0;
+        state_ = ContactState::WEDGE_SLIDE;
+      } else {
+        state_ = ContactState::STRAIGHTEN;
+        tilt_at_straighten_start_ = tilt_deg_;
+        straighten_progress_ = 0.0;
+        flat_settle_steps_ = 0;
+      }
     } else if (state_ == ContactState::STRAIGHTEN) {
       step_axial_relief();
       if (straighten_progress_ < 1.0) {
@@ -1078,9 +1218,22 @@ class PivotAdmittanceCore {
   double v_rz_ = 0.0;
   int overforce_count_ = 0;
   int bottom_hold_ = 0;
+  double bottom_level_elapsed_s_ = 0.0;
+  bool was_unlevel_bottom_ = false;
   int flat_settle_steps_ = 0;
   double straighten_progress_ = 0.0;
   double tilt_at_straighten_start_ = -10.0;
+  int rim_hit_hold_ = 0;
+  int rim_search_attempts_ = 0;
+  int rim_substate_ = 0;
+  double rim_lift_target_depth_ = 0.0;
+  double rim_lift_settle_s_ = 0.0;
+  double rim_shift_rem_x_ = 0.0;
+  double rim_shift_rem_y_ = 0.0;
+  double rim_cum_x_ = 0.0;
+  double rim_cum_y_ = 0.0;
+  double rim_slow_until_depth_ = 0.0;
+  double pre_rim_e_rx_ = 0.0;
 };
 
 // Unloaded KWR75 hand-guiding core (hard <=0.08 m/s cap, virtual walls, >1 Hz dead-man)

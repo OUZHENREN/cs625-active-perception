@@ -52,16 +52,18 @@ DEFAULT_POLICY_PATH = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_passive_mlp_pol
 
 
 class PassiveMLPAdmittancePolicy:
-    """2-layer bounded MLP passive variable-admittance policy (17 -> 16 tanh -> 5 tanh = 373 params).
+    """2-layer bounded MLP passive variable-admittance policy (18 -> 16 tanh -> 6 tanh = 406 params).
 
-    Zero-initialized output layer produces exact identity [alpha_xy=1, alpha_z=1, alpha_ry=1, alpha_rxz=1, beta_v=1],
+    Splits alpha_rx (compliant bottom-roller-axle leveling) from alpha_rz (deep-slot anti-pingpong
+    yaw damping) while adding v_rx as the 18th input feature. Zero-initialized output layer produces
+    exact identity [alpha_xy=1, alpha_z=1, alpha_ry=1, alpha_rx=1, alpha_rz=1, beta_v=1],
     matching the verified analytical baseline B before RL refinement.
     """
 
     OBS_DIM = 22
-    IN_DIM = 17
+    IN_DIM = 18
     HIDDEN_DIM = 16
-    OUT_DIM = 5
+    OUT_DIM = 6
     ALPHA_MIN = 0.35
     ALPHA_MAX = 3.00
     BETA_MIN = 0.35
@@ -72,7 +74,7 @@ class PassiveMLPAdmittancePolicy:
         "fx_n", "fy_n", "fz_n", "fxy_norm",
         "mx_n", "my_n", "mz_n", "depth_ratio", "tilt_rad",
         "ex_cm", "ey_cm", "ez_cm", "e_rx_rad", "e_rz_rad",
-        "vxy_dm", "vz_dm", "vry",
+        "vxy_dm", "vz_dm", "vry", "vrx",
     )
 
     def __init__(self, flat_weights: np.ndarray | None = None):
@@ -81,47 +83,77 @@ class PassiveMLPAdmittancePolicy:
             + self.HIDDEN_DIM
             + self.OUT_DIM * self.HIDDEN_DIM
             + self.OUT_DIM
-        )  # 272 + 16 + 80 + 5 = 373
+        )  # 288 + 16 + 96 + 6 = 406
         if flat_weights is None:
             self.weights = np.zeros(self.param_dim, dtype=float)
         else:
             w = np.asarray(flat_weights, dtype=float).copy()
             if w.shape == (308,):
-                # Backward-compatible lift from legacy v2 (14 -> 16 -> 4, 308 params) to v3 (17 -> 16 -> 5, 373 params)
-                w = self._lift_v2_weights(w)
+                # Backward-compatible lift: legacy v2 (14->16->4, 308) -> v3 (373) -> v4 (406)
+                w = self._lift_v3_weights(self._lift_v2_to_v3(w))
+            elif w.shape == (373,):
+                # Backward-compatible lift: v3 (17->16->5, 373) -> v4 (18->16->6, 406)
+                w = self._lift_v3_weights(w)
             if w.shape != (self.param_dim,):
-                raise ValueError(f"Expected {self.param_dim} (or legacy 308) weights, got {w.shape}")
+                raise ValueError(f"Expected {self.param_dim} (or legacy 308/373) weights, got {w.shape}")
             self.weights = w
         self._unpack()
-        self._last_alpha = np.ones(4, dtype=float)
+        self._last_alpha = np.ones(5, dtype=float)
         self._last_beta = 1.0
         self.max_observed_rate_per_s = 0.0
         self.min_observed_alpha = 1.0
         self.max_observed_alpha = 1.0
 
     @classmethod
-    def _lift_v2_weights(cls, w_v2: np.ndarray) -> np.ndarray:
-        """Lift a legacy 308-param (14->16->4) checkpoint into (17->16->5) preserving exact behavior."""
+    def _lift_v2_to_v3(cls, w_v2: np.ndarray) -> np.ndarray:
+        """Lift a legacy 308-param (14->16->4) checkpoint into (17->16->5, 373 params) preserving exact behavior."""
         H = cls.HIDDEN_DIM
         W1_old = w_v2[: H * 14].reshape(H, 14)
         b1_old = w_v2[H * 14 : H * 14 + H]
         W2_old = w_v2[H * 14 + H : H * 14 + H + 4 * H].reshape(4, H)
         b2_old = w_v2[H * 14 + H + 4 * H :]
-        # Map old 14 cols into new 17 cols (inserting mz_n at idx 6, e_rx_rad at idx 12, e_rz_rad at idx 13)
-        W1_new = np.zeros((H, cls.IN_DIM), dtype=float)
+        W1_v3 = np.zeros((H, 17), dtype=float)
         col_map = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 14, 15, 16]
         for old_c, new_c in enumerate(col_map):
-            W1_new[:, new_c] = W1_old[:, old_c]
+            W1_v3[:, new_c] = W1_old[:, old_c]
+        W2_v3 = np.zeros((5, H), dtype=float)
+        b2_v3 = np.zeros(5, dtype=float)
+        W2_v3[0:3] = W2_old[0:3]
+        b2_v3[0:3] = b2_old[0:3]
+        W2_v3[3] = W2_old[2]
+        b2_v3[3] = b2_old[2]
+        W2_v3[4] = W2_old[3]
+        b2_v3[4] = b2_old[3]
+        return np.concatenate([W1_v3.ravel(), b1_old, W2_v3.ravel(), b2_v3])
+
+    @classmethod
+    def _lift_v3_weights(cls, w_v3: np.ndarray) -> np.ndarray:
+        """Lift a 373-param (17->16->5) v3 checkpoint into (18->16->6, 406 params) preserving exact behavior."""
+        H = cls.HIDDEN_DIM
+        W1_old = w_v3[: H * 17].reshape(H, 17)
+        b1_old = w_v3[H * 17 : H * 17 + H]
+        W2_old = w_v3[H * 17 + H : H * 17 + H + 5 * H].reshape(5, H)
+        b2_old = w_v3[H * 17 + H + 5 * H :]
+        # Zero-pad 18th column (vrx)
+        W1_new = np.zeros((H, cls.IN_DIM), dtype=float)
+        W1_new[:, :17] = W1_old
+        # Duplicate shared alpha_rxz row (idx 3) into both alpha_rx (idx 3) and alpha_rz (idx 4), shift beta to idx 5
         W2_new = np.zeros((cls.OUT_DIM, H), dtype=float)
         b2_new = np.zeros(cls.OUT_DIM, dtype=float)
         W2_new[0:3] = W2_old[0:3]
         b2_new[0:3] = b2_old[0:3]
-        # Copy alpha_ry row into alpha_rxz row so lifted v2 behaves identically to old code
-        W2_new[3] = W2_old[2]
-        b2_new[3] = b2_old[2]
+        W2_new[3] = W2_old[3]
+        b2_new[3] = b2_old[3]
         W2_new[4] = W2_old[3]
         b2_new[4] = b2_old[3]
+        W2_new[5] = W2_old[4]
+        b2_new[5] = b2_old[4]
         return np.concatenate([W1_new.ravel(), b1_old, W2_new.ravel(), b2_new])
+
+    @classmethod
+    def _lift_v2_weights(cls, w_v2: np.ndarray) -> np.ndarray:
+        """Backward-compatible helper: lift 308-param v2 weights directly to current 406-param v4 layout."""
+        return cls._lift_v3_weights(cls._lift_v2_to_v3(w_v2))
 
     def _unpack(self) -> None:
         n1 = self.HIDDEN_DIM * self.IN_DIM
@@ -133,7 +165,7 @@ class PassiveMLPAdmittancePolicy:
         self.b2 = self.weights[n3:]
 
     def reset(self) -> None:
-        self._last_alpha = np.ones(4, dtype=float)
+        self._last_alpha = np.ones(5, dtype=float)
         self._last_beta = 1.0
         self.max_observed_rate_per_s = 0.0
         self.min_observed_alpha = 1.0
@@ -146,25 +178,26 @@ class PassiveMLPAdmittancePolicy:
         vxy = float(math.hypot(x[14], x[15]))
         e_rx = float(x[18]) if x.size > 18 else 0.0
         e_rz = float(x[19]) if x.size > 19 else 0.0
+        v_rx = float(x[20]) if x.size > 20 else 0.0
         return np.array(
             [
                 x[0], x[1], x[2], fxy,
                 x[3], x[4], x[5], float(np.clip(x[6], 0.0, 1.2)), x[7],
                 x[10], x[11], x[12], e_rx, e_rz,
-                vxy, x[16], x[17],
+                vxy, x[16], x[17], v_rx,
             ],
             dtype=float,
         )
 
-    def __call__(self, obs: np.ndarray, dt: float = 0.02) -> tuple[float, float, float, float, float]:
+    def __call__(self, obs: np.ndarray, dt: float = 0.02) -> tuple[float, float, float, float, float, float]:
         phi = self.extract_features(obs)
         h = np.tanh(self.W1 @ phi + self.b1)
         raw = np.tanh(self.W2 @ h + self.b2)
 
         # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0
-        alphas = np.empty(4, dtype=float)
+        alphas = np.empty(5, dtype=float)
         max_da = self.MAX_RATE_PER_S * max(dt, 1e-4)
-        for i in range(4):
+        for i in range(5):
             r = float(raw[i])
             target = 1.0 + (2.0 * r if r >= 0.0 else 0.65 * r)
             target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
@@ -177,19 +210,26 @@ class PassiveMLPAdmittancePolicy:
             self._last_alpha[i] = a
             alphas[i] = a
 
-        rb = float(raw[4])
+        rb = float(raw[5])
         beta_target = 1.0 + (0.35 * rb if rb >= 0.0 else 0.65 * rb)
         beta_target = float(np.clip(beta_target, self.BETA_MIN, self.BETA_MAX))
         max_db = 3.0 * max(dt, 1e-4)
         beta = float(np.clip(beta_target, self._last_beta - max_db, self._last_beta + max_db))
         self._last_beta = beta
-        return (float(alphas[0]), float(alphas[1]), float(alphas[2]), float(alphas[3]), beta)
+        return (
+            float(alphas[0]),
+            float(alphas[1]),
+            float(alphas[2]),
+            float(alphas[3]),
+            float(alphas[4]),
+            beta,
+        )
 
     def save(self, path: pathlib.Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(
             path,
-            policy_type="passive_mlp_v3",
+            policy_type="passive_mlp_v4",
             weights=self.weights,
             in_dim=self.IN_DIM,
             hidden_dim=self.HIDDEN_DIM,
@@ -342,10 +382,12 @@ def evaluate_insertion_episode(
         admittance_policy_fn=policy,
     )
 
-    peak_fx = peak_fz = peak_fy = peak_my = peak_mz = peak_m_raw = 0.0
+    peak_fx = peak_fz = peak_fy = peak_mx = peak_my = peak_mz = peak_m_raw = 0.0
     mz_sign_flips = 0
     last_mz_sign = 0
     m_raw_over_count = 0
+    max_rim_attempts = 0
+    deep_roll_errs: list[float] = []
     aborted = False
     abort_reason = ""
     q_cur = cell.get_arm_joints()
@@ -355,8 +397,8 @@ def evaluate_insertion_episode(
     held_raw_w = cell.read_kwr75_raw()
     steps = 0
     action_hist = []
-    # Allow longer sim budget when realistic servo lag + lag-gating slows tracking
-    max_sim_s = (40.0 if fast_train_mode else 52.0) + (28.0 if servo_tau_s > 0.05 else 0.0)
+    # Allow longer sim budget when realistic servo lag + RIM_SEARCH + bottom leveling slows tracking
+    max_sim_s = (48.0 if fast_train_mode else 58.0) + (28.0 if servo_tau_s > 0.05 else 0.0)
     max_steps = int(round(max_sim_s / ctrl_dt))
 
     for step_i in range(max_steps):
@@ -378,6 +420,7 @@ def evaluate_insertion_episode(
         peak_fx = max(peak_fx, abs(float(f_slot[0])))
         peak_fz = max(peak_fz, abs(float(f_slot[2])))
         peak_fy = max(peak_fy, abs(float(f_slot[1])))
+        peak_mx = max(peak_mx, abs(float(m_slot[0])))
         peak_my = max(peak_my, abs(float(m_slot[1])))
         mz_val = float(m_slot[2])
         peak_mz = max(peak_mz, abs(mz_val))
@@ -386,6 +429,11 @@ def evaluate_insertion_episode(
             if last_mz_sign != 0 and cur_sign != last_mz_sign:
                 mz_sign_flips += 1
             last_mz_sign = cur_sign
+
+        if ctrl.depth_m > 0.15 and (step_i % 5 == 0):
+            _, mod_rot_step = cell.get_workpiece_pose()
+            r_sw_step = s_rot_true.T @ mod_rot_step
+            deep_roll_errs.append(abs(math.degrees(math.asin(float(np.clip(r_sw_step[2, 0], -1.0, 1.0))))))
 
         if m_raw_norm > 22.0:
             m_raw_over_count += 1
@@ -408,7 +456,8 @@ def evaluate_insertion_episode(
             pause_feed_now = (lag_mm_now > 2.8) or (q_lag_now > 0.015)
 
         out = ctrl.step(ext, R_ft, ctrl_dt, raw_moment_norm_nm=m_raw_norm, pause_feed=pause_feed_now)
-        action_hist.append((*out.damping_scales_xy_z_ry_rxz, out.feed_scale))
+        max_rim_attempts = max(max_rim_attempts, int(out.rim_search_attempts))
+        action_hist.append((*out.damping_scales_xy_z_ry_rx_rz, out.feed_scale))
         if out.aborted:
             aborted = True
             abort_reason = out.abort_reason
@@ -467,25 +516,31 @@ def evaluate_insertion_episode(
     mod_up = mod_rot @ np.array([0.0, 0.0, -1.0])
     slot_up = s_rot_true @ np.array([0.0, 0.0, 1.0])
     tilt_deg = float(math.degrees(math.acos(np.clip(np.dot(mod_up, slot_up), -1.0, 1.0))))
+    r_sw_end = s_rot_true.T @ mod_rot
+    end_roll_err_deg = abs(float(math.degrees(math.asin(float(np.clip(r_sw_end[2, 0], -1.0, 1.0))))))
+    mean_deep_roll_err_deg = float(np.mean(deep_roll_errs)) if deep_roll_errs else end_roll_err_deg
 
     success = bool(seated and bot_err_mm <= 2.0 and tilt_deg <= 1.5 and peak_fz <= params.abort_force_n + 3.0)
     sim_s = steps * ctrl_dt
-    act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 5))
+    act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 6))
     act_jerk = float(np.mean(np.abs(np.diff(act_arr, axis=0)))) if len(act_arr) > 1 else 0.0
 
-    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low Fx/Fy/Fz/My/Mz
-    # + continuous KWR75 sensor-frame |M_raw| hinge above 15.0 Nm + anti-Mz-ping-pong penalty!
+    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low Fx/Fy/Fz/Mx/My/Mz
+    # + horizontal bottom-roller-axle leveling (mean deep & final roll error) + KWR75 |M_raw| & anti-Mz-ping-pong!
     m_raw_excess = max(0.0, peak_m_raw - 15.0)
     reward = (
         (175.0 if success else -55.0)
         - 1.35 * min(peak_fz, 120.0)
         - 0.55 * min(peak_fx, 80.0)
         - 2.20 * min(peak_fy, 60.0)
+        - 2.80 * min(peak_mx, 25.0)
         - 5.00 * min(peak_my, 35.0)
         - 3.50 * min(peak_mz, 25.0)
         - 6.00 * min(mz_sign_flips, 12)
         - 4.50 * min(m_raw_excess, 20.0)
-        - 1.60 * sim_s
+        - 10.0 * min(mean_deep_roll_err_deg, 4.0)
+        - 12.0 * min(end_roll_err_deg, 4.0)
+        - 1.40 * sim_s
         - 8.0 * min(bot_err_mm, 15.0)
         - 15.0 * min(tilt_deg, 8.0)
         - 5.0 * act_jerk
@@ -502,9 +557,13 @@ def evaluate_insertion_episode(
         "expected_depth_mm": round(expected_depth_mm, 2),
         "bottom_err_mm": round(bot_err_mm, 3),
         "tilt_deg": round(tilt_deg, 3),
+        "end_roll_err_deg": round(end_roll_err_deg, 3),
+        "mean_deep_roll_err_deg": round(mean_deep_roll_err_deg, 3),
+        "rim_search_attempts": int(max_rim_attempts),
         "peak_fx_n": round(peak_fx, 2),
         "peak_fz_n": round(peak_fz, 2),
         "peak_fy_n": round(peak_fy, 2),
+        "peak_mx_nm": round(peak_mx, 3),
         "peak_my_nm": round(peak_my, 3),
         "peak_mz_nm": round(peak_mz, 3),
         "mz_sign_flips": int(mz_sign_flips),
@@ -606,56 +665,114 @@ def _eval_b_params_batch(args) -> tuple[int, float, float, float, float, int]:
 
 
 def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int, total_gens: int, seed_tag: int) -> list[dict[str, Any]]:
-    """2-stage curriculum DR batch injecting real hardware lag (tau 0.18-0.28 s, 32-100 Hz KWR75, Rx/Rz skew)."""
-    phase2 = gen >= int(total_gens * 0.43)
+    """2-stage curriculum DR batch injecting rim-collision (dy +-7mm), roll skew (+-1.5deg), and real hardware lag."""
+    phase2 = gen >= int(total_gens * 0.40)
     scenarios: list[dict[str, Any]] = []
     for bi in range(batch_size):
         tid = 50000 + seed_tag * 10000 + gen * 32 + bi
+        mode = bi % 5
         if not phase2:
-            dx = float(rng.uniform(-2.8, 2.8))
-            dy = float(rng.uniform(-2.6, 2.6))
-            dyaw = float(rng.uniform(-0.9, 0.9))
-            dpitch = float(rng.uniform(-1.0, 1.0))
-            droll = float(rng.uniform(-0.45, 0.45))
-            fdz = float(rng.uniform(-3.5, 3.5))
-            mu = float(rng.uniform(0.10, 0.24))
-            solref = float(rng.uniform(0.0010, 0.0018))
-            delay = float(rng.choice([20.0, 40.0, 40.0, 60.0]))
-            tau_s = float(rng.choice([0.0, 0.18, 0.22]))
-            ft_hz = float(rng.choice([0.0, 50.0, 80.0]))
+            if mode == 0:
+                # Stage 1 moderate top-rim hit + roll skew
+                sign_y = 1.0 if (bi % 2 == 0) else -1.0
+                dx = float(rng.uniform(-3.0, 3.0))
+                dy = float(sign_y * rng.uniform(4.2, 6.2))
+                dyaw = float(rng.uniform(-0.8, 0.8))
+                dpitch = float(rng.uniform(-1.0, 1.0))
+                droll = float(rng.uniform(-1.1, 1.1))
+                fdz = float(rng.uniform(-2.5, 2.5))
+                mu = float(rng.uniform(0.11, 0.22))
+                solref = 0.0012
+                delay = 40.0
+                tau_s = float(rng.choice([0.0, 0.20]))
+                ft_hz = float(rng.choice([0.0, 50.0]))
+            elif mode == 1:
+                # Stage 1 real lag + roll leveling
+                dx = float(rng.uniform(-3.5, 3.5))
+                dy = float(rng.uniform(-3.5, 3.5))
+                dyaw = float(rng.uniform(-1.0, 1.0))
+                dpitch = float(rng.uniform(-1.0, 1.0))
+                droll = float(rng.uniform(-1.2, 1.2))
+                fdz = float(rng.uniform(-3.0, 3.0))
+                mu = float(rng.uniform(0.12, 0.24))
+                solref = float(rng.uniform(0.0010, 0.0016))
+                delay = float(rng.choice([40.0, 60.0]))
+                tau_s = float(rng.uniform(0.18, 0.25))
+                ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
+            else:
+                dx = float(rng.uniform(-2.8, 2.8))
+                dy = float(rng.uniform(-3.0, 3.0))
+                dyaw = float(rng.uniform(-0.9, 0.9))
+                dpitch = float(rng.uniform(-1.0, 1.0))
+                droll = float(rng.uniform(-0.8, 0.8))
+                fdz = float(rng.uniform(-3.5, 3.5))
+                mu = float(rng.uniform(0.10, 0.24))
+                solref = float(rng.uniform(0.0010, 0.0018))
+                delay = float(rng.choice([20.0, 40.0, 40.0, 60.0]))
+                tau_s = float(rng.choice([0.0, 0.18, 0.22]))
+                ft_hz = float(rng.choice([0.0, 50.0, 80.0]))
         else:
-            if bi == 0:
+            if mode == 0:
+                # Coupled top-rim collision (dy +-4.5..7.0 mm) + roll skew (+-1.5 deg) + real lag
+                sign_y = 1.0 if ((bi + gen) % 2 == 0) else -1.0
+                dx = float(rng.uniform(-4.5, 4.5))
+                dy = float(sign_y * rng.uniform(4.5, 7.0))
+                dyaw = float(rng.uniform(-1.0, 1.0))
+                dpitch = float(rng.uniform(-1.2, 1.2))
+                droll = float(rng.uniform(-1.5, 1.5))
+                fdz = float(rng.uniform(-3.0, 3.0))
+                mu = float(rng.uniform(0.12, 0.26))
+                solref = 0.0012
+                delay = float(rng.choice([40.0, 60.0]))
+                tau_s = float(rng.uniform(0.18, 0.28))
+                ft_hz = float(rng.choice([32.0, 50.0, 80.0, 100.0]))
+            elif mode == 1:
                 # Wide real-calibration entry X/pitch stress
                 dx = float(rng.uniform(-5.2, 5.2))
-                dy = float(rng.uniform(-3.0, 3.0))
+                dy = float(rng.uniform(-3.5, 3.5))
                 dyaw = float(rng.uniform(-1.1, 1.1))
                 dpitch = float(rng.uniform(-2.4, 2.4))
-                droll = float(rng.uniform(-0.55, 0.55))
+                droll = float(rng.uniform(-1.0, 1.0))
                 fdz = float(rng.uniform(-2.5, 2.5))
                 mu = float(rng.uniform(0.11, 0.22))
                 solref = 0.0012
                 delay = 40.0
                 tau_s = float(rng.uniform(0.18, 0.26))
                 ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
-            elif bi == 1:
+            elif mode == 2:
                 # Direct real-hardware lag + 32 Hz KWR75 + Rx/Rz non-parallelism stress
                 dx = float(rng.uniform(-4.0, 4.0))
-                dy = float(rng.uniform(-2.8, 2.8))
+                dy = float(rng.uniform(-3.2, 3.2))
                 dyaw = float(rng.uniform(-1.2, 1.2))
-                dpitch = float(rng.uniform(-1.8, 1.8))
-                droll = float(rng.uniform(-0.65, 0.65))
+                dpitch = float(rng.uniform(-1.6, 1.6))
+                droll = float(rng.uniform(-1.4, 1.4))
                 fdz = float(rng.uniform(-3.5, 3.5))
                 mu = float(rng.uniform(0.14, 0.28))
                 solref = float(rng.uniform(0.0010, 0.0016))
                 delay = float(rng.choice([40.0, 60.0]))
                 tau_s = float(rng.uniform(0.20, 0.28))
                 ft_hz = float(rng.choice([32.0, 32.0, 50.0]))
+            elif mode == 3:
+                # Extreme single-corner bottom roll (+-0.8..1.5 deg) + rim hit
+                sign_y = -1.0 if ((bi + gen) % 2 == 0) else 1.0
+                sign_r = 1.0 if (rng.random() >= 0.5) else -1.0
+                dx = float(rng.uniform(-3.5, 3.5))
+                dy = float(sign_y * rng.uniform(5.0, 7.0))
+                dyaw = float(rng.uniform(-0.9, 0.9))
+                dpitch = float(rng.uniform(-1.0, 1.0))
+                droll = float(sign_r * rng.uniform(0.8, 1.5))
+                fdz = float(rng.uniform(-3.5, 3.5))
+                mu = float(rng.uniform(0.12, 0.26))
+                solref = 0.0012
+                delay = 40.0
+                tau_s = float(rng.choice([0.0, 0.22]))
+                ft_hz = float(rng.choice([0.0, 50.0]))
             else:
                 dx = float(rng.uniform(-4.2, 4.2))
-                dy = float(rng.uniform(-3.2, 3.2))
+                dy = float(rng.uniform(-3.5, 3.5))
                 dyaw = float(rng.uniform(-1.2, 1.2))
                 dpitch = float(rng.uniform(-2.0, 2.0))
-                droll = float(rng.uniform(-0.60, 0.60))
+                droll = float(rng.uniform(-1.2, 1.2))
                 fdz = float(rng.uniform(-4.0, 4.0))
                 mu = float(rng.uniform(0.14, 0.30))
                 solref = float(rng.uniform(0.0010, 0.0018))
@@ -683,8 +800,14 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
 
 def build_heldout_suites(
     eval_trials: int = 30,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Strictly disjoint held-out paired CRN suites (Standard, OOD Floor, Wide Calib, Real-Lag 0.25s/32-100Hz)."""
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Strictly disjoint held-out paired CRN suites (Standard, OOD Floor, Wide Calib, Real-Lag, Rim+Roll)."""
     rng_std = np.random.default_rng(20261220)
     std_suite = [
         {
@@ -760,7 +883,41 @@ def build_heldout_suites(
         }
         for i in range(eval_trials)
     ]
-    return std_suite, ood_suite, wide_suite, reallag_suite
+
+    rng_rim = np.random.default_rng(20261224)
+    rim_roll_suite = []
+    half = eval_trials // 2
+    for i in range(eval_trials):
+        if i < half:
+            # Guaranteed top-rim collision band dy in +/-[4.5, 7.0] mm paired with roll & lag
+            sign_y = 1.0 if (i % 2 == 0) else -1.0
+            dy_mm = float(sign_y * rng_rim.uniform(4.5, 7.0))
+            droll_deg = float(rng_rim.uniform(-1.5, 1.5))
+        else:
+            # Full Y range paired with heavy roll-leveling skew (even trials biased to +/-[0.8, 1.5] deg)
+            dy_mm = float(rng_rim.uniform(-7.0, 7.0))
+            if i % 2 == 0:
+                sign_r = 1.0 if ((i // 2) % 2 == 0) else -1.0
+                droll_deg = float(sign_r * rng_rim.uniform(0.8, 1.5))
+            else:
+                droll_deg = float(rng_rim.uniform(-1.5, 1.5))
+        rim_roll_suite.append(
+            {
+                "trial_id": 4000 + i,
+                "dx_mm": float(rng_rim.uniform(-4.5, 4.5)),
+                "dy_mm": dy_mm,
+                "dyaw_deg": float(rng_rim.uniform(-1.0, 1.0)),
+                "dpitch_deg": float(rng_rim.uniform(-1.2, 1.2)),
+                "droll_deg": droll_deg,
+                "floor_dz_mm": float(rng_rim.uniform(-3.0, 3.0)),
+                "slot_mu": float(rng_rim.uniform(0.12, 0.26)),
+                "solref_tc": 0.0012,
+                "delay_ms": float(rng_rim.choice([40.0, 60.0])),
+                "servo_tau_s": float(rng_rim.uniform(0.18, 0.28)),
+                "ft_rate_hz": float(rng_rim.choice([32.0, 50.0, 80.0, 100.0])),
+            }
+        )
+    return std_suite, ood_suite, wide_suite, reallag_suite, rim_roll_suite
 
 
 def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -774,10 +931,15 @@ def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_depth_mm": round(float(np.mean([r["depth_mm"] for r in rows])), 2),
         "mean_bottom_err_mm": round(float(np.mean([r["bottom_err_mm"] for r in rows])), 3),
         "mean_tilt_deg": round(float(np.mean([r["tilt_deg"] for r in rows])), 3),
+        "mean_end_roll_err_deg": round(float(np.mean([r.get("end_roll_err_deg", 0.0) for r in rows])), 3),
+        "mean_deep_roll_err_deg": round(float(np.mean([r.get("mean_deep_roll_err_deg", 0.0) for r in rows])), 3),
+        "mean_rim_search_attempts": round(float(np.mean([r.get("rim_search_attempts", 0) for r in rows])), 2),
+        "rim_search_triggered_count": int(sum(1 for r in rows if r.get("rim_search_attempts", 0) > 0)),
         "mean_peak_fx_n": round(float(np.mean([r.get("peak_fx_n", 0.0) for r in rows])), 2),
         "mean_peak_fz_n": round(float(np.mean([r["peak_fz_n"] for r in rows])), 2),
         "max_peak_fz_n": round(float(np.max([r["peak_fz_n"] for r in rows])), 2),
         "mean_peak_fy_n": round(float(np.mean([r["peak_fy_n"] for r in rows])), 2),
+        "mean_peak_mx_nm": round(float(np.mean([r.get("peak_mx_nm", 0.0) for r in rows])), 3),
         "mean_peak_my_nm": round(float(np.mean([r["peak_my_nm"] for r in rows])), 3),
         "mean_peak_mz_nm": round(float(np.mean([r.get("peak_mz_nm", 0.0) for r in rows])), 3),
         "total_mz_sign_flips": int(sum(r.get("mz_sign_flips", 0) for r in rows)),
@@ -925,7 +1087,7 @@ def _train_single_seed(
 
         rec = {
             "gen": gen,
-            "stage": 1 if gen < int(generations * 0.43) else 2,
+            "stage": 1 if gen < int(generations * 0.40) else 2,
             "mean_reward": round(float(rewards.mean()), 3),
             "max_reward": round(float(rewards.max()), 3),
             "mean_success": round(float(succs.mean()), 4),
@@ -975,9 +1137,9 @@ def train_and_evaluate(
     if init_policy_path is not None and init_policy_path.exists():
         init_weights = PassiveMLPAdmittancePolicy.load(init_policy_path).weights.copy()
         print(f"Warm-starting 3-seed RL fine-tuning from {init_policy_path}", flush=True)
-    # Internal validation anchor (16 stratified scenarios: 6 standard + 10 harsh unknown-floor OOD, strictly disjoint from held-out eval!)
+    # Internal validation anchor (20 stratified scenarios = 4x each of 5 stress modes, strictly disjoint from held-out eval!)
     val_rng = np.random.default_rng(999999)
-    val_scenarios = _sample_curriculum_batch(val_rng, 16, generations - 1, generations, 99)
+    val_scenarios = _sample_curriculum_batch(val_rng, 20, generations - 1, generations, 99)
 
     seed_runs = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
@@ -1007,9 +1169,9 @@ def train_and_evaluate(
         legacy_p = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_variable_damping_policy.npz"
         policy.save(legacy_p)
 
-        # Strictly disjoint held-out CRN evaluation: Standard, OOD Floor, Wide Real-Calib, and Real-Lag 0.25s/32-100Hz
-        std_suite, ood_suite, wide_suite, reallag_suite = build_heldout_suites(eval_trials=eval_trials)
-        print("\n=== Running Held-Out Paired CRN Evaluation (Standard + OOD Floor + Wide Calib + Real-Lag) ===", flush=True)
+        # Strictly disjoint held-out CRN evaluation: 5 suites including Rim-Collision + Roll-Skew (N=30 each)
+        std_suite, ood_suite, wide_suite, reallag_suite, rim_roll_suite = build_heldout_suites(eval_trials=eval_trials)
+        print("\n=== Running Held-Out Paired CRN Evaluation (5 Suites x N=%d) ===" % eval_trials, flush=True)
         std_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in std_suite]))
         std_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in std_suite]))
         ood_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ood_suite]))
@@ -1018,6 +1180,17 @@ def train_and_evaluate(
         wide_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in wide_suite]))
         lag_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in reallag_suite]))
         lag_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in reallag_suite]))
+        legacy_no_rim_ov = {
+            "rim_search_enabled": False,
+            "B_rx": 210.6,
+            "K_rx": 36.3,
+            "max_corr_rx_deg": 1.2,
+            "max_corr_y_m": 0.010,
+            "bottom_level_mx_threshold_nm": 999.0,
+        }
+        rim_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_no_rim_ov}) for sc in rim_roll_suite]))
+        rim_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in rim_roll_suite]))
+        rim_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in rim_roll_suite]))
 
     # Aggregate 3-seed learning curves (mean +- std per generation) for Thesis Ch. 5.5
     mean_curve = []
@@ -1045,10 +1218,13 @@ def train_and_evaluate(
     agg_wide_rl = _aggregate_eval(wide_rl)
     agg_lag_fixed = _aggregate_eval(lag_fixed)
     agg_lag_rl = _aggregate_eval(lag_rl)
+    agg_rim_legacy = _aggregate_eval(rim_legacy_b)
+    agg_rim_fixed = _aggregate_eval(rim_fixed)
+    agg_rim_rl = _aggregate_eval(rim_rl)
 
     total_rollouts = len(seeds) * generations * pop_size * train_batch
     curves_payload = {
-        "policy_type": "PassiveMLPAdmittancePolicy v3 (17->16->5, 373 params)",
+        "policy_type": "PassiveMLPAdmittancePolicy v4 (18->16->6, 406 params)",
         "seeds": list(seeds),
         "generations": generations,
         "pop_size": pop_size,
@@ -1064,8 +1240,8 @@ def train_and_evaluate(
     }
 
     report = {
-        "method": "24-core 3-seed Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v3 (Ch. 5.5)",
-        "policy_architecture": "17 -> 16 (tanh) -> 5 (tanh), 373 params -> [alpha_xy, alpha_z, alpha_ry, alpha_rxz, beta_v]",
+        "method": "24-core 3-seed Rim+Roll+Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v4 (Ch. 5.5)",
+        "policy_architecture": "18 -> 16 (tanh) -> 6 (tanh), 406 params -> [alpha_xy, alpha_z, alpha_ry, alpha_rx, alpha_rz, beta_v]",
         "passivity_constraints": {
             "K_z": 0.0,
             "alpha_bounds": [PassiveMLPAdmittancePolicy.ALPHA_MIN, PassiveMLPAdmittancePolicy.ALPHA_MAX],
@@ -1110,6 +1286,14 @@ def train_and_evaluate(
             "trials_B": lag_fixed,
             "trials_C_RL": lag_rl,
         },
+        "rim_collision_and_roll_n30": {
+            "legacy_B_no_rim_old_rx": agg_rim_legacy,
+            "fixed_B": agg_rim_fixed,
+            "passive_mlp_C_RL": agg_rim_rl,
+            "trials_legacy_B": rim_legacy_b,
+            "trials_B": rim_fixed,
+            "trials_C_RL": rim_rl,
+        },
     }
 
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
@@ -1135,6 +1319,12 @@ def train_and_evaluate(
     print(
         f"REAL-LAG (0.18-0.28s,32-100Hz,Rx/Rz) N={eval_trials}: B={agg_lag_fixed['success']}/{agg_lag_fixed['n']} Mz={agg_lag_fixed['mean_peak_mz_nm']}Nm flips={agg_lag_fixed['total_mz_sign_flips']} Mraw={agg_lag_fixed['mean_peak_m_raw_nm']}Nm"
         f" | C_RL={agg_lag_rl['success']}/{agg_lag_rl['n']} Mz={agg_lag_rl['mean_peak_mz_nm']}Nm flips={agg_lag_rl['total_mz_sign_flips']} Mraw={agg_lag_rl['mean_peak_m_raw_nm']}Nm"
+    )
+    print(
+        f"RIM+ROLL (dy+-7mm,droll+-1.5deg,lag) N={eval_trials}: "
+        f"legacy_B={agg_rim_legacy['success']}/{agg_rim_legacy['n']} (roll={agg_rim_legacy['mean_end_roll_err_deg']}deg Mx={agg_rim_legacy['mean_peak_mx_nm']}Nm) | "
+        f"B_v4={agg_rim_fixed['success']}/{agg_rim_fixed['n']} (roll={agg_rim_fixed['mean_end_roll_err_deg']}deg Mx={agg_rim_fixed['mean_peak_mx_nm']}Nm Mraw={agg_rim_fixed['mean_peak_m_raw_nm']}Nm) | "
+        f"C_RL_v4={agg_rim_rl['success']}/{agg_rim_rl['n']} (roll={agg_rim_rl['mean_end_roll_err_deg']}deg Mx={agg_rim_rl['mean_peak_mx_nm']}Nm Mraw={agg_rim_rl['mean_peak_m_raw_nm']}Nm)"
     )
     return report
 
@@ -1278,7 +1468,7 @@ def optimize_baseline_b(workers: int = 24, generations: int = 16, pop_size: int 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Train & evaluate 24-core 3-seed Passive MLP Variable-Damping RL v3 (Ch. 5.5)")
+    ap = argparse.ArgumentParser(description="Train & evaluate 24-core 3-seed Passive MLP Variable-Damping RL v4 (Ch. 5.5)")
     ap.add_argument("--reproduce-lag-pingpong", action="store_true", help="Reproduce real 0.25s lag + 32Hz Mz<->Rz ping-pong")
     ap.add_argument("--optimize-baseline-b", action="store_true", help="Optimize fixed-param analytical baseline B on 24 cores")
     ap.add_argument("--generations", type=int, default=45)

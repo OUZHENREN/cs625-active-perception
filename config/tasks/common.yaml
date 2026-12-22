@@ -885,15 +885,28 @@ insert_admittance:
   contact_slow_moment_nm: 1.5
   deep_slow_depth_mm: 370.0
   straighten_duration_s: 12.0    # 槽底绕双滚轮轴纯转正时长 (s)
-  # 真机 6-DOF 导纳参数（同步 24 核实滞后 MuJoCo 优化 B 旋转/刚度解，保留实机惯量平动过阻尼裕度）
+  # 真机 6-DOF 导纳参数（同步 24 核实滞后优化 B + 独立底部滚轮轴 Rx 柔顺调平；K_z = 0 严格保持无源轴向追踪）
   B_xyz: [2000.0, 2000.0, 726.9]
   K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
-  B_rx: 210.6
-  K_rx: 36.3
+  B_rx: 175.0                    # 独立底部滚轮轴滚转阻尼（兼顾槽底调平速度与 τ=0.25 s 滞后相位裕度）
+  K_rx: 3.0                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
+  max_corr_rx_deg: 2.0           # 放宽至 ±2.0° 覆盖 ±1.5° 抓持滚转偏斜
   B_ry: 60.0
   K_ry: 7.2
   B_rz: 242.9
   K_rz: 20.4
+  # 入口槽口顶面碰触主动避让与横移找正（RIM_SEARCH；复现 182245 在 64.5 mm 撞顶面飙力场景）
+  rim_search_enabled: true
+  rim_search_max_depth_mm: 145.0 # 覆盖 Y 顶沿（25–75 mm）与 X 前后沿（120–145 mm）
+  rim_search_fz_trigger_n: 10.0  # 连续 2 帧 |Fz| > 10 N 立刻触发上抬卸力
+  rim_search_lift_mm: 4.0        # 上抬 4 mm 彻底卸力（同步冻结回退 e_rx，绝不在顶面歪斜工件）
+  rim_search_step_mm: 2.0        # 按 Y=-sign(Mx)/Fy、X=+sign(Fx) 每次横移 2 mm
+  rim_search_max_x_mm: 10.0      # 累计 X 找正限幅 ±10 mm
+  rim_search_max_y_mm: 8.0       # 累计 Y 找正限幅 ±8 mm
+  rim_search_max_attempts: 4     # 最多试探 4 次，仍顶住则安全中止
+  # 槽底防单角提前触底调平门（depth >= 430 mm 且 Fz >= 13 N 同时 |Mx| > 3.5 N·m 先调平再落底转正）
+  bottom_level_mx_threshold_nm: 3.5
+  bottom_level_mx_release_nm: 3.0
   deadband_f_n: 2.0
   deadband_m_nm: 0.35
   soft_relief_fx_n: 12.0

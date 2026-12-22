@@ -82,19 +82,21 @@ def test_module1_cog_spline_contact_feed_and_crl_v3():
     d_contact = out_contact.depth_m - out_cruise.depth_m
     assert d_air > d_contact and d_cruise > d_contact
 
-    # 2. C_RL_v3 17->16->5 (373-param) passivity bounds + rate limit + v2 lift compatibility
+    # 2. C_RL_v4 18->16->6 (406-param) passivity bounds + rate limit + v2/v3 lift compatibility
     pol = PassiveMLPAdmittancePolicy()
-    assert pol.param_dim == 373
+    assert pol.param_dim == 406
     pol.reset()
     obs_22 = np.zeros(22, dtype=float)
     act0 = pol(obs_22, dt=0.02)
-    assert len(act0) == 5
-    for a in act0[:4]:
+    assert len(act0) == 6
+    for a in act0[:5]:
         assert PassiveMLPAdmittancePolicy.ALPHA_MIN <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
-    assert PassiveMLPAdmittancePolicy.BETA_MIN <= act0[4] <= PassiveMLPAdmittancePolicy.BETA_MAX
-    # Legacy 308-param vector lifts cleanly to 373-param v3
-    pol_lifted = PassiveMLPAdmittancePolicy(np.zeros(308, dtype=float))
-    assert pol_lifted.weights.shape == (373,)
+    assert PassiveMLPAdmittancePolicy.BETA_MIN <= act0[5] <= PassiveMLPAdmittancePolicy.BETA_MAX
+    # Legacy 308-param (v2) and 373-param (v3) vectors lift cleanly to 406-param v4
+    pol_lifted2 = PassiveMLPAdmittancePolicy(np.zeros(308, dtype=float))
+    assert pol_lifted2.weights.shape == (406,)
+    pol_lifted3 = PassiveMLPAdmittancePolicy(np.zeros(373, dtype=float))
+    assert pol_lifted3.weights.shape == (406,)
 
 
 def test_module1_clean_real_admittance_spline_calibrator_and_retreat():

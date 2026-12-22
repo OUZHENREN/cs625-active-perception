@@ -479,6 +479,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                             "harsh_ood_unknown_floor_n30",
                             "wide_calib_error_n30",
                             "real_hardware_lag_n30",
+                            "rim_collision_and_roll_n30",
                         ):
                             if isinstance(data.get(sub_k), dict):
                                 data[sub_k] = {

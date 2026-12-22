@@ -758,6 +758,17 @@
         if (w.fixed_B) rows.push(["宽标定偏差 ±5.5mm/±2.5° · B", w.fixed_B]);
         if (w.passive_mlp_C_RL) rows.push(["宽标定偏差 ±5.5mm/±2.5° · C_RL", w.passive_mlp_C_RL]);
       }
+      if (d.rl_ablation.real_hardware_lag_n30) {
+        const l = d.rl_ablation.real_hardware_lag_n30;
+        if (l.fixed_B) rows.push(["真机滞后 0.25s/32-100Hz · B", l.fixed_B]);
+        if (l.passive_mlp_C_RL) rows.push(["真机滞后 0.25s/32-100Hz · C_RL", l.passive_mlp_C_RL]);
+      }
+      if (d.rl_ablation.rim_collision_and_roll_n30) {
+        const r = d.rl_ablation.rim_collision_and_roll_n30;
+        if (r.legacy_B_no_rim_old_rx) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · 旧 B", r.legacy_B_no_rim_old_rx]);
+        if (r.fixed_B) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · 新 B", r.fixed_B]);
+        if (r.passive_mlp_C_RL) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · C_RL_v4", r.passive_mlp_C_RL]);
+      }
       if (!rows.length && d.rl_ablation.fixed_damping_baseline && d.rl_ablation.variable_damping_rl) {
         rows.push(["固定导纳阻尼基线 B", d.rl_ablation.fixed_damping_baseline]);
         rows.push(["无源变阻尼 RL 策略 C", d.rl_ablation.variable_damping_rl]);

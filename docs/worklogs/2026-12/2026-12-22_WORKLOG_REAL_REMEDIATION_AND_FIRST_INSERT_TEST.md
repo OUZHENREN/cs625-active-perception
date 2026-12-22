@@ -1,6 +1,6 @@
 # 工作日志：真机首轮柔顺试插、故障深查与全链路七模块深度整改
 
-> 类型：WORKLOG｜日期：2026-12-22｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`）｜硬件：上午完成首轮 `220 mm` 入口试插实测（12:59–13:51），下午完成第二次真机实验推进至 `407 mm`（15:48–19:00），晚间关驱动后离线完成六模块重构、24 核实滞后 `B` 优化与 3 种子 `C_RL_v3` 训练、OpenMP C++17 ICP 与无站位全局 NBV 升级及全量回归测试
+> 类型：WORKLOG｜日期：2026-12-22｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`）｜硬件：上午完成首轮 `220 mm` 入口试插实测（12:59–13:51），下午完成第二次真机实验推进至 `407 mm`（15:48–19:00），晚间至凌晨关驱动后离线完成六模块重构、顶面撞沿 `RIM_SEARCH` + 独立滚轮轴 `Rx` 调平、`C_RL_v4`（406 参数）5×`N=30` 评测及第 4 章 NBV 黄金锥因果量化归档
 
 ## 09:00 阶段 1：真机 125 Hz 力控闭环、C++17 平滑执行器与经验黄金锥主动 NBV 上线
 
@@ -89,8 +89,28 @@
 5. **C++17 重编与全量验证**：
    - 重编 `cs625_motion_adapter` 与 `cs625_target_perception`（保持 12 个 ROS 2 功能包），`test_admittance_cpp`（`p50=0.125 µs`）、`test_kwr75_protocol_cpp`（`2.89 ms/100k`）、`test_fast_cad_icp_cpp`（`4.46 ms`）、全部 `pytest` 单元/回归测试、`check_docs.py`、`contract_checks.py` 与 `--dry-run` 全部通过。
 
+## 00:30 阶段 6（跨夜归属 2026-12-22）：`RIM_SEARCH` 顶面找正、独立 `Rx` 滚轮轴调平、`C_RL_v4`（406 参数）与第 4 章 NBV 因果量化（零真机运动）
+
+结合副对话 `b815638b`（第三次真机问答与 `182245` 在 `64.5 mm` 顶面撞沿日志复盘），在不触发任何真机运动的前提下完成四模块升级与全量归档：
+
+1. **模块 1（`RIM_SEARCH` 顶面主动找正 + 独立底部双滚轮轴 `Rx` 调平 + 槽底防单角提前转正门）**：
+   - 在 MuJoCo 中逐项复现 `182245` 顶面撞沿符号（`dy=+7 mm → m_slot_x=+3.53..+7.51 N·m` 对应 `-sign(Mx)=-Y`，与 `182245` 实测完全一致）并暴露出深段 `414–425 mm` 滚轮座台阶（`slot_groove_seat`）在 `±1.4°` 大滚转偏斜下引发 `Rx` 正反馈卡死机理；
+   - 同步更新 `config/tasks/common.yaml`、`sim_mujoco/force_control_core.py`、`src/cs625_motion_adapter/include/cs625_motion_adapter/admittance_math.hpp`（新增 `step_multi6`）与 `scripts/real_roller_admittance_insert.py`：落地 `RIM_SEARCH`（`depth < 145 mm` & 连续 2 帧 `Fz > 10 N` 触发 `4 mm` 上抬卸力 + 回退 `e_rx` 至撞前快照 + 按 `-sign(Mx)/Fy` 与 `+sign(Fx)` 每次横移 `2 mm` 找正，上限 `X ±10 mm / Y ±8 mm`、最多 4 次）、槽底滚轮座台阶防误倾与 `-sign(Mx)` 滑脱、低刚度独立 `Rx` 调平（仿真/C++ `B_rx=165.0, K_rx=3.0`，真机保守 `B_rx=175.0, K_rx=3.0`，`±2.0°`、被动 `Y ±14 mm`）及槽底 `|Mx| > 3.5 N·m` 先调平至 `< 3.0 N·m` 再落底转正门。
+2. **模块 2（`C_RL_v4` `18→16→6` 406 参数无源变阻尼 24 核 3 种子训练与 5×`N=30` 配对 CRN 归档）**：
+   - `sim_mujoco/rl_variable_damping.py` 升级为 `18→16→6`（新增 `v_rx` 输入并将 `alpha_rx` 与 `alpha_rz` 彻底解耦，兼容无损提升旧 `308/373` 参数权重），奖励函数增加 `-peak_mx`、`-mean_deep_roll_err` 与 `-end_roll_err`，新增第 5 套留出集 `rim_collision_and_roll_n30`（`dy ±7 mm, droll ±1.5°, dx ±4.5 mm, τ=0.18–0.28 s, 32–100 Hz`）；
+   - 24 核 3 种子 24 代（`8,640` 训练回合，`3,905.7 s`）产出权威策略 `docs/evidence/thesis_mujoco_benchmarks_20261222/rl_passive_mlp_policy.npz`（`sha256=1717ff0f15493db3`，全 5 套 `passivity_verified=True`，`α∈[0.489, 2.606]`，`|dα/dt|≤4.0/s`，`K_z=0`）：
+     - 前 4 套基准（标准铝槽 / 未知槽底 `±4 mm` / 宽标定误差 / 真机滞后）：`B_v4` 与 `C_RL_v4` 全面达成 **`120/120 (100.0%)`**、末端滚转误差 `0.00°`；真机滞后集 `C_RL_v4` 较 `B_v4` 将峰值 `Fz` 压低 `18.2%`（`26.03→21.28 N`）、`Mx` 压低 `25.6%`（`5.54→4.13 N·m`）、`Mz` 压低 `12.0%`，30 局最大 `|M_raw| = 16.59 N·m`（全低于真机 `17.5 N·m` 保护线）；
+     - 新增第 5 套 `rim_collision_and_roll_n30`：成功率由旧基线 `9/30 (30.0%，roll 0.88°)` 跃升至 **`26/30 (86.7%，roll 0.15°–0.16°)`**；`C_RL_v4` 较 `B_v4` 进一步压低 `Fz -10.3%`、`Fx -18.2%`、`Mx -8.0%`、`Mz -22.4%`、`M_raw -6.6%` 并彻底清零 `M_z` 翻向（`2→0`）。
+3. **模块 3（第 4 章 NBV 黄金锥因果量化基准与真机实测叠加）**：
+   - 新增 `sim_mujoco/benchmarks/run_nbv_causal_quantification.py`，产出 `docs/evidence/thesis_nbv_causal_quantification_20261223/`（JSON + 4 份 CSV + 独立零依赖 4 联 SVG/HTML 曲线 `nbv_causal_curves.html` + `README.md`），覆盖 1D 俯角扫描（`12°–76°`）、2D `(俯角, 距离)` 117 格相图、宽域 `±120 mm / ±35°` 五臂配对 CRN（`N=25`）及 13 组同帧成对真机实测叠加（11 站 + `160831` 黄金锥精拍 + `154944` 锥外丢第 3 面）；
+   - 五臂配对综合可用率（3 面保真 + `real_strict` IK + `<2 mm` 定位）：高俯角反光 `64°` `0.0%` → 低掠射 `18°` `4.0%` → 纯可视面积 `20.0%` → 固定站位表 `44.0%` → **黄金锥 Fisher NBV `80.0%`（位置 `0.61 mm`、偏航 `0.01°`、`<2 mm` 达标 `25/25`、IK `100%`）**；跨 125 次配对仿真，$w_{\mathrm{Al}}$ 与 ICP 误差呈显著负相关（Spearman $\rho=-0.613, p=2.87\times 10^{-14}$）。
+4. **模块 4（C++17 重编、全量回归验收与 Web HMI 热重启）**：
+   - 重编 `cs625_motion_adapter`（保持 12 个 ROS 2 包），3 项 C++17 单测全过（`test_admittance_cpp` p50 `0.118 µs`、`test_kwr75_protocol_cpp` `1.59 ms`、`test_fast_cad_icp_cpp` `4.44 ms`）；
+   - 新增 `test/test_rim_search_and_crl_v4.py` 并修复 `test_remediation_20261222_p2.py` 跨 8 小时 TTL 过期波动；全量 `pytest` **`621 passed`**、`real_roller_admittance_insert.py --sil`（`B` 与 `C_RL_v4`）、`check_docs.py`（217 路径 0 缺失）、`contract_checks.py` 与 `--dry-run` 全部通过；
+   - 更新 `cs625_hmi/server.py` 与 `app.js` 展示全 5 套消融结果并优雅重启空闲 Web 控制台（`http://127.0.0.1:7800`，`--source sim`，零真机驱动拉起）。
+
 ## 下一次真机验证顺序（尚未在物理硬件上复验）
 
 1. 开工拉起驱动与体检：`bash scripts/start_real_stack.sh` → `python3 scripts/ft_health_check.py --interactive-push --wait-s 10`（确认 `~80–125 Hz` 刷新、两段轻推回零通过，同时在 Web HMI 确认离线灰显与上线实时切换正常）；
 2. 空载全流程验证新感知与效率链路：观察 `--early-stop`（工件 1–2 组 / 插槽 1 组早停）、`--rolling-log` 滚动留存、无站位全局拉丝铝 NBV 及 `gripper_init` 跳过与提速后的抓取转运节拍；
-3. 带件 `444.6 mm` 完整插装实测：先跑优化 `B` + 10 节点 $C^2$ 样条（若中途异常即刻用 `retreat_from_insert_trace.py --execute` 安全原路退槽），确认 `407→445 mm` 过底与纯转正落座后，再切换 `C_RL_v3`（`sha256=4556a16d4bb7`）做同工况实机对比并留档论文数据。
+3. 带件 `444.6 mm` 完整插装实测：先跑 `B_v4` + 10 节点 $C^2$ 样条（内置 `RIM_SEARCH` 顶面防撞与独立 `Rx` 滚轮轴调平；若中途异常即刻用 `retreat_from_insert_trace.py --execute` 原路退槽），确认 `407→445 mm` 过底与纯转正落座后，再切换 `C_RL_v4`（`sha256=1717ff0f1549`）做同工况实机对比并留档论文数据。

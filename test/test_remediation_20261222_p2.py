@@ -29,13 +29,25 @@ if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
 
-def test_module1_pure_minus10_pre_insert_and_sil_lag_tracking():
+def test_module1_pure_minus10_pre_insert_and_sil_lag_tracking(monkeypatch):
     import real_roller_admittance_insert as adm_mod
     import run_pick_and_place as rpp
 
-    # 1. Verify pre_insert sits strictly on the -10 deg tool-Z channel extension line (0.0 deg mismatch)
+    # 1. Verify live-derived pre_insert sits strictly on the entry_tilt_deg tool-Z channel extension line (0.0 deg mismatch)
+    #    Use deterministic monkeypatched live slot_origin so this test never flakes when slot_latest.json ages past TTL.
     from scipy.spatial.transform import Rotation as R
 
+    common = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        rpp,
+        "latest_slot_pose",
+        lambda *_a, **_kw: (
+            [float(v) for v in common["slot_origin"]],
+            [float(v) for v in common["slot_origin_q"]],
+            "unit_test_live_slot",
+        ),
+    )
+    entry_tilt_deg = abs(float((common.get("insert_admittance") or {}).get("entry_tilt_deg", 10.0)))
     chain = rpp.reference_insert_chain()
     pre_xyz, pre_q = chain["pre_insert"]
     ins_xyz, _ = chain["insert"]
@@ -43,8 +55,8 @@ def test_module1_pure_minus10_pre_insert_and_sil_lag_tracking():
     axis_norm = delta / np.linalg.norm(delta)
     tool_z = R.from_quat(pre_q).as_matrix()[:, 2]
     axis_align_deg = math.degrees(math.acos(float(np.clip(np.dot(axis_norm, tool_z), -1.0, 1.0))))
-    assert axis_align_deg < 0.05, f"pre_insert->insert axis deviates from -10 deg tool Z by {axis_align_deg:.3f} deg"
-    assert abs(float(np.linalg.norm(delta)) - 0.4446 / math.cos(math.radians(10.0))) < 0.002
+    assert axis_align_deg < 0.05, f"pre_insert->insert axis deviates from -{entry_tilt_deg} deg tool Z by {axis_align_deg:.3f} deg"
+    assert abs(float(np.linalg.norm(delta)) - 0.4446 / math.cos(math.radians(entry_tilt_deg))) < 0.002
 
     # 2. Verify realistic 50%-slider servo-lag SIL reaches TRUE FK 220 mm with 0 mm start jump (rc == 0)
     assert adm_mod.run_sil("B", max_depth_mm=220.0, air_feed_mm_s=5.0, feed_mm_s=3.0) == 0

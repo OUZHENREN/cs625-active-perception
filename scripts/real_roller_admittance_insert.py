@@ -232,17 +232,28 @@ def build_controller(
         B_xyz=(float(b_xyz_raw[0]), float(b_xyz_raw[1]), float(b_xyz_raw[2])),
         K_xyz=(float(k_xyz_raw[0]), float(k_xyz_raw[1]), 0.0),  # K_z = 0 strictly preserved!
         k_lat_zero=False,
-        B_rx=float(adm.get("B_rx", 260.0)),
-        K_rx=float(adm.get("K_rx", 35.0)),
-        B_ry=float(adm.get("B_ry", 75.0)),
-        K_ry=float(adm.get("K_ry", 4.0)),
-        B_rz=float(adm.get("B_rz", 220.0)),
-        K_rz=float(adm.get("K_rz", 30.0)),
+        B_rx=float(adm.get("B_rx", 125.0)),
+        K_rx=float(adm.get("K_rx", 2.0)),
+        max_corr_rx_deg=float(adm.get("max_corr_rx_deg", 2.0)),
+        B_ry=float(adm.get("B_ry", 60.0)),
+        K_ry=float(adm.get("K_ry", 7.2)),
+        B_rz=float(adm.get("B_rz", 242.9)),
+        K_rz=float(adm.get("K_rz", 20.4)),
         deadband_f_n=float(adm.get("deadband_f_n", 2.0)),
         deadband_m_nm=float(adm.get("deadband_m_nm", 0.35)),
         soft_relief_fx_n=float(adm.get("soft_relief_fx_n", 12.0)),
         soft_relief_dm_nm=float(adm.get("soft_relief_dm_nm", 3.5)),
         soft_relief_m_raw_nm=float(adm.get("soft_relief_m_raw_nm", 16.0)),
+        rim_search_enabled=bool(adm.get("rim_search_enabled", True)),
+        rim_search_max_depth_m=float(adm.get("rim_search_max_depth_mm", 145.0)) / 1000.0,
+        rim_search_fz_trigger_n=float(adm.get("rim_search_fz_trigger_n", 10.0)),
+        rim_search_lift_m=float(adm.get("rim_search_lift_mm", 4.0)) / 1000.0,
+        rim_search_step_m=float(adm.get("rim_search_step_mm", 2.0)) / 1000.0,
+        rim_search_max_x_m=float(adm.get("rim_search_max_x_mm", 10.0)) / 1000.0,
+        rim_search_max_y_m=float(adm.get("rim_search_max_y_mm", 8.0)) / 1000.0,
+        rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 4)),
+        bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 3.5)),
+        bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 3.0)),
     )
     policy_fn = None
     spline_tag = f"spline={len(spline_knots)}pts" if spline_knots else "linear"
@@ -274,6 +285,7 @@ def _hmi_state_name(st: ContactState) -> str:
     return {
         ContactState.FREE: "APPROACH",
         ContactState.ENTRY_GUIDE: "ENTRY",
+        ContactState.RIM_SEARCH: "RIM_SEARCH",
         ContactState.WEDGE_SLIDE: "SLIDE",
         ContactState.BOTTOM_CONTACT: "BOTTOM",
         ContactState.Y_RELIEF: "RELAX",
@@ -373,8 +385,8 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
     print(
         f"  result : state={st_text} actual_depth={actual_depth_mm:.1f} mm (cmd={out.depth_m*1000:.1f} mm, "
         f"start_err={start_err_mm:.2f} mm, max_lag={max_lag_mm:.2f} mm, t={sim_steps*dt:.1f} s) "
-        f"tilt={out.tilt_deg:+.2f} deg alpha4={tuple(round(x, 2) for x in out.damping_scales_xy_z_ry_rxz)} "
-        f"beta={out.feed_scale:.2f}"
+        f"tilt={out.tilt_deg:+.2f} deg alpha5={tuple(round(x, 2) for x in out.damping_scales_xy_z_ry_rx_rz)} "
+        f"rim_tries={out.rim_search_attempts} beta={out.feed_scale:.2f}"
     )
     if partial_reached:
         return 0 if abs(actual_depth_mm - max_depth_mm) < 2.0 else 2

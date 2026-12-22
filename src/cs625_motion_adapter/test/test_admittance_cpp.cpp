@@ -226,8 +226,27 @@ int main() {
     double dxm = 0.0, dym = 0.0, tm = 0.0;
     sctrl.eval_nominal_spline(0.225, dxm, dym, tm);
     CS625_REQUIRE(std::abs(dxm - (-0.0043)) < 1e-5 && std::abs(tm - (-9.85)) < 1e-4);
-    auto out_free = sctrl.step_multi(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0, 1.0, 1.0, 1.4, 1.0);
+    auto out_free = sctrl.step_multi6(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0, 1.0, 1.0, 0.7, 1.4, 1.0);
     CS625_REQUIRE(out_free.depth_m > 0.0002);  // Free-air 12 mm/s feed advances smoothly
+
+    // 6d. RIM_SEARCH top-rim impact triggers lift + -sign(Mx) lateral Y shift while freezing e_rx
+    PivotAdmittanceCore rim_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                                 Vec3(1.159, -0.044, 0.310), str_rot);
+    for (int i = 0; i < 40; ++i) rim_ctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+    Vec6 rim_hit; rim_hit << 0.0, 0.0, 15.0, 4.0, 0.0, 0.0;  // +Fz=15N, +Mx=4Nm => shift -Y!
+    auto r1 = rim_ctrl.step(rim_hit, Mat3::Identity(), 0.02, 1.0);
+    auto r2 = rim_ctrl.step(rim_hit, Mat3::Identity(), 0.02, 1.0);
+    CS625_REQUIRE(r2.state == ContactState::RIM_SEARCH);
+    double d_at_hit = r2.depth_m;
+    PivotAdmittanceOutput r_done = r2;
+    for (int i = 0; i < 45; ++i) {
+      r_done = rim_ctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+      if (r_done.state == ContactState::ENTRY_GUIDE) break;
+    }
+    CS625_REQUIRE(r_done.state == ContactState::ENTRY_GUIDE);
+    CS625_REQUIRE(r_done.depth_m < d_at_hit - 0.003);  // Lifted ~4 mm
+    CS625_REQUIRE(r_done.corr_xyz_m.y() < -0.0015);    // Shifted -2 mm in Y away from +Y rim
+    (void)r1;
   }
 
   Vec6 ext; ext << 3.0, -2.5, 4.0, 0.1, 0.6, 0.0;
