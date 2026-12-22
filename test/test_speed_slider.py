@@ -19,13 +19,13 @@ SPEC.loader.exec_module(tool)
 
 
 def test_default_fraction_is_the_verified_value():
-    """2026-11-20：按额定速度算的 14.3% 实测跟不上，默认改用实测可靠的 50%。"""
-    assert tool.DEFAULT_FRACTION == pytest.approx(0.50)
+    """2026-12-22 所有者决定：软件双端已硬锁速度，默认滑块拉至 100% 消除二次折半与伺服滞后。"""
+    assert tool.DEFAULT_FRACTION == pytest.approx(1.00)
 
 
-def test_default_is_far_below_full_slider():
-    """50% 仍显著低于满滑块，失控跳变速度被压掉一半。"""
-    assert tool.DEFAULT_FRACTION < 0.8
+def test_default_is_within_valid_slider_range():
+    """滑块默认值必须在 (0.2, 1.0] 内（太低如 14.3% 会跟不住轨迹）。"""
+    assert tool.DEFAULT_FRACTION <= 1.0
     assert tool.DEFAULT_FRACTION > 0.2      # 太低会跟不住，14.3% 已失败过
 
 

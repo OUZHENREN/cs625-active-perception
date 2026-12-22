@@ -188,7 +188,7 @@
 | 预抓取位口径 | 示教链 = `pose_math.APPROACH_HEIGHT_M` 正上方 150 mm；效率模式 = config `pre_grasp`（= 抓取点 +150 mm 垂直 −10 mm 侧向，`grip_targets` 直接使用它并随实测工件位姿平移） | `scripts/teaching/pose_math.py`、`scripts/run_pick_and_place.py` 的 `grip_targets`、手册第 44 条 |
 | 示教位覆盖率门槛 | **0.95**（测量硬底线 0.90；0.90–0.95 只算"可接受但证据偏弱"，不得登记为示教位） | `scripts/add_station_from_measurement.py --min-coverage`、手册第 38 条 |
 | 新示教位（tier 1） | **10 个**：+27 / +23 / +18 / +13 / 0 / −9 / −19 / −29 / −36 / −44（实测 yaw，覆盖率均 ≥0.95）；旧站位为 tier 2 兜底 | `config/tasks/common.yaml` 的 `workpiece_views` |
-| 速度滑块设置 | 默认设 **50%**（`DEFAULT_FRACTION = 0.50`；实测 14.3% 会落后触发 `PATH_TOLERANCE_VIOLATED`，30%/50%/100% 通过） | `scripts/set_speed_slider.py:46`、手册第 39 条 |
+| 速度滑块设置 | 默认设 **100%**（`DEFAULT_FRACTION = 1.00`，2026-12-22 所有者定：软件双端已硬锁速度，消除 50% 滑块二次折半与 125 Hz 伺服滞后；临时降速用 `--fraction`） | `scripts/set_speed_slider.py:44`、手册第 39 条 |
 
 - （已冻结示教链的插入目标顺序：`slot_reference_verified.json` → `teaching_slot_reference` → R1；**效率主线改以 `common.yaml` 为唯一权威，见 ADR-006**。）
 - 2026-10-22 的插槽固定标定已完全偏离、不可用，不要再当作权威，也不要再在代码或对话里
@@ -248,7 +248,7 @@
 ② 速度与滑块（取代原 0.05 rad/s 与 14.3% 理论换算）：
    execute_assembly_chunks.py 硬上限 MAX_JOINT_SPEED_RAD_S = 0.10 rad/s（安全换位白名单 HARD_MAX_JOINT_SPEED_RAD_S = 0.20 rad/s），
    单段最大角位移 MAX_JOINT_DELTA_RAD = 0.44 rad（25°）；接近工件/插槽用 --max-joint-speed 0.02 rad/s；
-   set_speed_slider.py 默认 DEFAULT_FRACTION = 0.50（50%）。
+   set_speed_slider.py 默认 DEFAULT_FRACTION = 1.00（100%，2026-12-22 所有者定）。
 
 ③ 手眼口径（取代各 reference 的"未验明、差 0.16 m"）：
    2026-11-10 验明：T_base_cam = T_base_tcp @ T_tcp_cam（两姿态 0.19 mm / 0.71 mm，

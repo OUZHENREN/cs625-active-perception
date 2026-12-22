@@ -36,14 +36,11 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_RATED_RAD_S = 2.0943951023931953     # URDF 六轴 velocity 限位（120°/s）
 SERVICE = "/io_and_status_controller/set_speed_slider"
 MIN_FRACTION = 0.01
-# 2026-11-20 21:2x 实测结论：滑块按"额定 120°/s 换算"是不可靠的——
-# 14.3%（推算 17.2°/s）时伺服**跟不上** 5.7°/s 的多关节轨迹，
-# 表现为落后 0.15–0.20 rad → PATH_TOLERANCE_VIOLATED（任务⑪ 连续失败两次）；
-# 30% / 50% / 100% 下同样动作全部 SUCCESSFUL。
-# 说明这台机器滑块的实际基准远低于额定值。因此默认取**实测可靠**的 50%：
-#   · 长行程（−29 站位）与停车位任务在 50% 下均验证通过；
-#   · 失控跳变速度仍只有满滑块的一半。
-DEFAULT_FRACTION = 0.50
+# 2026-12-22 所有者决定：默认设为 100%（DEFAULT_FRACTION = 1.00）。
+# 原因：空载（0.10–0.20 rad/s）、带件（硬锁 0.10 rad/s）与槽内（≤0.035 rad/s）均已由
+# Python/C++17 执行器与 125 Hz 看门狗精确限速；旧 50% 滑块会把轨迹速度再打对折并放大
+# 125 Hz 力控伺服滞后（0.22–0.28 s）。需临时降速时仍可用 --fraction 0.50 覆盖。
+DEFAULT_FRACTION = 1.00
 TRACKING_HEADROOM = 3.0        # 仅用于打印"理论换算"，不作默认值
 
 

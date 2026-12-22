@@ -192,12 +192,19 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/set_payload.py", "--profile", "workpiece"],
         "hint": "切换控制器负载参数为携带工件",
     },
+    "set_speed_100": {
+        "label": "速度滑块 100%",
+        "group": "maint",
+        "moves_robot": False,
+        "cmd": [sys.executable, "scripts/set_speed_slider.py", "--fraction", "1.00"],
+        "hint": "恢复默认 100% 真机速度滑块（由软件限速统一治理）",
+    },
     "set_speed_50": {
         "label": "速度滑块 50%",
         "group": "maint",
         "moves_robot": False,
         "cmd": [sys.executable, "scripts/set_speed_slider.py", "--fraction", "0.50"],
-        "hint": "恢复推荐 50% 真机速度滑块",
+        "hint": "临时下调至 50% 真机速度滑块",
     },
     "set_speed_30": {
         "label": "速度滑块 30%",
