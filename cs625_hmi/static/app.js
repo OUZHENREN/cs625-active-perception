@@ -504,12 +504,50 @@
     }
   }
 
+  const SIM_STAGES_BY_SCOPE = {
+    load: [
+      ["nbv", "主动视角与精测", "感知"],
+      ["grasp", "预抓取与进入", "抓取"],
+      ["grip", "夹爪撑紧", "抓取"],
+      ["transit", "跨桌搬运", "转运"],
+      ["insert", "柔顺插入与转正", "插装"],
+      ["unload", "释放与退出", "收尾"],
+    ],
+    unload: [
+      ["grasp", "槽前就位与入槽", "入槽"],
+      ["grip", "夹爪撑紧与拉拔", "抓取"],
+      ["insert", "倾斜退槽与拔出", "退槽"],
+      ["transit", "跨桌回运", "转运"],
+      ["unload", "放回台面与退出", "收尾"],
+    ],
+    full: [
+      ["nbv", "主动视角与精测", "感知"],
+      ["grasp", "预抓取与夹持", "抓取"],
+      ["transit", "跨桌搬运", "转运"],
+      ["insert", "柔顺插入与转正", "插装"],
+      ["unload", "退槽取出与放回", "取出"],
+    ],
+  };
+
+  function renderSimStageList(scope) {
+    const el = $("#simStageList");
+    if (!el) return;
+    const rows = SIM_STAGES_BY_SCOPE[scope] || SIM_STAGES_BY_SCOPE.load;
+    el.innerHTML = rows
+      .map(
+        ([k, lbl, grp], i) =>
+          `<div class="sim-stage-row" data-sim-stage="${k}"><span class="phase-idx">${String(i + 1).padStart(2, "0")}</span><span>${lbl}</span><span class="phase-grp">${grp}</span></div>`
+      )
+      .join("");
+  }
+
   function syncScopeUi(scope) {
     state.scope = scope;
     const labels = { load: "运行装入演示", unload: "运行取出演示", full: "运行全流程演示" };
     if ($("#btnFsStartDemo")) $("#btnFsStartDemo").textContent = labels[scope] || "运行仿真演示";
     $$("#scopeGroup .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.scope === scope));
     $$("#fsScopeGroup .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.scope === scope));
+    renderSimStageList(scope);
     updateRunButtonLabel();
   }
 
@@ -1517,19 +1555,33 @@
       }
     }
 
-    // Highlight active MuJoCo sim stage in left checklist
+    // Highlight active MuJoCo sim stage (and mark completed earlier stages) in left checklist
     if (state.source === "sim") {
       const phLow = String(t.mission_phase || "").toLowerCase();
       let activeSimKey = "";
-      if (phLow.includes("nbv") || phLow.includes("observe") || phLow.includes("coarse")) activeSimKey = "nbv";
-      else if (phLow.includes("pre_grasp") || phLow.includes("grasp")) activeSimKey = "grasp";
-      else if (phLow.includes("grip")) activeSimKey = "grip";
-      else if (phLow.includes("lift") || phLow.includes("transit") || phLow.includes("staging") || phLow.includes("pre_insert")) activeSimKey = "transit";
-      else if (phLow.includes("insert") || phLow.includes("straighten") || phLow.includes("slide") || phLow.includes("bottom") || phLow.includes("entry")) activeSimKey = "insert";
-      else if (phLow.includes("release") || phLow.includes("withdraw") || phLow.includes("unload") || phLow.startsWith("d")) activeSimKey = "unload";
-      $$("#simStageList .sim-stage-row").forEach((row) => {
-        row.classList.toggle("active", Boolean(activeSimKey && row.dataset.simStage === activeSimKey));
-        row.classList.toggle("done", phLow === "done");
+      if (phLow === "done" || phLow === "idle" || phLow === "stopped") {
+        activeSimKey = "";
+      } else if (state.scope === "unload") {
+        if (phLow.startsWith("d1_") || phLow.startsWith("d2")) activeSimKey = "grasp";
+        else if (phLow.startsWith("d3b") || phLow.startsWith("d3c")) activeSimKey = "grip";
+        else if (phLow.startsWith("d3e") || phLow.startsWith("d4") || phLow.startsWith("d5") || phLow.startsWith("d6a")) activeSimKey = "insert";
+        else if (phLow.startsWith("d6b")) activeSimKey = "transit";
+        else if (phLow.startsWith("d7") || phLow.startsWith("d8") || phLow.startsWith("d9") || phLow.includes("unload")) activeSimKey = "unload";
+      } else if (state.scope === "full" && /^d\d/.test(phLow)) {
+        activeSimKey = "unload";
+      } else {
+        if (phLow.includes("nbv") || phLow.includes("observe") || phLow.includes("measure") || phLow.includes("coarse")) activeSimKey = "nbv";
+        else if (phLow.includes("pre_grasp") || phLow.includes("grasp")) activeSimKey = "grasp";
+        else if (phLow.includes("grip")) activeSimKey = state.scope === "full" ? "grasp" : "grip";
+        else if (phLow.includes("lift") || phLow.includes("transit") || phLow.includes("staging") || phLow.includes("pre_insert")) activeSimKey = "transit";
+        else if (phLow.includes("insert") || phLow.includes("straighten") || phLow.includes("slide") || phLow.includes("bottom") || phLow.includes("entry")) activeSimKey = "insert";
+        else if (phLow.includes("release") || phLow.includes("withdraw") || phLow.includes("unload")) activeSimKey = "unload";
+      }
+      const rows = $$("#simStageList .sim-stage-row");
+      const activeIdx = activeSimKey ? rows.findIndex((r) => r.dataset.simStage === activeSimKey) : -1;
+      rows.forEach((row, idx) => {
+        row.classList.toggle("active", idx === activeIdx);
+        row.classList.toggle("done", phLow === "done" || (activeIdx > 0 && idx < activeIdx));
       });
     }
     const dwBanner = $("#dirtyWorktreeBanner");

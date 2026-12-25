@@ -907,9 +907,9 @@ def run_nbv_episode(
         if animate_views and on_view_step is not None:
             stride = max(1, len(traj) // 45)
             log_move = (
-                f"NBV 规划视角 {view_i + 1}/{max_views} ({best_cand.label})："
-                f"az={best_cand.azimuth_deg:.0f}° el={best_cand.elevation_deg:.0f}° r={best_cand.radius_m:.2f}m"
-                f" | Δ腕={w56_deg:.1f}°"
+                f"NBV 规划视角 {view_i + 1}/{max_views}："
+                f"方位 {best_cand.azimuth_deg:.0f}° · 俯仰 {best_cand.elevation_deg:.0f}° · 距离 {best_cand.radius_m:.2f} m"
+                f" | 腕部转角 {w56_deg:.1f}°"
             )
             first_frame = True
             for k in range(0, len(traj), stride):

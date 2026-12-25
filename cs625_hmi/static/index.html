@@ -123,17 +123,17 @@
                   <option value="default">默认离位 (+45/-35 mm, +18°)</option>
                 </select>
               </div>
-              <label class="check-row" style="margin:0;" title="在 MuJoCo 闭环插装中注入 0.22 s 真实伺服滞后与 32 Hz KWR75 采样">
+              <label class="check-row" style="margin:0;" title="在仿真插装中注入真实伺服滞后与传感器采样延迟">
                 <input type="checkbox" id="chkRealLagMirror" />
-                <span>注入 0.22 s 真机伺服滞后对照</span>
+                <span>模拟真机伺服滞后</span>
               </label>
               <div class="phase-list" id="simStageList">
-                <div class="sim-stage-row" data-sim-stage="nbv"><span class="phase-idx">01</span><span>双相机 6-DOF 主动 NBV</span><span class="phase-grp">感知</span></div>
-                <div class="sim-stage-row" data-sim-stage="grasp"><span class="phase-idx">02</span><span>防保护座避障预抓取</span><span class="phase-grp">抓取</span></div>
-                <div class="sim-stage-row" data-sim-stage="grip"><span class="phase-idx">03</span><span>9.85 kg 外撑形锁夹持</span><span class="phase-grp">抓取</span></div>
-                <div class="sim-stage-row" data-sim-stage="transit"><span class="phase-idx">04</span><span>跨桌避障直飞预插</span><span class="phase-grp">转运</span></div>
-                <div class="sim-stage-row" data-sim-stage="insert"><span class="phase-idx">05</span><span>445 mm 导纳入槽转正</span><span class="phase-grp">插装</span></div>
-                <div class="sim-stage-row" data-sim-stage="unload"><span class="phase-idx">06</span><span>释放撤离 / 取出闭环</span><span class="phase-grp">收尾</span></div>
+                <div class="sim-stage-row" data-sim-stage="nbv"><span class="phase-idx">01</span><span>主动视角与精测</span><span class="phase-grp">感知</span></div>
+                <div class="sim-stage-row" data-sim-stage="grasp"><span class="phase-idx">02</span><span>预抓取与进入</span><span class="phase-grp">抓取</span></div>
+                <div class="sim-stage-row" data-sim-stage="grip"><span class="phase-idx">03</span><span>夹爪撑紧</span><span class="phase-grp">抓取</span></div>
+                <div class="sim-stage-row" data-sim-stage="transit"><span class="phase-idx">04</span><span>跨桌搬运</span><span class="phase-grp">转运</span></div>
+                <div class="sim-stage-row" data-sim-stage="insert"><span class="phase-idx">05</span><span>柔顺插入与转正</span><span class="phase-grp">插装</span></div>
+                <div class="sim-stage-row" data-sim-stage="unload"><span class="phase-idx">06</span><span>释放与退出</span><span class="phase-grp">收尾</span></div>
               </div>
             </div>
 
