@@ -579,6 +579,7 @@
         "#btnRecSelectRemain",
         "#btnRecRestart",
         "#btnRecResetScene",
+        "#btnRecReturnTable",
         "#btnRecRetreatSlot",
         "#btnRecSwitchUnload",
         "#btnRecGoStandby",
@@ -623,10 +624,13 @@
       return;
     }
 
-    // Real ROS 2 mode recovery strip
+    // Real ROS 2 mode recovery strip (stays visible after clearing E-stop so user can complete rehang -> return/resume!)
     const rosInterrupted =
       !busy &&
-      (estop || Boolean(t.proc_stopped_by_user) || (t.proc_last_exit != null && Number(t.proc_last_exit) !== 0));
+      (estop ||
+        Boolean(t.proc_stopped_by_user) ||
+        Boolean(t.ros_recovery_pending) ||
+        (t.proc_last_exit != null && Number(t.proc_last_exit) !== 0));
     if (!rosInterrupted) {
       recBox.classList.add("hidden");
       return;
@@ -636,7 +640,7 @@
     if (carrying) {
       $("#recoveryTitle").textContent = estop ? "带件急停中止（9.85 kg 在爪）" : "带件任务中断（9.85 kg 在爪）";
       $("#recoveryHint").textContent =
-        "严禁从头重跑或初始化夹爪。请先核对安全与重挂外部控制，再【选中剩余续跑】、【沿轨迹退槽】或【切至取出流程】。";
+        "严禁从头重跑或初始化夹爪。核对安全并重挂后，可选【选中剩余续跑】、【沿原轨迹放回桌面】（若在槽内先退槽，落桌后保持夹持不静默松爪）或【沿轨迹退槽】。";
     } else {
       $("#recoveryTitle").textContent = estop ? "真机已急停中止（空载）" : "真机任务已中断（空载）";
       $("#recoveryHint").textContent =
@@ -648,6 +652,7 @@
       $("#btnRecSelectRemain").classList.remove("hidden");
     }
     if (carrying) {
+      $("#btnRecReturnTable").classList.remove("hidden");
       $("#btnRecRetreatSlot").classList.remove("hidden");
       $("#btnRecSwitchUnload").classList.remove("hidden");
     } else {
@@ -877,6 +882,16 @@
         label: "重挂外部控制",
         hint: "示教器切本地或急停/保护停止后对齐控制器记忆并重新挂起 external_control",
         moves_robot: false,
+        confirm_needed: true,
+      });
+    });
+  }
+  if ($("#btnRecReturnTable")) {
+    $("#btnRecReturnTable").addEventListener("click", () => {
+      runMaintenanceAction("return_workpiece_to_table", {
+        label: "沿原轨迹放回桌面",
+        hint: "带件中断后按原搬运轨迹逆向慢速放回工件桌（若在槽内先退槽至 pre_insert；回运 0.05 rad/s、末段落桌 0.025 rad/s+六维力护卫；落桌后默认保持撑爪不静默松爪）",
+        moves_robot: true,
         confirm_needed: true,
       });
     });

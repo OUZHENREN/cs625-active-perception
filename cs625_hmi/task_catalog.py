@@ -229,6 +229,21 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/retreat_from_insert_trace.py", "--execute"],
         "hint": "读取最近一次插装柔顺轨迹逆向平滑退回 pre_insert（含 16.5 N·m / 35 N 实时保护）",
     },
+    "return_workpiece_to_table": {
+        "label": "沿原轨迹放回桌面",
+        "group": "quick",
+        "moves_robot": True,
+        "confirm_needed": True,
+        "cmd": [sys.executable, "scripts/return_workpiece_to_table.py", "--execute"],
+        "hint": "带件中断后按原搬运轨迹逆向慢速放回工件桌（若在槽内先退槽至 pre_insert；回运 0.05 rad/s、末段落桌 0.025 rad/s+六维力护卫；落桌后默认保持撑爪不静默松爪）",
+    },
+    "return_workpiece_to_table_dry": {
+        "label": "放回桌面轨迹预检",
+        "group": "maint",
+        "moves_robot": False,
+        "cmd": [sys.executable, "scripts/return_workpiece_to_table.py", "--dry-run"],
+        "hint": "只读校验最近一次搬运/插槽轨迹连续性与限位（不动真机）",
+    },
     "update_insert_spline_preview": {
         "label": "力控样条反向标定预览",
         "group": "maint",

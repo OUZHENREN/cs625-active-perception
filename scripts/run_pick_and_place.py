@@ -2113,6 +2113,14 @@ class Runner(Node):
                 payload["static_obstacles"] = static_obstacles
             if static_obstacles_until_seg is not None:
                 payload["static_obstacles_until_seg"] = int(static_obstacles_until_seg)
+            # 带件搬运下发前实时落盘关节轨迹，确保中途急停也能沿完全相同的无碰原轨迹安全放回桌面
+            if carrying:
+                try:
+                    from pipeline.carry_trace import append_carry_trace_waypoints, is_load_carry_phase
+                    if is_load_carry_phase(phase):
+                        append_carry_trace_waypoints(phase, [q for seg in segments for q in seg])
+                except Exception:  # noqa: BLE001
+                    pass
             m = _RosString()
             m.data = json.dumps(payload, separators=(",", ":"))
             pub.publish(m)
@@ -2220,6 +2228,18 @@ class Runner(Node):
             # clearances) does not change.
             # 2026-12-19：不再放大 time_scale（原 ×1.6 是为了压 GOAL_TOLERANCE；
             # 端点容差已放宽到 0.02 rad，0.30 rad/s 下无需再放大）。
+
+        # Python 执行器回退路径同步落盘带件轨迹（下发前记录，防止中途停止漏记）
+        if self.world == "real" and _PAYLOAD.get("profile") == "workpiece":
+            try:
+                from pipeline.carry_trace import append_carry_trace_waypoints, is_load_carry_phase
+                if is_load_carry_phase(phase):
+                    _d_ct = json.loads(path.read_text(encoding="utf-8"))
+                    _pts_ct = [[float(v) for v in p["q"][:6]] for p in (_d_ct.get("points") or [])]
+                    if _pts_ct:
+                        append_carry_trace_waypoints(phase, _pts_ct)
+            except Exception:  # noqa: BLE001
+                pass
 
         result = subprocess.run(command, capture_output=True, text=True, timeout=600)
         # The executor already distinguishes its failures with exit codes 2..8; the
@@ -4310,6 +4330,18 @@ def main() -> int:
         # 抓取成功后切带件档、释放成功后切空载档（所有者 2026-12-15 要求接进任务程序）
         if ok and not plan_only and cfg.world == "real" and name in PAYLOAD_SWITCH_PHASES:
             switch_payload(PAYLOAD_SWITCH_PHASES[name])
+            try:
+                from pipeline.carry_trace import mark_carry_trace_released, start_carry_trace
+                if name == "grip":
+                    start_carry_trace(
+                        node.arm_positions(),
+                        grasp_tcp_xyz=current_tcp().tolist(),
+                        scope=getattr(cfg, "scope", "") or args.flow,
+                    )
+                elif name == "release":
+                    mark_carry_trace_released()
+            except Exception:  # noqa: BLE001
+                pass
         record.append({"phase": name, "ok": ok, "detail": detail,
                        "tcp": current_tcp().round(4).tolist(),
                        "plan_only": plan_only})

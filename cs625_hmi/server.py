@@ -108,6 +108,7 @@ class HMIController:
         self._proc_last_label: str = ""
         self._proc_last_err: str = ""
         self._proc_stopped_by_user: bool = False
+        self._ros_recovery_pending: bool = False
         self._proc_seq: int = 0
         self.console_lines: deque[str] = deque(maxlen=300)
         self.events: deque[dict[str, Any]] = deque(maxlen=100)
@@ -300,6 +301,10 @@ class HMIController:
                 self._proc_last_exit = int(code)
                 self._proc_last_label = label
                 self._proc_last_err = err_hint if code != 0 else ""
+                if code != 0:
+                    self._ros_recovery_pending = True
+                elif self.source == "ros2" and not self.estop_active:
+                    self._ros_recovery_pending = False
                 self._proc_seq += 1
                 # Append crisp end-of-run vision summary if measurement JSONs were updated during this run
                 for tag_zh, fname in (("工件", "workpiece_latest.json"), ("插槽", "slot_latest.json")):
@@ -335,6 +340,7 @@ class HMIController:
         with self._proc_lock:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc_stopped_by_user = True
+                self._ros_recovery_pending = True
                 try:
                     os.killpg(os.getpgid(self._proc.pid), signal.SIGINT)
                 except Exception:
@@ -534,6 +540,7 @@ class HMIController:
             "proc_last_label": self._proc_last_label,
             "proc_last_err": self._proc_last_err,
             "proc_stopped_by_user": self._proc_stopped_by_user,
+            "ros_recovery_pending": self._ros_recovery_pending,
             "phase_timings": phase_timings,
             "mission_phase": self.sim.active_phase,
             "ft_limits": dict(self.ft_limits),
@@ -657,6 +664,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
 
     async def api_stop(_req: Request):
         ctrl.estop_active = True
+        if ctrl.source == "ros2":
+            ctrl._ros_recovery_pending = True
         ctrl.hand_guide_armed = False
         ros_stop = ctrl.ros.emergency_stop_robot() if ctrl.source == "ros2" else {"ok": True, "actions": ["sim"]}
         ctrl.sim.stop_full_demo()
