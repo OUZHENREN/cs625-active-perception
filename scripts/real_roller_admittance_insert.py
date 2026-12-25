@@ -590,6 +590,60 @@ def run_real(args) -> int:
     peak_fz = 0.0
     peak_m_raw = 0.0
     trace_samples: list[dict[str, Any]] = []
+    CALIB_TRACE_DIR.mkdir(parents=True, exist_ok=True)
+    ts_tag = time.strftime("%Y%m%d_%H%M%S")
+    trace_path = CALIB_TRACE_DIR / f"compliant_insert_{args.controller}_{ts_tag}.json"
+    last_flush_n = 0
+
+    def _flush_insert_trace(state_tag: str, reason_tag: str) -> None:
+        if not trace_samples:
+            return
+        try:
+            payload_tr = {
+                "controller": args.controller,
+                "label": label,
+                "final_state": state_tag,
+                "final_reason": reason_tag,
+                "depth_mm": round(actual_depth_mm, 2),
+                "cmd_depth_mm": round(depth_mm, 2),
+                "max_lag_mm": round(max_lag_mm, 2),
+                "peak_fz_n": round(peak_fz, 2),
+                "peak_m_raw_nm": round(peak_m_raw, 3),
+                "slot_origin": slot_pos.tolist(),
+                "pre_insert": pre_pos.tolist(),
+                "straighten": str_pos.tolist(),
+                "active_spline_knots": [list(k) for k in ctrl.p.nominal_spline_knots],
+                "samples": trace_samples,
+            }
+            tmp_p = trace_path.with_suffix(".tmp")
+            tmp_p.write_text(json.dumps(payload_tr, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_p.replace(trace_path)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[real_admittance] 增量落盘异常: {exc}")
+
+    # Seed initial pre_insert sample (with exact 6-DOF q) BEFORE moving so even immediate abort has a valid origin!
+    fk_init = cs625_fk(latest["q"])
+    trace_samples.append({
+        "t_s": 0.0,
+        "state": "APPROACH",
+        "depth_mm": 0.0,
+        "cmd_depth_mm": 0.0,
+        "lag_mm": 0.0,
+        "tilt_deg": round(tilt_deg, 3),
+        "corr_x_mm": 0.0,
+        "corr_y_mm": 0.0,
+        "corr_z_mm": 0.0,
+        "corr_rx_deg": 0.0,
+        "corr_ry_deg": 0.0,
+        "corr_rz_deg": 0.0,
+        "ext_f_n": [0.0, 0.0, 0.0],
+        "ext_m_nm": [0.0, 0.0, 0.0],
+        "raw_m_norm_nm": round(float(np.linalg.norm(w_tare[3:])), 3),
+        "tcp_pos": [round(float(v), 5) for v in fk_init["T_tcp"][:3, 3]],
+        "q": [round(float(v), 6) for v in latest["q"][:6]],
+    })
+    _flush_insert_trace("RUNNING", "started")
+    last_flush_n = len(trace_samples)
     m_raw_breach = 0
     wrist_cur_breach = 0
     ft_guard_breach = 0
@@ -779,7 +833,12 @@ def run_real(args) -> int:
                     "ext_m_nm": [round(float(v), 3) for v in ext_w[3:]],
                     "raw_m_norm_nm": round(raw_m_norm, 3),
                     "tcp_pos": [round(float(v), 5) for v in fk["T_tcp"][:3, 3]],
+                    "q": [round(float(v), 6) for v in q_live[:6]],
                 })
+                # Incremental atomic flush every 0.5 s (10 samples) so SIGKILL/fault never loses the retreat path!
+                if len(trace_samples) - last_flush_n >= 10:
+                    _flush_insert_trace("RUNNING", "live_checkpoint")
+                    last_flush_n = len(trace_samples)
 
             if (now_m - t_pub) >= 0.04:
                 t_pub = now_m
@@ -832,29 +891,8 @@ def run_real(args) -> int:
         )
         print(f"[real_admittance] 恢复 arm_controller: {'OK' if restored else 'FAIL'} ({r_detail})")
         if trace_samples:
-            try:
-                CALIB_TRACE_DIR.mkdir(parents=True, exist_ok=True)
-                ts_tag = time.strftime("%Y%m%d_%H%M%S")
-                trace_path = CALIB_TRACE_DIR / f"compliant_insert_{args.controller}_{ts_tag}.json"
-                trace_path.write_text(json.dumps({
-                    "controller": args.controller,
-                    "label": label,
-                    "final_state": final_state,
-                    "final_reason": final_reason,
-                    "depth_mm": round(actual_depth_mm, 2),
-                    "cmd_depth_mm": round(depth_mm, 2),
-                    "max_lag_mm": round(max_lag_mm, 2),
-                    "peak_fz_n": round(peak_fz, 2),
-                    "peak_m_raw_nm": round(peak_m_raw, 3),
-                    "slot_origin": slot_pos.tolist(),
-                    "pre_insert": pre_pos.tolist(),
-                    "straighten": str_pos.tolist(),
-                    "active_spline_knots": [list(k) for k in ctrl.p.nominal_spline_knots],
-                    "samples": trace_samples,
-                }, ensure_ascii=False, indent=2), encoding="utf-8")
-                print(f"[real_admittance] 柔顺轨迹已存档（供反向标定）：{trace_path}")
-            except Exception as exc:
-                print(f"[real_admittance] 轨迹落盘异常: {exc}")
+            _flush_insert_trace(final_state, final_reason)
+            print(f"[real_admittance] 柔顺轨迹已存档（供精确关节退槽与反向标定）：{trace_path}")
         node.destroy_node()
         rclpy.shutdown()
 

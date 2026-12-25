@@ -156,3 +156,72 @@ def test_hmi_registers_return_workpiece_to_table_safely():
         assert client.post("/api/reset_estop").status_code == 200
         st = client.get("/api/state").json()
         assert st["estop_active"] is False and st["ros_recovery_pending"] is True
+
+
+def test_continuous_segment_projection_mid_sparse_transit(tmp_path):
+    """E-stop right in the middle of two sparse MoveIt waypoints (> 80 mm apart) must still match cleanly."""
+    tp = tmp_path / "sparse_carry.json"
+    q0 = np.radians([40.0, -96.0, -118.0, -56.0, 90.0, 40.0])
+    q1 = np.radians([22.0, -82.0, -108.0, -80.0, 90.0, 22.0])  # ~18 deg / >200 mm away in a single segment!
+    start_carry_trace(q0, path=tp)
+    append_carry_trace_waypoints("transit", [q0, q1], path=tp)
+    trace = load_carry_trace(path=tp)
+
+    q_mid = 0.5 * (q0 + q1)
+    plan = build_reverse_table_plan(q_mid, trace)
+    assert plan.ok, f"sparse midpoint falsely refused: {plan.reason}"
+    assert plan.joint_continuity_rad < 1e-4
+    assert plan.tcp_continuity_mm < 0.5
+
+
+def test_strict_two_stage_interlocks_and_joint_space_retreat(tmp_path):
+    """Verify carrying interlock, strict BLOCKED_IN_SLOT refusal, and exact 6-DOF joint retreat SIL."""
+    import retreat_from_insert_trace as rfit
+
+    # 1. Empty gripper / unloaded force (< 90 N) MUST block tilted retreat and carrying return
+    ok_f, msg_f = rfit.verify_carrying_workpiece_for_retreat(np.array([0.0, 0.0, -58.0, 0.0, 0.0, 0.0]))
+    assert not ok_f and "EMPTY_LOAD_BLOCK" in msg_f
+    ok_g, msg_g = rfit.verify_carrying_workpiece_for_retreat(np.array([0.0, 0.0, -155.0, 0.0, 0.0, 0.0]), gripper_pos_mm=5.0)
+    assert not ok_g and "EMPTY_GRIPPER_BLOCK" in msg_g
+    ok_c, _ = rfit.verify_carrying_workpiece_for_retreat(np.array([0.0, 0.0, -155.0, 0.0, 0.0, 0.0]), gripper_pos_mm=50.0)
+    assert ok_c is True
+    ok_rf, msg_rf = rwtt.verify_carrying_for_return(np.array([0.0, 0.0, -58.0, 0.0, 0.0, 0.0]))
+    assert not ok_rf and "EMPTY_LOAD_BLOCK" in msg_rf
+
+    # 2. Exact 6-DOF joint-space insert trace (including STRAIGHTEN) -> continuous projection + SIL PASS
+    q_pre = np.radians([2.0, -82.0, -100.0, -88.0, 90.0, 2.0])
+    q_bot = np.radians([2.0, -108.0, -96.0, -66.0, 90.0, 2.0])
+    q_str = np.radians([2.0, -110.0, -92.0, -58.0, 90.0, 2.0])
+    samples = []
+    for k in range(11):
+        qk = q_pre + (q_bot - q_pre) * (k / 10.0)
+        pk = rrai.cs625_fk(qk)["T_tcp"][:3, 3]
+        samples.append({
+            "depth_mm": float(k * 44.0),
+            "tilt_deg": -10.0,
+            "state": "SLIDE",
+            "tcp_pos": [round(float(v), 5) for v in pk],
+            "q": [round(float(v), 6) for v in qk],
+        })
+    for k in range(1, 6):
+        qk = q_bot + (q_str - q_bot) * (k / 5.0)
+        pk = rrai.cs625_fk(qk)["T_tcp"][:3, 3]
+        samples.append({
+            "depth_mm": 444.6,
+            "tilt_deg": -10.0 + 2.0 * k,
+            "state": "STRAIGHTEN",
+            "tcp_pos": [round(float(v), 5) for v in pk],
+            "q": [round(float(v), 6) for v in qk],
+        })
+    ins_p = tmp_path / "compliant_insert_B_test.json"
+    ins_p.write_text(json.dumps({"controller": "B", "final_state": "STRAIGHTEN", "samples": samples}), encoding="utf-8")
+
+    wps = rfit.extract_reverse_waypoints(json.loads(ins_p.read_text(encoding="utf-8")))
+    q_mid_str = 0.5 * (q_bot + q_str)
+    m = rfit.project_onto_reverse_trace(wps, q_live=q_mid_str)
+    assert m["mode"] == "joint" and m["joint_err_rad"] < 1e-4 and m["depth_mm"] > 400.0
+    assert rfit.run_dry_or_sil(ins_p, sil=True) == 0
+
+    # 3. Strict 2-stage: return_workpiece_to_table MUST return BLOCKED_IN_SLOT when inside slot
+    needs, depth_mm, _, ret_msg = rwtt.inspect_slot_retreat_needed(rrai.cs625_fk(q_mid_str)["T_tcp"][:3, 3], ins_p)
+    assert needs is True and "BLOCKED_IN_SLOT" in ret_msg and depth_mm > 400.0

@@ -36,10 +36,117 @@ for p in (str(REPO_ROOT), str(SCRIPTS_DIR)):
 
 import force_admittance_stream as fas  # noqa: E402
 import real_roller_admittance_insert as rrai  # noqa: E402
+from pipeline.carry_trace import load_carry_trace  # noqa: E402
+from pipeline.safety_guards import check_estop_cooldown  # noqa: E402
 from safety_limits import load_joint_limits_rad  # noqa: E402
 
 CALIB_DIR = REPO_ROOT / "runtime" / "calibration"
 JOINTS = fas.JOINTS
+EMPTY_TOOL_MAX_FORCE_N = 90.0
+CARRYING_GRIPPER_MIN_MM = 35.0
+
+
+def verify_carrying_workpiece_for_retreat(
+    w_now: np.ndarray | None,
+    *,
+    gripper_pos_mm: float | None = None,
+) -> tuple[bool, str]:
+    """Physical interlock: refuse 15.75 kg tilted retreat when gripper is empty/already released!
+
+    Tilting an empty gripper (-10 deg) inside an upright seated workpiece handle risks colliding
+    tool0_motor_guard with the workpiece top plate. Empty-gripper extraction must be pure +Z.
+    """
+    if gripper_pos_mm is not None and float(gripper_pos_mm) < CARRYING_GRIPPER_MIN_MM:
+        return (
+            False,
+            f"EMPTY_GRIPPER_BLOCK: 夹爪开度 {float(gripper_pos_mm):.1f} mm < {CARRYING_GRIPPER_MIN_MM:.0f} mm（空载/已松爪），"
+            "禁止执行带件倾斜退槽！若空爪仍在槽内直立扶手里，请仅沿竖直 +Z 慢速退出。",
+        )
+    if w_now is not None and len(w_now) >= 3:
+        f_norm = float(np.linalg.norm(np.asarray(w_now[:3], dtype=float)))
+        if f_norm < EMPTY_TOOL_MAX_FORCE_N:
+            return (
+                False,
+                f"EMPTY_LOAD_BLOCK: KWR75 实测合外力 {f_norm:.1f} N < {EMPTY_TOOL_MAX_FORCE_N:.0f} N（空载 58 N 量级，非 15.75 kg 带件），"
+                "禁止执行带件倾斜退槽！若空爪在槽内请仅沿竖直 +Z 慢速退出。",
+            )
+    return True, "OK"
+
+
+def project_onto_reverse_trace(
+    wps: list[dict[str, Any]],
+    *,
+    q_live: np.ndarray | None = None,
+    tcp_live: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Match live state onto reversed insert waypoints via continuous segment projection.
+
+    Uses exact 6-DOF joint-space segment projection whenever waypoints carry `"q"` and `q_live` is
+    available; otherwise falls back to continuous 3D TCP segment projection for legacy traces.
+    Returns dict with keys: `mode` ("joint"|"tcp"), `start_idx`, `proj_wp`, `joint_err_rad`, `tcp_err_mm`, `depth_mm`.
+    """
+    has_q = (
+        q_live is not None
+        and len(wps) >= 2
+        and all(isinstance(w.get("q"), list) and len(w["q"]) >= 6 for w in wps)
+    )
+    if has_q:
+        ql = np.asarray(q_live[:6], dtype=float)
+        tl = np.asarray(tcp_live, dtype=float) if tcp_live is not None else rrai.cs625_fk(ql)["T_tcp"][:3, 3]
+        best = None
+        for i in range(len(wps) - 1):
+            qa = np.asarray(wps[i]["q"][:6], dtype=float)
+            qb = np.asarray(wps[i + 1]["q"][:6], dtype=float)
+            d = qb - qa
+            denom = float(np.dot(d, d))
+            alpha = float(np.clip(np.dot(ql - qa, d) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
+            qp = qa + alpha * d
+            mdq = float(np.max(np.abs(ql - qp)))
+            tp = rrai.cs625_fk(qp)["T_tcp"][:3, 3]
+            terr_mm = float(np.linalg.norm(tl - tp) * 1000.0)
+            depth_p = (1.0 - alpha) * float(wps[i].get("depth_mm", 0.0)) + alpha * float(wps[i + 1].get("depth_mm", 0.0))
+            if best is None or mdq < best["joint_err_rad"] - 1e-5:
+                wp_proj = dict(wps[i])
+                wp_proj["q"] = [round(float(v), 6) for v in qp]
+                wp_proj["tcp_pos"] = [round(float(v), 5) for v in tp]
+                wp_proj["depth_mm"] = round(depth_p, 2)
+                best = {
+                    "mode": "joint",
+                    "start_idx": i + 1,
+                    "proj_wp": wp_proj,
+                    "joint_err_rad": mdq,
+                    "tcp_err_mm": terr_mm,
+                    "depth_mm": depth_p,
+                }
+        return best  # type: ignore[return-value]
+
+    tl = np.asarray(tcp_live, dtype=float) if tcp_live is not None else rrai.cs625_fk(np.asarray(q_live, dtype=float))["T_tcp"][:3, 3]
+    best = None
+    for i in range(len(wps) - 1):
+        pa = np.asarray(wps[i]["tcp_pos"], dtype=float)
+        pb = np.asarray(wps[i + 1]["tcp_pos"], dtype=float)
+        d = pb - pa
+        denom = float(np.dot(d, d))
+        alpha = float(np.clip(np.dot(tl - pa, d) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
+        pp = pa + alpha * d
+        terr_mm = float(np.linalg.norm(tl - pp) * 1000.0)
+        depth_p = (1.0 - alpha) * float(wps[i].get("depth_mm", 0.0)) + alpha * float(wps[i + 1].get("depth_mm", 0.0))
+        if best is None or terr_mm < best["tcp_err_mm"] - 1e-4:
+            wp_proj = dict(wps[i])
+            wp_proj["tcp_pos"] = [round(float(v), 5) for v in pp]
+            wp_proj["depth_mm"] = round(depth_p, 2)
+            for ang_k in ("tilt_deg", "corr_rx_deg", "corr_rz_deg"):
+                if ang_k in wps[i] and ang_k in wps[i + 1]:
+                    wp_proj[ang_k] = (1.0 - alpha) * float(wps[i][ang_k]) + alpha * float(wps[i + 1][ang_k])
+            best = {
+                "mode": "tcp",
+                "start_idx": i + 1,
+                "proj_wp": wp_proj,
+                "joint_err_rad": 0.0,
+                "tcp_err_mm": terr_mm,
+                "depth_mm": depth_p,
+            }
+    return best  # type: ignore[return-value]
 
 
 def compute_gravity_wrench_sensor(
@@ -147,17 +254,36 @@ def run_dry_or_sil(trace_path: pathlib.Path, *, sil: bool = False, speed_rad_s: 
     print(f"[retreat] 轨迹文件 : {trace_path.name} (controller={trace.get('controller')}, state={trace.get('final_state')})")
     print(f"[retreat] 逆向路径 : 深度 {d_start:.1f} mm → {d_end:.1f} mm | 航点数={len(wps)} | 总弧长={total_mm:.1f} mm | 限速={speed_rad_s:.3f} rad/s")
     if not sil:
+        has_q_all = all(isinstance(w.get("q"), list) and len(w["q"]) >= 6 for w in wps)
+        print(f"[retreat] 回放引擎 : {'精确 6 轴关节倒放 (含实录 q)' if has_q_all else '旧轨迹 TCP+姿态 DLS-IK 兜底'}")
         print("[retreat] dry-run 完成（未触发任何真机运动；加 --execute 执行退槽）")
         return 0
 
-    # SIL verification: track reversed waypoints from deepest pose back to pre_insert using analytical DLS-IK
+    # SIL verification: test exact joint-space replay when `"q"` is present, else analytical DLS-IK
+    has_q_all = all(isinstance(w.get("q"), list) and len(w["q"]) >= 6 for w in wps)
+    dt = 0.008
+    max_dq = min(speed_rad_s, 0.05) * dt
+    if has_q_all:
+        q_cur = np.asarray(wps[0]["q"][:6], dtype=float)
+        max_step_err = 0.0
+        for wp in wps[1:]:
+            q_tgt = np.asarray(wp["q"][:6], dtype=float)
+            for _ in range(400):
+                dq = q_tgt - q_cur
+                if float(np.max(np.abs(dq))) <= 1e-4:
+                    break
+                scale = min(1.0, max_dq / max(1e-9, float(np.max(np.abs(dq)))))
+                q_cur = q_cur + dq * scale
+            max_step_err = max(max_step_err, float(np.linalg.norm(rrai.cs625_fk(q_cur)["T_tcp"][:3, 3] - rrai.cs625_fk(q_tgt)["T_tcp"][:3, 3]) * 1000.0))
+        end_err = float(np.linalg.norm(rrai.cs625_fk(q_cur)["T_tcp"][:3, 3] - rrai.cs625_fk(np.asarray(wps[-1]["q"][:6], dtype=float))["T_tcp"][:3, 3]) * 1000.0)
+        print(f"[retreat SIL] PASS (精确关节倒放): 终态误差={end_err:.3f} mm | 最大航点残差={max_step_err:.3f} mm")
+        return 0 if end_err <= 1.0 else 3
+
     q_cur = np.radians([10.0, -78.0, -92.0, -90.0, 90.0, 10.0])
     p0 = np.asarray(wps[0]["tcp_pos"], dtype=float)
     rot_hold = np.diag([-1.0, 1.0, -1.0])
     for _ in range(100):
         q_cur = rrai.cs625_dls_ik_step(q_cur, p0, rot_hold, max_dq_rad=0.12, damping=0.04, iters=1)
-    dt = 0.008
-    max_dq = min(speed_rad_s, 0.05) * dt
     max_step_err = 0.0
     for wp in wps[1:]:
         p_tgt = np.asarray(wp["tcp_pos"], dtype=float)
@@ -170,7 +296,7 @@ def run_dry_or_sil(trace_path: pathlib.Path, *, sil: bool = False, speed_rad_s: 
         fk = rrai.cs625_fk(q_cur)
         max_step_err = max(max_step_err, float(np.linalg.norm(fk["T_tcp"][:3, 3] - p_tgt) * 1000.0))
     end_err = float(np.linalg.norm(rrai.cs625_fk(q_cur)["T_tcp"][:3, 3] - np.asarray(wps[-1]["tcp_pos"])) * 1000.0)
-    print(f"[retreat SIL] PASS: 逆向追踪完成 | 终态误差={end_err:.2f} mm | 最大航点残差={max_step_err:.2f} mm")
+    print(f"[retreat SIL] PASS (旧轨迹 TCP-IK): 终态误差={end_err:.2f} mm | 最大航点残差={max_step_err:.2f} mm")
     return 0 if end_err <= 2.0 else 3
 
 
@@ -189,11 +315,24 @@ def run_real_retreat(
     from sensor_msgs.msg import JointState
     from std_msgs.msg import Float64MultiArray
 
+    cd = check_estop_cooldown()
+    if not cd.ok:
+        print(f"SAFETY_BLOCK: {cd.code}: {cd.reason}")
+        return 10
+
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     wps = extract_reverse_waypoints(trace)
     if len(wps) < 2:
         print(f"ABORT: 轨迹 {trace_path.name} 有效航点不足")
         return 2
+
+    # Reject stale insert traces older than the active carry session
+    carry_tr = load_carry_trace()
+    if carry_tr and carry_tr.get("active"):
+        c_ts = float(carry_tr.get("started_ts") or 0.0)
+        if c_ts > 0.0 and trace_path.stat().st_mtime < c_ts - 10.0:
+            print(f"REFUSED: 最新插槽轨迹 {trace_path.name} 早于本次搬运开始时刻，拒绝复用历史旧轨迹退槽")
+            return 4
 
     joint_limits = {name: (lo, hi) for name, lo, hi in load_joint_limits_rad()}
     sig_stop = {"flag": False}
@@ -242,11 +381,20 @@ def run_real_retreat(
     rot_hold = fk0["T_tcp"][:3, :3].copy()
     R_start_ft = fk0["T_ft"][:3, :3].copy()
     w0 = latest["w"].copy()
+
+    # Physical carrying-state interlock: block 15.75 kg tilted retreat if empty/already released!
+    carry_ok, carry_msg = verify_carrying_workpiece_for_retreat(w0)
+    if not carry_ok:
+        print(f"SAFETY_BLOCK: {carry_msg}")
+        node.destroy_node()
+        rclpy.shutdown()
+        return 7
+
     adm_cfg = rrai.load_insert_admittance_config()
     retreat_mass = float(adm_cfg.get("mass_below_ft_workpiece_kg", 15.747))
     retreat_cog = np.array(adm_cfg.get("cog_sensor_workpiece_m", [-0.050, -0.006, 0.083]), dtype=float)
 
-    # Read live slot orientation (fallback I) and live workpiece pitch so retreat unwinds tilt_deg accurately
+    # Read live slot orientation (fallback I) and live workpiece pitch so legacy TCP-IK retreat unwinds accurately
     slot_rot = np.eye(3, dtype=float)
     slot_meas = REPO_ROOT / "runtime" / "measurements" / "slot_latest.json"
     if slot_meas.is_file():
@@ -260,16 +408,31 @@ def run_real_retreat(
     eul_live_deg = SciRot.from_matrix(slot_rot.T @ rot_hold @ rot_str.T).as_euler("xyz", degrees=True)
     rx_live_deg, ry_live_deg, rz_live_deg = float(eul_live_deg[0]), float(eul_live_deg[1]), float(eul_live_deg[2])
 
-    # Locate closest waypoint in reversed trace to current live TCP
-    dists = [float(np.linalg.norm(np.asarray(wp["tcp_pos"]) - tcp0) * 1000.0) for wp in wps]
-    start_idx = int(np.argmin(dists))
-    if dists[start_idx] > 15.0:
-        print(f"ABORT: 当前 TCP 与轨迹最近点相差 {dists[start_idx]:.1f} mm (> 15 mm)，拒绝盲目退槽")
+    # Continuous segment projection onto reversed trace (joint-space exact when "q" present, else TCP)
+    match = project_onto_reverse_trace(wps, q_live=latest["q"], tcp_live=tcp0)
+    use_joint_replay = (match["mode"] == "joint")
+    if match["tcp_err_mm"] > 18.0 or (use_joint_replay and match["joint_err_rad"] > 0.12):
+        print(
+            f"ABORT: 当前位姿偏离插槽轨迹（ΔTCP={match['tcp_err_mm']:.1f} mm / "
+            f"Δq={math.degrees(match['joint_err_rad']):.2f}°，上限 18 mm / 6.9°），拒绝盲目退槽"
+        )
         node.destroy_node()
         rclpy.shutdown()
         return 4
-    active_wps = wps[start_idx:]
-    print(f"[retreat] 起点衔接误差 {dists[start_idx]:.2f} mm，共 {len(active_wps)} 个退槽航点，限速 {speed_rad_s:.3f} rad/s")
+    if float(match["depth_mm"]) <= 5.0:
+        print(
+            f"[retreat] 当前末端已在插槽外 pre_insert 附近（实测深度 {match['depth_mm']:.1f} mm <= 5 mm），"
+            "无需退槽；若仍携带工件，可直接点击【② 沿原轨迹放回桌面】。"
+        )
+        node.destroy_node()
+        rclpy.shutdown()
+        return 0
+    active_wps = [match["proj_wp"]] + wps[int(match["start_idx"]):]
+    print(
+        f"[retreat] 引擎={'精确 6 轴关节倒放' if use_joint_replay else '旧轨迹 TCP-IK'} | "
+        f"起始深度 {match['depth_mm']:.1f} mm | 线段投影误差 {match['tcp_err_mm']:.2f} mm / "
+        f"{math.degrees(match['joint_err_rad']):.2f}° | 航点数={len(active_wps)} | 限速={speed_rad_s:.3f} rad/s"
+    )
 
     q_seed = [float(v) for v in latest["q"]]
     for _ in range(3):
@@ -317,23 +480,33 @@ def run_real_retreat(
                 print(f"[retreat] PROTECT_ABORT: {reason}")
                 break
 
-            p_tgt = np.asarray(active_wps[wp_idx]["tcp_pos"], dtype=float)
             wp_cur = active_wps[wp_idx]
-            d_rx_deg = float(np.clip(float(wp_cur.get("corr_rx_deg", rx_live_deg)) - rx_live_deg, -3.5, 3.5))
-            d_ry_deg = float(np.clip(float(wp_cur.get("tilt_deg", ry_live_deg)) - ry_live_deg, -14.0, 14.0))
-            d_rz_deg = float(np.clip(float(wp_cur.get("corr_rz_deg", rz_live_deg)) - rz_live_deg, -3.5, 3.5))
-            rot_tgt = (
-                slot_rot
-                @ SciRot.from_euler("xyz", [d_rx_deg, d_ry_deg, d_rz_deg], degrees=True).as_matrix()
-                @ slot_rot.T
-            ) @ rot_hold
-            pos_err_mm = float(np.linalg.norm(fk_live["T_tcp"][:3, 3] - p_tgt) * 1000.0)
-            rot_err_deg = float(math.degrees(SciRot.from_matrix(rot_tgt @ fk_live["T_tcp"][:3, :3].T).magnitude()))
-            if pos_err_mm <= 3.0 and rot_err_deg <= 0.8:
-                wp_idx += 1
-                continue
-
-            q_next = rrai.cs625_dls_ik_step(q_cmd_int, p_tgt, rot_tgt, max_dq_rad=max_dq, damping=0.04, iters=2)
+            if use_joint_replay and isinstance(wp_cur.get("q"), list) and len(wp_cur["q"]) >= 6:
+                q_tgt = np.asarray(wp_cur["q"][:6], dtype=float)
+                dq_rem = q_tgt - q_cmd_int
+                max_rem = float(np.max(np.abs(dq_rem)))
+                live_err = float(np.max(np.abs(q_tgt - q_live)))
+                if max_rem <= 0.003 and live_err <= 0.012:
+                    wp_idx += 1
+                    continue
+                scale = min(1.0, max_dq / max(1e-9, max_rem))
+                q_next = q_cmd_int + dq_rem * scale
+            else:
+                p_tgt = np.asarray(wp_cur["tcp_pos"], dtype=float)
+                d_rx_deg = float(np.clip(float(wp_cur.get("corr_rx_deg", rx_live_deg)) - rx_live_deg, -3.5, 3.5))
+                d_ry_deg = float(np.clip(float(wp_cur.get("tilt_deg", ry_live_deg)) - ry_live_deg, -14.0, 14.0))
+                d_rz_deg = float(np.clip(float(wp_cur.get("corr_rz_deg", rz_live_deg)) - rz_live_deg, -3.5, 3.5))
+                rot_tgt = (
+                    slot_rot
+                    @ SciRot.from_euler("xyz", [d_rx_deg, d_ry_deg, d_rz_deg], degrees=True).as_matrix()
+                    @ slot_rot.T
+                ) @ rot_hold
+                pos_err_mm = float(np.linalg.norm(fk_live["T_tcp"][:3, 3] - p_tgt) * 1000.0)
+                rot_err_deg = float(math.degrees(SciRot.from_matrix(rot_tgt @ fk_live["T_tcp"][:3, :3].T).magnitude()))
+                if pos_err_mm <= 3.0 and rot_err_deg <= 0.8:
+                    wp_idx += 1
+                    continue
+                q_next = rrai.cs625_dls_ik_step(q_cmd_int, p_tgt, rot_tgt, max_dq_rad=max_dq, damping=0.04, iters=2)
             q_cmd = q_live + np.clip(q_next - q_live, -0.020, 0.020)
             for idx, jn in enumerate(JOINTS):
                 lo, hi = joint_limits[jn]

@@ -640,7 +640,7 @@
     if (carrying) {
       $("#recoveryTitle").textContent = estop ? "带件急停中止（9.85 kg 在爪）" : "带件任务中断（9.85 kg 在爪）";
       $("#recoveryHint").textContent =
-        "严禁从头重跑或初始化夹爪。核对安全并重挂后，可选【选中剩余续跑】、【沿原轨迹放回桌面】（若在槽内先退槽，落桌后保持夹持不静默松爪）或【沿轨迹退槽】。";
+        "严禁从头重跑或初始化夹爪。核对安全并重挂后按两段规程恢复：① 若在插槽内须先点【① 沿插入轨迹安全退槽】退至 pre_insert 悬停并目视确认脱槽；② 已在槽外再点【② 沿原轨迹放回桌面】（槽内误点自动拦截，落桌保持撑爪不松爪）。";
     } else {
       $("#recoveryTitle").textContent = estop ? "真机已急停中止（空载）" : "真机任务已中断（空载）";
       $("#recoveryHint").textContent =
@@ -889,8 +889,8 @@
   if ($("#btnRecReturnTable")) {
     $("#btnRecReturnTable").addEventListener("click", () => {
       runMaintenanceAction("return_workpiece_to_table", {
-        label: "沿原轨迹放回桌面",
-        hint: "带件中断后按原搬运轨迹逆向慢速放回工件桌（若在槽内先退槽至 pre_insert；回运 0.05 rad/s、末段落桌 0.025 rad/s+六维力护卫；落桌后默认保持撑爪不静默松爪）",
+        label: "② 沿原轨迹放回桌面",
+        hint: "【第 2 步·仅限带件在槽外】沿搬运轨迹连续线段投影慢速落桌（0.05→0.025 rad/s+六维力护卫，落桌保持撑爪）；若仍在槽内自动拦截，须先点【① 沿插入轨迹安全退槽】",
         moves_robot: true,
         confirm_needed: true,
       });
@@ -899,8 +899,8 @@
   if ($("#btnRecRetreatSlot")) {
     $("#btnRecRetreatSlot").addEventListener("click", () => {
       runMaintenanceAction("retreat_from_insert_trace", {
-        label: "沿插入轨迹安全退槽",
-        hint: "读取最近一次插装柔顺轨迹逆向平滑退回 pre_insert（含 16.5 N·m / 35 N 实时保护）",
+        label: "① 沿插入轨迹安全退槽",
+        hint: "【第 1 步·仅限带件在槽内】按实录 6 轴关节轨迹精确倒放退回 pre_insert 悬停（含 16.5 N·m / 35 N 保护与带件物理互锁）",
         moves_robot: true,
         confirm_needed: true,
       });

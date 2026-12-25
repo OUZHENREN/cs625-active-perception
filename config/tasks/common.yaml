@@ -359,24 +359,30 @@ j4_park_pose:
 
 # 2026-12-25 力学实算定案：过年/长期（数周~1个月）断电停机位（兼顾 KWR75 零偏心蠕变与维修后 J4 抱闸防下坠）
 long_term_park_pose:
-  recorded_at: "2026-12-25T12:30"
+  recorded_at: "2026-12-25T14:30"
   joints_deg:
-  - 35.0       # shoulder_pan_joint
-  - -95.0      # shoulder_lift_joint
-  - -150.0     # elbow_joint
-  - -25.0      # wrist_1_joint
+  - 90.0       # shoulder_pan_joint
+  - -105.0     # shoulder_lift_joint
+  - -148.0     # elbow_joint
+  - -17.0      # wrist_1_joint
   - 90.0       # wrist_2_joint
-  - 35.0       # wrist_3_joint
+  - 90.0       # wrist_3_joint
   tcp:
-  - 0.4720
-  - 0.1520
-  - 0.1870
+  - 0.1711
+  - 0.5348
+  - 0.1331
+  table: workpiece_table
+  clearance_above_table_mm: 107.8
+  slot_clearance_mm: 785.0
   kwr75_static_moment_nm: 0.24
   kwr75_axis_tilt_deg: 0.0
-  j4_static_torque_free_nm: 12.66
+  j2_static_torque_nm: 102.6
+  j3_static_torque_nm: 43.3
+  j4_static_torque_free_nm: 12.50
   self_clearance_mm: 94.7
-  note: 长期断电首选（竖直软垫卸荷位）：KWR75 轴线严格竖直 0°、弯矩仅 0.24 N·m（1.3% 满程，零应变片蠕变）；
-    下方垫 15–16 cm 软海绵/发泡缓冲块承重后 J4 与 KWR75 双卸荷，即便 J4 抱闸松脱也直接托底零冲击。
+  note: 长期断电首选（木桌上方竖直需垫块卸荷位）：位于 workpiece_table 平坦木桌正中上方（距前缘 130 mm、离插槽 785 mm），
+    KWR75 轴线严格竖直 0°、弯矩仅 0.24 N·m（1.3% 满程），收肘后 J3 抱闸静矩较铝桌方案低 35.5%（43.3 N·m）；
+    夹爪最底端距木桌 107.8 mm（适配约 10 cm 软海绵/木块，现场垫块高度微调可用 --pad-height-cm <cm> 或垫软海绵找平）。
 
 # 免垫块悬空长期断电折中位（现场不便放支撑块时一键切换 --profile suspended）
 long_term_suspended_pose:

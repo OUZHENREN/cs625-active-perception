@@ -234,16 +234,27 @@ def build_reverse_table_plan(
     grasp_tcp = rrai.cs625_fk(grasp_q)["T_tcp"][:3, 3]
     now_tcp = rrai.cs625_fk(q_now)["T_tcp"][:3, 3]
 
-    # Match live joint state against trace (minimizing max single-joint diff; tie-break toward deeper progress)
-    best_idx = 0
+    # Continuous joint-space segment projection: stopping ANYWHERE between two sparse MoveIt
+    # waypoints projects smoothly onto segment [q_k, q_{k+1}] instead of falsely failing continuity!
+    best_seg_k = 0
+    best_proj_q = q_list[0].copy()
     best_max_dq = float("inf")
-    for idx, qk in enumerate(q_list):
-        mdq = float(np.max(np.abs(q_now - qk)))
-        if mdq < best_max_dq - 1e-4 or (abs(mdq - best_max_dq) <= 1e-4 and idx > best_idx):
+    for idx in range(len(q_list) - 1):
+        qa = q_list[idx]
+        qb = q_list[idx + 1]
+        d = qb - qa
+        denom = float(np.dot(d, d))
+        alpha = float(np.clip(np.dot(q_now - qa, d) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
+        qp = qa + alpha * d
+        mdq = float(np.max(np.abs(q_now - qp)))
+        # Tie-break toward deeper progress along the trace
+        if mdq < best_max_dq - 1e-4 or (abs(mdq - best_max_dq) <= 1e-4 and idx > best_seg_k):
             best_max_dq = mdq
-            best_idx = idx
+            best_seg_k = idx
+            best_proj_q = qp
 
-    matched_tcp = rrai.cs625_fk(q_list[best_idx])["T_tcp"][:3, 3]
+    best_idx = best_seg_k
+    matched_tcp = rrai.cs625_fk(best_proj_q)["T_tcp"][:3, 3]
     tcp_err_mm = float(np.linalg.norm(now_tcp - matched_tcp) * 1000.0)
 
     if best_max_dq > float(max_joint_continuity_rad) or tcp_err_mm > float(max_tcp_continuity_mm):
@@ -257,9 +268,11 @@ def build_reverse_table_plan(
             tcp_continuity_mm=round(tcp_err_mm, 2),
         )
 
-    # Build continuous reversed backbone starting from EXACT live q_now down to EXACT grasp_q
+    # Build continuous reversed backbone: exact live q_now -> projected point on segment -> q_k .. q_0 -> grasp_q
     rev_q: list[np.ndarray] = [q_now]
-    for k in range(best_idx, -1, -1):
+    if float(np.max(np.abs(best_proj_q - rev_q[-1]))) >= 1e-4:
+        rev_q.append(best_proj_q)
+    for k in range(best_seg_k, -1, -1):
         qk = q_list[k]
         if float(np.max(np.abs(qk - rev_q[-1]))) >= 1e-4:
             rev_q.append(qk)

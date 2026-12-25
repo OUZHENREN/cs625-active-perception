@@ -204,8 +204,8 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 | 名称 | 配置键 / 来源 | 运行口径 |
 |---|---|---|
 | **常驻双桌待机位** `standby_dual_table` | `common.yaml:observe.standby_dual_table` | 关节真值 `[35, -55, -115, -70, 115, 75]°`（`TCP=[0.3836, 0.1855, 0.8574] m`，实测自间隙 `83.3 mm`，覆盖真实 3/4 木桌 `80.4%`，16.48° 顶置零遮挡 `+60.4 px`，KWR75 `2.34 N·m`） |
-| **长期停机位（垫木支撑）** `long_term_park_pose` | `common.yaml:long_term_park_pose` | 关节真值 `[35, -95, -150, -25, 90, 35]°`；低臂长、高自间隙，断电后配合垫木卸除 J4 抱闸与 KWR75 蠕变载荷 |
-| **长期悬空停机位** `long_term_park_suspended_pose` | `common.yaml:long_term_park_suspended_pose` | 关节真值 `[35, -80, -135, -75, 90, 35]°`；无垫木悬空长停，J4 力臂最小化 |
+| **长期停机位（木桌需垫块）** `long_term_park_pose` | `common.yaml:long_term_park_pose` | 关节真值 `[90, -105, -148, -17, 90, 90]°`；位于平坦木桌正中上方（离插槽 `785 mm`、收肘 J3 抱闸 `43.3 N·m`、KWR75 `0° / 0.24 N·m`、夹爪底距木桌 `107.8 mm`，适配约 10 cm 软海绵/木块并支持 `--pad-height-cm` 微调） |
+| **长期悬空停机位（免垫块）** `long_term_suspended_pose` | `common.yaml:long_term_suspended_pose` | 关节真值 `[35, -80, -135, -75, 90, 35]°`；不便放垫块时的长期断电折中位（`\|τ_J4\|=6.48 N·m`、KWR75 `1.66 N·m`） |
 | **旧停车位** `j4_park_pose` | `common.yaml:j4_park_pose` | 关节真值 `[34.29, −69.94, −148.29, −80.53, 104.75, 78.41]°`；历史 J4 重力中性兼容档 |
 | **末端工具安装位** `tool_install_pose` | `common.yaml:tool_install_pose` | 关节模式（`tool_install` 分区），法兰 Z 竖直向下 |
 | **易拆装位** `tool_change_pose` | `common.yaml:tool_change_pose` | 关节真值 `[−2.69, −101.78, −120.65, −43.84, 90.00, 140.70]°` |

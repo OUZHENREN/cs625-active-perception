@@ -51,3 +51,12 @@
   4. **C++17 NBV 求解器陈旧种子**：更新 `fast_nbv_solver.hpp` 首位种子至新 `standby_dual_table` 并新增左桌 `J1>110°` 种子，重编 `cs625_target_perception` 并通过 `test_fast_cad_icp_cpp` 与 `test_admittance_cpp`。
   5. **HMI 初始遥测姿态滞后**：同步 `cs625_hmi/sim_runtime.py` 初始关节角与 TCP 坐标至 `[35, -55, -115, -70, 115, 75]°`。
   6. **权威文档与日志同步**：对齐 `docs/agent_memory.md`、`docs/reference/safety_zones_and_gates.md` 并追加收口日志镜像 Obsidian。
+
+## 14:35 阶段 7：木桌垫块长期停机位重算与严格两段退槽/放回桌面底层加固
+
+- **木桌垫块停机位物理最优重选**：发现三桌重建后原 `long_term_park_pose`（`[35,-95,-150,-25,90,35]°`）悬在三桌间隙上方、下方无桌面放垫块；经 MuJoCo 对比铝桌左前与木桌正中，将 `long_term_park_pose` 更新为木桌上方 **`[90, -105, -148, -17, 90, 90]°`**（`TCP=[0.1711, 0.5348, 0.1331] m`，夹爪底距平坦木桌 **`107.8 mm`** 适配约 10 cm 垫块，收肘 J3 抱闸静矩 `43.3 N·m` 较铝桌轻 `35.5%`，离硬钢插槽 `785 mm`，KWR75 `0° / 0.24 N·m`）；`goto_park_pose.py` 新增 `--pad-height-cm` 支持现场不同高度垫块自动重算，HMI 按钮改为【回长期停机位(需垫块)】与【回长期悬空停机位(免垫块)】清晰对照。
+- **退槽与放回桌面严格两段分工及 4 项硬缺陷加固**：
+  1. `real_roller_admittance_insert.py` 改为首帧+每 `0.5 s` 原子增量落盘 `compliant_insert_*.json`，并写入精确 6 轴实测关节角 `q`（强杀/急停不丢轨迹）；
+  2. `retreat_from_insert_trace.py` 升级为精确 6 轴关节线段投影倒放（旧轨迹自动回退 TCP-IK），补齐急停冷却、陈旧轨迹拒止与 `verify_carrying_workpiece_for_retreat()` 空爪防倾转物理互锁；
+  3. `carry_trace.py` 升级为连续关节线段投影匹配，消除急停在 MoveIt 稀疏航点中段时的误拒；
+  4. `return_workpiece_to_table.py` 与 HMI 按严格两段分工落地：槽内（`depth > 5 mm`）误点【② 沿原轨迹放回桌面】直接返回 `BLOCKED_IN_SLOT`（exit 11）提示先点【① 沿插入轨迹安全退槽】退至 `pre_insert` 目视确认脱槽，再放回桌面。

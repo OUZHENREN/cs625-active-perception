@@ -44,6 +44,15 @@ def test_long_term_and_standby_park_profiles_dry_run():
         )
         assert r.returncode == 0, f"profile={prof} failed: {r.stdout} {r.stderr}"
         assert "dry-run 完成" in r.stdout
+    # Variable pad-block height override (e.g. 13.0 cm block on wooden table) works cleanly offline
+    r_pad = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "goto_park_pose.py"), "--profile", "long_term", "--pad-height-cm", "13.0", "--dry-run"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r_pad.returncode == 0 and "13.0 cm" in r_pad.stdout and "dry-run 完成" in r_pad.stdout
 
 
 def test_slot_clearance_aabb_protects_slot_body_below_pre_insert():
@@ -154,7 +163,7 @@ def test_standby_dual_table_fov_workspace_and_real_overhead_sync():
         ]
         for pname, qd in (
             ("standby", [35, -55, -115, -70, 115, 75]),
-            ("long_term", [35, -95, -150, -25, 90, 35]),
+            ("long_term", [90, -105, -148, -17, 90, 90]),
             ("suspended", [35, -80, -135, -75, 90, 35]),
         ):
             cell.set_arm_joints_immediate(np.radians(qd))
@@ -163,6 +172,13 @@ def test_standby_dual_table_fov_workspace_and_real_overhead_sync():
                 for tg in t_gids for g in tool_gids
             )
             assert min_mm >= 50.0, f"{pname} too close to enlarged real tables: {min_mm:.1f} mm"
+            if pname == "long_term":
+                # Must sit squarely over wooden workpiece_table (~107.8 mm gap for ~10 cm pad block) & far from slot
+                wp_gid = cell.model.geom("workpiece_table").id
+                wp_gap = min(float(mujoco.mj_geomDistance(cell.model, cell.data, wp_gid, g, 1.0, None) * 1000.0) for g in tool_gids)
+                assert 100.0 <= wp_gap <= 116.0, f"long_term wooden-table gap out of 10 cm pad window: {wp_gap:.1f} mm"
+                tcp_lt, _ = cell.get_tcp_pose()
+                assert tables["workpiece_table"]["xy_min"][1] + 0.10 <= tcp_lt[1] <= tables["workpiece_table"]["xy_max"][1] - 0.10
 
         # 6. Asymmetric J1 [-110, +150] synced across common.yaml, safety_limits.py, and C++17 admittance_math.hpp
         lim_l = sl.load_joint_limits_deg(profile="loaded")["shoulder_pan_joint"]

@@ -153,7 +153,7 @@ def record_pose() -> int:
 PROFILE_META = {
     "long_term": (
         "long_term_park_pose",
-        "长期断电首选（竖直软垫卸荷位：KWR75 0° 弯矩 0.24 N·m，建议下方垫 15–16 cm 软海绵/木块托底）",
+        "长期断电首选（木桌上方竖直需垫块位：KWR75 0° 弯矩 0.24 N·m、收肘 J3 抱闸 43.3 N·m、离插槽 785 mm，默认夹爪底距木桌 10.8 cm；垫块高度变动可加 --pad-height-cm）",
     ),
     "suspended": (
         "long_term_suspended_pose",
@@ -168,6 +168,60 @@ PROFILE_META = {
         "旧版 J4 停车位（2026-11-20，|τ_J4|=3.55 N·m、KWR75 弯矩 2.47 N·m）",
     ),
 }
+
+
+def solve_vertical_pad_park_deg(
+    pad_height_cm: float,
+    *,
+    clearance_margin_cm: float = 0.8,
+    base_joints_deg: list[float] | None = None,
+) -> tuple[list[float], float]:
+    """Adjust wooden-table vertical long-term park joints for an arbitrary pad block height (5..22 cm).
+
+    Preserves strictly vertical KWR75 orientation (J2 + J3 + J4 = -270 deg, J5 = 90 deg, J1 = J6 = 90 deg)
+    directly above the open wooden `workpiece_table` (`top_z = -0.10472 m`) with >= 80 mm self-clearance.
+    Returns (joints_deg, achieved_gap_mm).
+    """
+    import numpy as np
+    import real_roller_admittance_insert as rrai
+
+    if not (5.0 <= float(pad_height_cm) <= 22.0):
+        raise SystemExit(f"REFUSED: --pad-height-cm={pad_height_cm} 超出合理范围 [5.0, 22.0] cm")
+    # Load wooden table top_z from config/cell_tables.yaml (fallback -0.10472 m)
+    table_z = -0.10472
+    tables_yaml = REPO / "config" / "cell_tables.yaml"
+    if tables_yaml.is_file():
+        try:
+            tb = yaml.safe_load(tables_yaml.read_text(encoding="utf-8")) or {}
+            table_z = float((tb.get("workpiece_table") or {}).get("top_z", table_z))
+        except Exception:  # noqa: BLE001
+            pass
+    # Empirical offset between cs625_fk TCP_z and MuJoCo lowest tool geom_z at vertical 0° is 130.0 mm
+    target_gap_mm = float(pad_height_cm) * 10.0 + float(clearance_margin_cm) * 10.0
+    target_tcp_z = table_z + (target_gap_mm + 130.0) / 1000.0
+    seed = list(base_joints_deg or [90.0, -105.0, -148.0, -17.0, 90.0, 90.0])
+    j1 = float(seed[0])
+    best: tuple[float, list[float], float] | None = None
+    for j2 in range(-120, -78):
+        for j3 in range(-152, -105):
+            j4 = -270 - j2 - j3
+            if not (-120 <= j4 <= 120):
+                continue
+            qd = [j1, float(j2), float(j3), float(j4), 90.0, j1]
+            if not all(ABSOLUTE_LIMITS_DEG[jn][0] <= v <= ABSOLUTE_LIMITS_DEG[jn][1] for jn, v in zip(JOINT_ORDER, qd)):
+                continue
+            tcp = rrai.cs625_fk(np.radians(qd))["T_tcp"][:3, 3]
+            if not (0.50 <= float(tcp[1]) <= 0.78):
+                continue
+            err_mm = abs((float(tcp[2]) - target_tcp_z) * 1000.0)
+            # Prefer compact elbow (large |J3|) & close to target height
+            cost = err_mm * 3.0 + abs(j3 + 148) * 0.15
+            gap_mm = (float(tcp[2]) - 0.130 - table_z) * 1000.0
+            if best is None or cost < best[0]:
+                best = (cost, qd, gap_mm)
+    if best is None or abs(best[2] - target_gap_mm) > 15.0:
+        raise SystemExit(f"REFUSED: 无法在安全区间内为 {pad_height_cm:.1f} cm 垫块求得竖直木桌停机位")
+    return best[1], round(best[2], 1)
 
 
 def load_profile_spec(profile: str = "long_term") -> tuple[list[float], str]:
@@ -197,6 +251,12 @@ def main(argv: list[str] | None = None) -> int:
         default="long_term",
         help="停机/待命档位：long_term(过年竖直软垫卸荷，默认) | suspended(免垫块悬空) | standby(日常基准位) | j4_legacy(旧J4位)",
     )
+    parser.add_argument(
+        "--pad-height-cm",
+        type=float,
+        default=0.0,
+        help="仅 long_term 档有效：按现场实际垫块高度（cm，如 8.5 / 12.0）自动重算木桌上方竖直停机位（预留 +0.8 cm 塞入余量）",
+    )
     parser.add_argument("--dry-run", action="store_true",
                         help="仅离线打印目标关节角、安全限位校验与物理建议（不依赖 ROS，不动臂）")
     parser.add_argument("--record", action="store_true",
@@ -209,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
         return record_pose()
 
     target, desc = load_profile_spec(args.profile)
+    if args.profile == "long_term" and float(args.pad_height_cm) > 0.0:
+        target, gap_mm = solve_vertical_pad_park_deg(float(args.pad_height_cm), base_joints_deg=target)
+        desc = f"{desc} | 已按实测垫块 {args.pad_height_cm:.1f} cm 重算停机净距={gap_mm:.1f} mm"
     print(f"[park:{args.profile}] {desc}")
     for name, val in zip(JOINT_ORDER, target):
         lo, hi = ABSOLUTE_LIMITS_DEG[name]
@@ -272,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         return 5
     print(f"\n已回到目标位姿 ({args.profile})。")
     if args.profile == "long_term":
-        print("提示：断电前请在夹爪正下方垫好软海绵/木块托底（距底面 2–3 cm 或轻触承重），再关闭机械臂电源。")
+        print("提示：夹爪当前正位于平坦木桌正中上方（默认底端距木桌 10.8 cm），断电前请在夹爪下方塞入约 10 cm 软海绵/木块托底（如垫块略高/矮可垫软海绵找平或用 --pad-height-cm 微调），再关闭电源。")
     return 0
 
 

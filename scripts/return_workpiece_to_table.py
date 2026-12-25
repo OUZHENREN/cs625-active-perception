@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Safe Reverse Return-to-Table Recovery for Interrupted 9.85 kg Carrying Runs.
+"""Safe Reverse Return-to-Table Recovery for Interrupted 9.85 kg Carrying Runs (Strict Stage 2).
 
-Handles BOTH carrying interruption zones on the physical CS625 cell:
-  1. Inside slot (`insert` / `straighten`, depth > 5 mm):
-     First detects proximity (<= 15 mm) to the latest `runtime/calibration/compliant_insert_*.json`
-     trace and executes `retreat_from_insert_trace.run_real_retreat()` at slow 0.04 rad/s with
-     125 Hz gravity-compensated KWR75 protection (`|M_raw| <= 16.5 N·m`, `|ΔF_ext| <= 35 N`)
-     back to `pre_insert` (depth = 0 mm).
-  2. Outside slot (`lift` / `transit` / `staging` / `pre_insert`):
-     Matches live `/joint_states` against the exact carried joint path in
-     `runtime/last_carry_trace.json` (continuity gate <= 0.12 rad / <= 25 mm + loaded joint limits),
-     and replays the reversed collision-free path back to the workpiece table in two speed-graded
-     chunks via `execute_assembly_chunks.py` (`/check_state_validity` + 125 Hz effort/FT watchdogs):
-       - Segment 1 (reverse transit to ~150 mm above table): <= 0.05 rad/s (loaded 45 N·m guard)
-       - Segment 2 (final vertical touchdown to `grasp`):    <= 0.025 rad/s + KWR75 contact guard
+Strict two-stage carrying recovery protocol (owner-approved 2026-12-25):
+  - Stage 1 (inside slot, depth > 5 mm): handled exclusively by `scripts/retreat_from_insert_trace.py`
+    so the operator visually verifies the workpiece has cleanly cleared the slot upper rollers at
+    `pre_insert` before slewing back across the cell. If invoked while still inside the slot, this
+    script REFUSES (`exit 11`, `BLOCKED_IN_SLOT`) and instructs the operator to run Stage 1 first.
+  - Stage 2 (outside slot: `lift` / `transit` / `staging` / `pre_insert`):
+    Verifies live carrying load (KWR75 `|F| >= 90 N`), projects live `/joint_states` continuously
+    onto the recorded joint path segments in `runtime/last_carry_trace.json` (continuity gate
+    <= 0.12 rad / <= 25 mm + loaded joint limits), and replays the reversed collision-free path back
+    to the wooden workpiece table in two speed-graded chunks via `execute_assembly_chunks.py`:
+      - Segment 1 (reverse transit to ~150 mm above table): <= 0.05 rad/s (loaded 45 N·m guard)
+      - Segment 2 (final vertical touchdown to `grasp`):    <= 0.025 rad/s + KWR75 contact guard
 
 Safety contract (AGENTS.md Section 1):
   - Default mode is `--dry-run` (zero motion).
@@ -81,16 +80,16 @@ def inspect_slot_retreat_needed(
     if len(wps) < 2:
         return False, 0.0, float("inf"), "插槽轨迹航点不足"
 
-    dists = [float(np.linalg.norm(tcp_now - np.asarray(w["tcp_pos"], dtype=float)) * 1000.0) for w in wps]
-    best_i = int(np.argmin(dists))
-    best_d_mm = dists[best_i]
-    depth_mm = float(wps[best_i].get("depth_mm", 0.0))
+    match = rfit.project_onto_reverse_trace(wps, tcp_live=tcp_now)
+    best_d_mm = float(match["tcp_err_mm"])
+    depth_mm = float(match["depth_mm"])
     if best_d_mm <= max_dist_mm and depth_mm > min_depth_mm:
         return (
             True,
             depth_mm,
             best_d_mm,
-            f"检测到末端位于插槽内（深度 {depth_mm:.1f} mm，距 {insert_trace_path.name} 仅 {best_d_mm:.1f} mm），将先安全退槽至 pre_insert",
+            f"BLOCKED_IN_SLOT: 检测到末端仍在插槽内部（深度 {depth_mm:.1f} mm，距 {insert_trace_path.name} 仅 {best_d_mm:.1f} mm），"
+            "按严格两段安全规程禁止直接跨桌放回桌面！请先点击【① 沿插入轨迹安全退槽】退至 pre_insert 悬停并目视确认脱出上滚轮，再点击【② 沿原轨迹放回桌面】。",
         )
     return (
         False,
@@ -98,6 +97,19 @@ def inspect_slot_retreat_needed(
         best_d_mm,
         f"末端未处于槽内深段（深度 {depth_mm:.1f} mm，距槽轨迹 {best_d_mm:.1f} mm）",
     )
+
+
+def verify_carrying_for_return(w_now: np.ndarray | None) -> tuple[bool, str]:
+    """Refuse reverse carrying return when live KWR75 reports empty-tool weight (< 90 N)."""
+    if w_now is not None and len(w_now) >= 3:
+        f_norm = float(np.linalg.norm(np.asarray(w_now[:3], dtype=float)))
+        if f_norm < rfit.EMPTY_TOOL_MAX_FORCE_N:
+            return (
+                False,
+                f"EMPTY_LOAD_BLOCK: KWR75 实测合外力 {f_norm:.1f} N < {rfit.EMPTY_TOOL_MAX_FORCE_N:.0f} N（空载态，非 9.85 kg 带件），"
+                "拒绝执行带件放回桌面轨迹！",
+            )
+    return True, "OK"
 
 
 def _read_live_joints_and_wrench(timeout_s: float = 5.0) -> tuple[np.ndarray | None, np.ndarray | None, str]:
@@ -280,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"[return-to-table dry-run] 起点来源 : {src_lbl}")
         print(f"[return-to-table dry-run] 槽内检测 : {ret_msg}")
+        if needs_ret:
+            print(f"REFUSED: {ret_msg}")
+            return 11
         plan = build_reverse_table_plan(
             q_probe,
             trace,
@@ -287,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
             descent_speed_rad_s=args.descent_speed,
             ignore_inactive=bool(args.ignore_inactive),
         )
-        if not plan.ok and not needs_ret:
+        if not plan.ok:
             print(f"REFUSED: {plan.reason}")
             return 2
         if plan.ok:
@@ -311,22 +326,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ABORT: {msg}")
         return 2
 
+    carry_ok, carry_msg = verify_carrying_for_return(w_now)
+    if not carry_ok:
+        print(f"SAFETY_BLOCK: {carry_msg}")
+        return 7
+
     tcp_now = rrai.cs625_fk(q_now)["T_tcp"][:3, 3]
     ins_path = rfit.find_latest_trace(args.insert_trace)
     needs_ret, depth_mm, dist_mm, ret_msg = inspect_slot_retreat_needed(
         tcp_now, ins_path, carry_started_ts=float(trace.get("started_ts") or 0.0)
     )
-    print(f"[return-to-table] 阶段 1 检测: {ret_msg}")
-    if needs_ret and ins_path is not None:
-        print(f"[return-to-table] 执行阶段 1：沿 {ins_path.name} 安全退槽至 pre_insert (v={args.retreat_speed:.3f} rad/s)...")
-        rc_ret = rfit.run_real_retreat(ins_path, speed_rad_s=min(float(args.retreat_speed), 0.05))
-        if rc_ret != 0:
-            print(f"ABORT: 槽内退槽未完成 (rc={rc_ret})，已安全停机，拒绝继续回运")
-            return rc_ret
-        q_now, w_now, msg = _read_live_joints_and_wrench(timeout_s=5.0)
-        if q_now is None:
-            print(f"ABORT: 退槽后读取关节失败: {msg}")
-            return 2
+    print(f"[return-to-table] 槽内前置安全核验: {ret_msg}")
+    if needs_ret:
+        print(f"REFUSED: {ret_msg}")
+        return 11
 
     plan = build_reverse_table_plan(
         q_now,
