@@ -175,25 +175,26 @@ inline NbvIkResult solve_nbv_ik(
     const std::array<double, 6>& j_max,
     const Vec3& target_center,
     double min_self_clearance_m = 0.020) {
-  static const std::array<std::array<double, 6>, 5> kSeedsDeg = {{
-      {40.0, -65.0, -145.0, 10.0, 92.0, 85.0},   // standby_dual_table
-      {43.1, -57.4, -146.3, 14.3, 92.8, 89.8},   // workpiece_coarse_efficient
-      {35.0, -95.0,  -95.0,-80.0, 90.0, 35.0},   // workpiece mid
-      { 6.8, -87.9,  -91.9,-50.5, 94.4, 91.2},   // baseline
-      {-18.0,-95.0, -105.0,-65.0, 90.0,-15.0},   // slot side
+  static const std::array<std::array<double, 6>, 6> kSeedsDeg = {{
+      { 35.0, -55.0, -115.0, -70.0, 115.0,  75.0},   // standby_dual_table (2026-12-25 3-table sync)
+      {105.0, -95.0, -125.0, -50.0,  90.0, 105.0},   // left-table right-3/4 J1>110 seed
+      { 43.1, -57.4, -146.3,  14.3,  92.8,  89.8},   // workpiece_coarse_efficient
+      { 35.0, -95.0,  -95.0, -80.0,  90.0,  35.0},   // workpiece mid
+      {  6.8, -87.9,  -91.9, -50.5,  94.4,  91.2},   // baseline
+      {-18.0, -95.0, -105.0, -65.0,  90.0, -15.0},   // slot side
   }};
 
-  std::array<std::array<double, 6>, 7> seeds{};
+  std::array<std::array<double, 6>, 8> seeds{};
   seeds[0] = q_ref;
   seeds[1] = q_ref;
   seeds[1][0] = std::clamp(std::atan2(target_tcp_pos.y(), target_tcp_pos.x()), j_min[0] + 0.05, j_max[0] - 0.05);
-  for (int k = 0; k < 5; ++k) {
+  for (int k = 0; k < 6; ++k) {
     for (int j = 0; j < 6; ++j) seeds[k + 2][j] = kSeedsDeg[k][j] * kDeg2Rad;
   }
 
   NbvIkResult best;
   double best_dist = 1e9;
-  for (int si = 0; si < 7; ++si) {
+  for (int si = 0; si < 8; ++si) {
     auto q = seeds[si];
     for (int j = 0; j < 6; ++j) q[j] = std::clamp(q[j], j_min[j], j_max[j]);
 

@@ -110,11 +110,11 @@
 
 | 关节 | `loaded` 带载/常规区间 | `unloaded_observe` 空载观测区间 | 约束要点 |
 |---|---|---|---|
-| J1 肩转 | **−110° … +110°** | **−115° … +115°** | 严禁绕到另一侧换构型 |
+| J1 肩转 | **−110° … +150°** | **−110° … +150°** | 非对称放开 `+J1` 覆盖木桌右侧 3/4 左区，插槽/后侧守死 `−110°` |
 | J2 肩抬 | **−135° … +15°** | **−135° … +15°** | 严禁手臂横伸桌面高度 |
 | J3 肘 | **−160° … −45°** | **−160° … −45°** | 严禁过度折叠或直伸奇异 |
-| J4 腕1 | **−120° … +120°**（硬区 ±160°） | **−155° … +155°** | 配合 20 mm 实体自间隙硬校验 |
-| J5 腕2 | **−120° … +120°**（带载防翻腕） | **−135° … +135°** | SRDF 已移除 `tool0↔wrist_1/2` 盲区 |
+| J4 腕1 | **−120° … +120°**（硬区 ±160°） | **−165° … +165°** | 配合 20 mm 实体自间隙硬校验 |
+| J5 腕2 | **−120° … +120°**（带载防翻腕） | **−150° … +150°** | SRDF 已移除 `tool0↔wrist_1/2` 盲区 |
 | J6 腕3 | **−160° … +160°** | **−165° … +165°** | `\|J6\|>170°` 禁止翻转以防绞线 |
 | 双引擎自间隙 | **≥ 20.0 mm** | **≥ 20.0 mm** | MoveIt SRDF + MuJoCo + C++17 20 点 FK 三重拦阻 |
 
@@ -175,7 +175,8 @@
 | 停车位 ↔ 粗观测位 | 两套位姿之间 **wrist_1 必然差 94°**（停车位就是"只把 J4 转到 −80.5°"设计的）→ 超过 90° 翻转闸。这是所有者设计并批准的标准路径：`goto_workpiece_coarse.py` 与 VS Code 任务 ⑬ 内置 `--allow-flip`，放行时打印六关节表；同分支、单轴、终点安全区间内、轨迹无接触 | `config/tasks/common.yaml` 的 `j4_park_pose`、手册第 57 条 |
 | TCP 位姿口径 | 末端是 **`my_end_effector_link`**（2026-12-05 已随新 URDF 改为夹爪扶手中心 `(-30.5, 0.0, 99.5) mm`，`tool_flange_to_tcp_mm = 99.5`），与装机同步后的 `/tcp_pose_broadcaster/pose` 一致；**`tool0` 位于 KWR75 工具端面（Z=+45 mm）**，不可代替 TCP。工件旋转枢轴独立保留在 `(-46.0, 0.0, 375.5) mm` | `config/tasks/common.yaml`、`docs/reference/frames_and_topics.md`、手册第 50 条 |
 | 效率模式的跑法 | **每次开跑前先把阶段清单列给所有者，确认这次要哪几步**（面板效率页同样可勾选；命令行用 `run_task.py ... --phases a,b,c` 或 `--until x`）。不允许不确认就整条流程跑 | 所有者 2026-11-24 要求；`scripts/run_task.py --phases/--until` |
-| 常驻回位点 `standby_dual_table` | `[40, -65, -145, 10, 92, 85]°`（实测自间隙 94.7 mm），不遮挡顶置 USB 视野、靠近工件桌且与插槽桌行程最短 | `config/tasks/common.yaml:observe.standby_dual_table` |
+| 常驻与长期停机位 | `standby_dual_table = [35, -55, -115, -70, 115, 75]°`（`TCP=[0.3836, 0.1855, 0.8574] m`，覆盖真实 3/4 木桌 `80.4%`，16.48° 顶置零遮挡 `+60.4 px`，自间隙 `83.3 mm`，KWR75 `2.34 N·m`）；长期停机 `long_term = [35, -95, -150, -25, 90, 35]°`、悬空防沉降 `suspended = [35, -80, -135, -75, 90, 35]°` | `config/tasks/common.yaml`、`scripts/goto_park_pose.py` |
+| 三张真实桌台与四窗预规划 | `config/cell_tables.yaml` 为三桌平面尺寸与实测高度（`workpiece -0.10472 / slot -0.03981 / base 0.00000 m`）单一源；`MoveItPrefetcher` 在真机 4 个静止窗并行预规划，C/D 窗免疫带载/卸件弹性挠曲且强制分层关节限位 | `config/cell_tables.yaml`、`scripts/build_sim_world.py`、`scripts/pipeline/moveit_prefetch.py` |
 | 顶置 USB 与主动 NBV | 60 fps `LRCP 1080P` 眼在手外粗定位（C++17 倒角 STL 轮廓 + 走廊 FK 臂体自遮蔽 + 实时 `slot_origin` 订阅）+ C++17 OpenMP 黄金锥 NBV（约 7 ms）与动态 `slot_fine`（约 4 ms）；停用静默跳过 `code=6` 盲拍；收工由 SYSTEM 计划任务 `CS625_OverheadCam_Off` 免 UAC 断电 | `overhead_usb_observer_node.cpp`、`fast_nbv_solver.hpp`、`scripts/overhead_usb_power.sh` |
 | 安全换位段提速 | `SAFE_TRANSIT_PHASES` 白名单（observe:* / baseline / pre_grasp 关节腿 / goto_park_pose / goto_workpiece_coarse）：**`HARD_MAX_JOINT_SPEED_RAD_S = 0.30` rad/s（17.2°/s）、单段执行不自动分段、时间戳地板 0.05 s**；带件搬运与装配段按 `MAX_JOINT_SPEED_RAD_S = 0.20` rad/s（近工件/近插槽严格零圆角 3 mm 直线） | `scripts/execute_assembly_chunks.py`、手册第 55 条 |
 | 一键回粗观测位 | `scripts/goto_workpiece_coarse.py`（VS Code 任务 ⑬）：回 config `observe.workpiece_coarse_efficient`（效率模式起点）；规划走 `plan_pose_ik`，执行走换位白名单；默认只规划，`--execute` 才动臂 | 手册第 55 条 |
@@ -272,4 +273,4 @@
 
 历史条目（§10–§62 等一次性调试记录）见 docs/agent_memory_history.md
 
-**2026-12-25 底层安全闭环与 C++17 重构现行口径**：① MoveIt SRDF 移除 `tool0↔wrist_1/2` 自碰撞盲区，与 MuJoCo 及 C++17 20 点 FK 构成 `≥ 20 mm` 三重自间隙锁，搭配 `loaded` / `unloaded_observe` 分层关节区间；② 物理防掉件硬锁（`safety_guards.py`）覆盖 CLI/HMI/脚本全入口，启动静止时自动做四方负载对账，运行时不一致立即拦停；③ C++17 常驻执行器上线 50 ms 抢占式零速刹停 + 60 s 急停冷却 + 单条多段弧长减速，禁止自动重试；④ 顶置 60 fps USB 粗定位（倒角 STL + 走廊 FK 自遮蔽 + JPEG 直出）联动 7 ms C++17 NBV 与 5 ms C++17 桌平面/PCA+ICP；⑤ 抓前注入实测静态工件碰撞体并走高位单条三段连续减速预抓取，取件后走两锚点直飞与插槽系 `-3.0 mm / -10.5°` 入口精修，退槽直回 `standby_dual_table`；⑥ Web HMI 合并为单一顶栏环境切换与单红急停键，MuJoCo 仿真 `sim_skip_observe: false` 闭环同构。
+**2026-12-25 底层安全闭环、三桌同构与 C++17 重构现行口径**：① MoveIt SRDF 移除 `tool0↔wrist_1/2` 自碰撞盲区，与 MuJoCo 及 C++17 20 点 FK 构成 `≥ 20 mm` 三重自间隙锁；`common.yaml:safety_limits` 非对称放开 `J1 [-110°, +150°]` 覆盖木桌右侧 3/4 全域，空载观测放宽至 `J5 ±150°` / `J4,J6 ±165°`；② 物理防掉件硬锁（`safety_guards.py`）覆盖全入口，启动静止自动四方对账；③ C++17 常驻执行器上线 50 ms 抢占式零速刹停 + 60 s 冷却 + 单条多段弧长减速；④ 三张真实桌台由 `config/cell_tables.yaml` 统一重建（保留实测高度），顶置 60 fps USB 同步真机 `16.48°` 倾角，联动 7 ms C++17 NBV 与 5 ms C++17 桌平面/ICP，配套 4 窗口并行 `MoveItPrefetcher` 冲刺真机 60 s；⑤ 抓前注入实测静态工件碰撞体走高位三级减速预抓取，取件后走四层防擦槽（120 mm 离桌 + 50 mm 槽顶门廊 + 插槽 AABB）直飞 `pre_insert`，退槽直回 `standby_dual_table`；⑥ 4K Web HMI 合并单一顶栏切源、单红急停键、带件逆向回桌与三档停机位，MuJoCo 闭环通过 54/54 边界位姿与 load/unload/full 全流程验证。

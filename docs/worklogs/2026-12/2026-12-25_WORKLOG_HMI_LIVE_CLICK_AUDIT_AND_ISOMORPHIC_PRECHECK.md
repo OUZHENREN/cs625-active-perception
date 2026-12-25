@@ -24,3 +24,30 @@
   - 仿真模式实点【运行 MuJoCo 装入仿真】：`3.5 s` 内 `TCP Z` 由 `0.466 m → 0.764 m`，`NBV 视角 1/3 定位误差 0.62 mm`，三视口同步运动无报错；
   - 切至真机模式：17 项阶段单行 `29 px` 无折行、无旧绿字残影、下拉无截断；实点【运行装入 3D 预演】在 **`521 ms`** 内弹出红字快拒提示（`真机 MoveIt 服务未在线...`）；切回仿真模式反馈自动清零且三视口互异，控制台 `0` JS 报错。
 - **全量回归与规范收口**：跑通 `check_docs.py`、`contract_checks.py` 与全量 pytest（`646 passed, 0 failed, 1 skipped`），镜像工作日志至 Obsidian，并在本地 `main` 规范提交单一干净 commit（未 push），真机脏工作树提醒归零。
+
+## 12:15 阶段 3：真机/仿真全对齐、四层防擦槽、长期停机位与 4K 控制台重构（`f129f77`）
+
+- **单源限速与防傻重拍**：`execute_assembly_chunks.py` 改由 `safety_limits.load_speed_limits()` 读取 `0.20 / 0.30 rad/s` 单源限速；`run_pick_and_place.py` `MEASURE_ATTEMPTS` 收口为 `1`（内层 `measure_object.py` 已有 `3×2` / `2×2` 早停，消除外层 `3×3` 重复拍摄）。
+- **带件四层防擦槽 + 逆向回桌**：`grasp_and_transit.py` 在 `lift → pre_insert` 强制增加 `120 mm` 离桌、`+80 mm` 槽顶门廊（后在阶段 4 优化为 `+50 mm / blend_r=0.03 / 0.12 rad/s`）与 C++17 插槽体 AABB 静障；补齐真机带件中断后的安全逆向放回桌面链路（`d299fff`）与 `long_term` / `suspended` / `standby` 三档停机位（`scripts/goto_park_pose.py`）。
+- **扰动力矩物理重写与 4K 控制台优化**：`sim_runtime.py` `Σ|Δτ|` 改为仅统计非惯性外接触扰动（`transit` 峰值 `< 12 N·m`，消除 200+ N·m 虚高）；4K 控制台将六维力指标与夹爪置顶、明细表默认折叠、视觉页按 65%/35% 突出顶置 USB 视口，并补齐中断续跑/重跑/清屏与全按钮真点验收。
+
+## 13:05 阶段 4：16.48° 顶置实机同构、50 mm 入槽门廊与真机 4 窗口并行预规划（`73f2599`）
+
+- **顶置 USB 1:1 实机对齐**：将 MuJoCo `overhead_usb` 相机参数与 `config/real/overhead_usb_homography.yaml` 实测 `16.48°` 倾角和 `16:9`（`960×540`）画面完全同步，消除仿真俯视与真机视角偏差。
+- **真机 4 窗口并行 MoveIt 预规划**：新增 `scripts/pipeline/moveit_prefetch.py`（独立线程 + 独立只读 ROS 2 节点，Fail-Closed 起动漂移 `≤ 0.015 rad` 与签名校验），在 `measure:workpiece_fine`、`observe:slot_fine`、`grip`、`release` 四个真实静止期并行预规划下阶段轨迹，预计节省真机规划等待 `16–25 s` 冲刺 60 s 周期。
+
+## 13:40 阶段 5：三张真实桌台重建模、非对称 J1 `[-110°, +150°]` 与 54 组边界位姿满贯（`a80228f`）
+
+- **三桌单一源几何重建**：在 `config/cell_tables.yaml` 按真机 `16.48°` 标定实测重建全部三张桌台平面尺寸并严格保留实测顶面高度（`workpiece_table` `2.42×1.10 m, top_z=-0.10472 m`；`slot_table` `1.23×0.84 m, top_z=-0.03981 m`；`robot_base_table` `0.70×0.81 m, top_z=0.00000 m`），经 `scripts/build_sim_world.py` 重生成 SDF / scene YAML，并将 `apply_real_cell_scene.py` 底座桌顶面微调改为叠加式 `+5 mm`。
+- **非对称 J1 放宽与常驻位重选优**：全栈同步 `shoulder_pan_joint [-110°, +150°]` 与 `workspace_bounds.workpiece`（`x: [-0.35, 1.35], y: [-0.02, 1.35]`）覆盖木桌右侧 3/4 全区，同步更新 C++17 `admittance_math.hpp` 与 `overhead_usb_observer_node.cpp` 并重编；重选优 `standby_dual_table = [35, -55, -115, -70, 115, 75]°`（覆盖 3/4 真实木桌 `80.4%`，16.48° 顶置零遮挡 `+60.4 px`，自间隙 `83.3 mm`，KWR75 `2.34 N·m`）。
+- **54 组真机+边界位姿批测**：新增左桌 `J1 > 110°` IK 种子（实测 `dx=-900 mm` 闭环 `66.41 s`），扩充非示教实拍 18 组 + 3/4 桌边界 36 组共 **54/54（100%）** 通过，并在 4K 浏览器完成真点复核。
+
+## 14:08 阶段 6：最终全栈对抗复查与 8 项隐藏缺陷清零
+
+- **复查实测暴露并现场修复的 8 项真实问题**：
+  1. **MuJoCo `scope="full"` 取出段卡滞**：`_run_unload_stage` 原 `d1_staging` 在 `Z=0.558 m` 无 `+10 mm` 工具 X 退让且带 `−8°` 倾角，导致从 `load` 撤爪直转 `unload` 时 `tool0_motor_guard_col` 顶住直立工件顶面（`Z=0.451 m`）卡在 `Z=0.58 m`；改为 `grasp_backoff + 300 mm` 竖直无倾角高位口（保护座净空 `31.6 mm`）垂直下降（`≥12.2 mm`）后横切进槽（`3.96 mm`），并在取出返程同步接入动态障碍高度自抬升，修复后 `load / unload / full` 三模式全部通过。
+  2. **真机预规划窗口 C/D 弹性挠曲误判未命中**：`run_pick_and_place.py` 原把微米级 `here_z` / `here` 哈希进窗口 C/D 目标签名，夹紧/松开 9.85 kg 工件时 `1–3 mm` 弹性回弹会导致必然 `MISS_TARGET_CHANGED`；移除微米级起点哈希（保留 `max_joint_drift_rad=0.015 rad` 硬校验），同时在 `moveit_prefetch.py` 对齐 `MAX_IK_BRANCH_JUMP=2.6` 并接入分层关节限位校验。
+  3. **`config/tasks/full_efficient.yaml` 速度落后**：仍停留在旧版 `velocity_scale=0.05 / transit=0.12`，同步对齐 `load_efficient.yaml` + `unload_efficient.yaml`（`0.35 / 0.045 / 0.20`）。
+  4. **C++17 NBV 求解器陈旧种子**：更新 `fast_nbv_solver.hpp` 首位种子至新 `standby_dual_table` 并新增左桌 `J1>110°` 种子，重编 `cs625_target_perception` 并通过 `test_fast_cad_icp_cpp` 与 `test_admittance_cpp`。
+  5. **HMI 初始遥测姿态滞后**：同步 `cs625_hmi/sim_runtime.py` 初始关节角与 TCP 坐标至 `[35, -55, -115, -70, 115, 75]°`。
+  6. **权威文档与日志同步**：对齐 `docs/agent_memory.md`、`docs/reference/safety_zones_and_gates.md` 并追加收口日志镜像 Obsidian。

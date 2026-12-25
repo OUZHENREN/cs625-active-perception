@@ -67,7 +67,7 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 
 这个白名单决定两件事：
 1. **是否按 25° 自动分段**（在白名单里 → 不分段，一次性执行）；
-2. **是否允许提速到 0.20 rad/s**（在白名单里 → `resolve_speed_cap` 才放行）。
+2. **是否允许提速到 0.30 rad/s**（在白名单里 → `resolve_speed_cap` 才放行）。
 
 | 阶段名 | 用途 | 备注 |
 |---|---|---|
@@ -93,12 +93,12 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 
 | 关节 | `loaded`（带载/常规） | `unloaded_observe`（空载观测） | 说明 |
 |---|---:|---:|---|
-| shoulder_pan | −110° … +110° | −115° … +115° | 严守 J1–J3 防止换构型摆臂 |
+| shoulder_pan | **−110° … +150°** | **−110° … +150°** | 非对称放开 `+J1` 覆盖木桌右侧 3/4 左区，插槽/后侧守死 `−110°` |
 | shoulder_lift | **−135° … +15°** | **−135° … +15°** | 防止横伸压桌 |
 | elbow | **−160° … −45°** | **−160° … −45°** | 防止过度折叠或奇异 |
-| wrist_1 | −120° … +120°（硬限 ±160°） | −155° … +155° | 受 20 mm 实体自间隙与防绞线约束 |
-| wrist_2 | **−120° … +120°** | **−135° … +135°** | 2026-12-25 移除 SRDF `tool0↔wrist_1/2` 盲区 |
-| wrist_3 | −160° … +160° | −165° … +165° | `|J6| > 170°` 禁止翻转 |
+| wrist_1 | −120° … +120°（硬限 ±160°） | **−165° … +165°** | 受 20 mm 实体自间隙与防绞线约束 |
+| wrist_2 | **−120° … +120°** | **−150° … +150°** | 2026-12-25 移除 SRDF `tool0↔wrist_1/2` 盲区 |
+| wrist_3 | −160° … +160° | **−165° … +165°** | `|J6| > 170°` 禁止翻转 |
 | **工具—臂体最小自间隙** | **≥ 20.0 mm** | **≥ 20.0 mm** | `common.yaml:safety_limits.min_self_clearance_mm`；C++17 20 点 FK（`<3 µs`）与 MuJoCo 共同把关 |
 
 **单一权威**：`config/tasks/common.yaml:safety_limits`，由 `scripts/safety_limits.py`（`profile="loaded"|"unloaded_observe"`）与 `admittance_math.hpp`（`SafetyProfile`）统一读取。
@@ -203,8 +203,10 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 
 | 名称 | 配置键 / 来源 | 运行口径 |
 |---|---|---|
-| **常驻双桌待机位** `standby_dual_table` | `common.yaml:observe.standby_dual_table` | 关节真值 `[40, -65, -145, 10, 92, 85]°`（实测自间隙 94.7 mm），不遮挡顶置视野、到工件桌/插槽桌综合行程最短 |
-| **停车位** `j4_park_pose` | `common.yaml:j4_park_pose` | 关节真值 `[34.29, −69.94, −148.29, −80.53, 104.75, 78.41]°`；J4 重力中性 |
+| **常驻双桌待机位** `standby_dual_table` | `common.yaml:observe.standby_dual_table` | 关节真值 `[35, -55, -115, -70, 115, 75]°`（`TCP=[0.3836, 0.1855, 0.8574] m`，实测自间隙 `83.3 mm`，覆盖真实 3/4 木桌 `80.4%`，16.48° 顶置零遮挡 `+60.4 px`，KWR75 `2.34 N·m`） |
+| **长期停机位（垫木支撑）** `long_term_park_pose` | `common.yaml:long_term_park_pose` | 关节真值 `[35, -95, -150, -25, 90, 35]°`；低臂长、高自间隙，断电后配合垫木卸除 J4 抱闸与 KWR75 蠕变载荷 |
+| **长期悬空停机位** `long_term_park_suspended_pose` | `common.yaml:long_term_park_suspended_pose` | 关节真值 `[35, -80, -135, -75, 90, 35]°`；无垫木悬空长停，J4 力臂最小化 |
+| **旧停车位** `j4_park_pose` | `common.yaml:j4_park_pose` | 关节真值 `[34.29, −69.94, −148.29, −80.53, 104.75, 78.41]°`；历史 J4 重力中性兼容档 |
 | **末端工具安装位** `tool_install_pose` | `common.yaml:tool_install_pose` | 关节模式（`tool_install` 分区），法兰 Z 竖直向下 |
 | **易拆装位** `tool_change_pose` | `common.yaml:tool_change_pose` | 关节真值 `[−2.69, −101.78, −120.65, −43.84, 90.00, 140.70]°` |
 | 插槽精观测 `observe.slot_fine` | `common.yaml:observe.slot_fine` | 对应当前 TCP 口径（2026-12-05 同步） |
@@ -218,7 +220,7 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 |---|---|---|
 | 去一个新区 | ① zones（退出码 7） | 加 zone，或临时 `--allow-outside-tcp-box` |
 | 一次走完大行程 | ⑥ 25° 闸 | 让阶段进白名单（仅限纯自由空间），或 `--allow-large-move` |
-| 跑快一点 | ⑤ 速度治理 | 只有白名单阶段能到 0.20 |
+| 跑快一点 | ⑤ 速度治理 | 只有白名单阶段能到 0.30（带件常规上限 0.20） |
 | 摆腕超过 45° | ⑥ 腕限 | `--max-wrist-delta`，但要考虑线缆 |
 | 执行时顶住 | ⑦ 力矩看门狗（退出码 20） | 先查是否真卡住；姿态静态力矩高时改用 `--max-effort-rise` |
 | 下发后不动 | ⑧ robot_task_running | `recover_control.sh` |

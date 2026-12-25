@@ -109,11 +109,11 @@ class MuJoCoSimRuntime:
         self.ft_stats_buf: deque[list[float]] = deque(maxlen=200)
         self.ft_frames: int = 0
 
-        self.joints_deg: list[float] = [40.0, -65.0, -145.0, 10.0, 92.0, 85.0]
+        self.joints_deg: list[float] = [35.0, -55.0, -115.0, -70.0, 115.0, 75.0]
         self.joint_efforts_nm: list[float] = [0.0] * 6
         self.sum_delta_tau_nm: float = 0.0
-        self.tcp_xyz_m: list[float] = [0.4783, 0.1917, 0.6709]
-        self.pivot_xyz_m: list[float] = [0.4783, 0.1917, 0.3949]
+        self.tcp_xyz_m: list[float] = [0.3836, 0.1855, 0.8574]
+        self.pivot_xyz_m: list[float] = [0.3836, 0.1855, 0.5814]
         self._arm_tool_gids: set[int] = set()
         self._workpiece_gids: set[int] = set()
         self._env_gids: set[int] = set()

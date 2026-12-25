@@ -283,3 +283,37 @@ def test_moveit_prefetcher_hit_fail_closed_guards_and_transit_corridor():
     finally:
         pf_err.shutdown()
 
+    # 6. _RosMoveItBackend enforces PickAndPlace branch jump (2.6) & layered joint limits
+    from pipeline.moveit_prefetch import _RosMoveItBackend
+
+    assert _RosMoveItBackend.MAX_IK_BRANCH_JUMP == 2.6
+    be = _RosMoveItBackend()
+    assert be._within_joint_limits([0.61, -0.96, -2.01, -1.22, 2.01, 1.31], safety_profile="unloaded_observe") is True
+    # J5 = 140 deg allowed in unloaded_observe (<=150) but blocked in loaded (<=120)
+    assert be._within_joint_limits([0.61, -0.96, -2.01, -1.22, np.radians(140.0), 1.31], safety_profile="unloaded_observe") is True
+    assert be._within_joint_limits([0.61, -0.96, -2.01, -1.22, np.radians(140.0), 1.31], safety_profile="loaded") is False
+    # J1 = +145 deg allowed by asymmetric right-3/4 table opening, J1 = -125 deg blocked
+    assert be._within_joint_limits([np.radians(145.0), -1.5, -2.0, -1.0, 1.5, 1.0], safety_profile="loaded") is True
+    assert be._within_joint_limits([np.radians(-125.0), -1.5, -2.0, -1.0, 1.5, 1.0], safety_profile="loaded") is False
+
+
+def test_mujoco_full_cycle_load_then_unload_and_full_efficient_speeds():
+    import yaml
+
+    # 1. Full cycle (load -> unload) with dynamic obstacle passes end-to-end without motor-guard hangup
+    res = run_full_thesis_pipeline(scope="full", controller_mode="B", inject_obstacle=True, save_report=False)
+    assert res["passed"] is True, f"scope=full failed: {res}"
+    assert res["unload"] is not None and res["unload"]["passed"] is True
+    assert res["unload"]["place_xy_err_mm"] < 15.0
+    assert res["unload"]["place_upright_deg"] < 1.5
+
+    # 2. full_efficient.yaml speeds stay aligned with load_efficient.yaml + unload_efficient.yaml
+    full_cfg = yaml.safe_load((REPO_ROOT / "config/tasks/full_efficient.yaml").read_text(encoding="utf-8"))
+    load_cfg = yaml.safe_load((REPO_ROOT / "config/tasks/load_efficient.yaml").read_text(encoding="utf-8"))
+    unload_cfg = yaml.safe_load((REPO_ROOT / "config/tasks/unload_efficient.yaml").read_text(encoding="utf-8"))
+    assert full_cfg["velocity_scale"] == load_cfg["velocity_scale"] == 0.35
+    assert full_cfg["assembly_velocity_scale"] == load_cfg["assembly_velocity_scale"] == 0.045
+    assert full_cfg["phase_speeds"]["transit"]["velocity"] == load_cfg["phase_speeds"]["transit"]["velocity"]
+    assert full_cfg["phase_speeds"]["d6b_transit"]["velocity"] == unload_cfg["phase_speeds"]["d6b_transit"]["velocity"]
+    assert full_cfg["phase_speeds"]["d9c_baseline"]["velocity"] == unload_cfg["phase_speeds"]["d9c_baseline"]["velocity"]
+

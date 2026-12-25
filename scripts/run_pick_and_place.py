@@ -4586,12 +4586,13 @@ def main() -> int:
                             _prof_tc = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.0, 1)
                             import scene_attach_workpiece as _saw
                             _aco_c = _saw.build_attached_workpiece_msg(detach=False)
+                            # 不把微米级 here_z 哈希进目标签名（夹爪外撑 52 mm 进 9.85 kg 扶手会弹性挠曲 0.5–1.5 mm）；
+                            # 起动一致性由 consume() 的 max_joint_drift_rad=0.015 rad (0.86°) 严格把关
                             _sig_c = make_target_signature({
                                 "pre_xyz": np.asarray(_pre_xyz_c, dtype=float),
                                 "pre_q": [float(v) for v in _pre_q_c],
                                 "lift_clear_mm": 120.0,
                                 "above_mm": 50.0,
-                                "here_z": round(float(_here_c[2]), 3),
                             })
                             prefetcher.submit(
                                 "lift_two_anchor",
@@ -4648,8 +4649,9 @@ def main() -> int:
                             _sb_d = (cfg.observe or {}).get("standby_dual_table")
                             _q_now_d = node.arm_positions()
                             _here_d = current_tcp()
+                            # 不把微米级 here 哈希进目标签名（松开 9.85 kg 工件臂体弹性回弹 1–3 mm）；
+                            # 起动一致性由 consume() 的 max_joint_drift_rad=0.015 rad (0.86°) 严格把关
                             _sig_d = make_target_signature({
-                                "here": _here_d,
                                 "axis": _ax_d,
                                 "quat": _wq_d,
                                 "clear_mm": float(cfg.safe_clear_mm),
@@ -5401,13 +5403,11 @@ def main() -> int:
                             from pipeline.grasp_and_transit import plan_and_execute_two_anchor_transit
                             _pf_tr = None
                             if not plan_only:
-                                _here_l = current_tcp()
                                 _sig_l = make_target_signature({
                                     "pre_xyz": np.asarray(pre_xyz, dtype=float),
                                     "pre_q": [float(v) for v in pre_q],
                                     "lift_clear_mm": 120.0,
                                     "above_mm": 50.0,
-                                    "here_z": round(float(_here_l[2]), 3),
                                 })
                                 _pf_tr, _pf_tr_msg = prefetcher.consume("lift_two_anchor", node.arm_positions(), _sig_l)
                                 if _pf_tr is not None:
@@ -5522,9 +5522,7 @@ def main() -> int:
                             standby_pose = (cfg.observe or {}).get("standby_dual_table")
                             _pf_wd = None
                             if not plan_only:
-                                _here_w = current_tcp()
                                 _sig_w = make_target_signature({
-                                    "here": _here_w,
                                     "axis": active_axis,
                                     "quat": tuple(float(v) for v in quat),
                                     "clear_mm": float(cfg.safe_clear_mm),

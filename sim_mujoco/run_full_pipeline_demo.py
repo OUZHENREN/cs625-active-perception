@@ -226,29 +226,26 @@ def _run_unload_stage(
         on_step=on_step, stop_event=stop_event,
     )
 
-    # 1. d1_staging -> d2b_entrance_tilted (-8° mouth clear) -> d2c_straighten (level empty gripper at +10 mm tool-X clear!)
-    #    -> pure vertical 0° descent keeping motor guard >= 10 mm clear -> horizontal slide-in to +1.5 mm safe grasp!
+    # 1. d1_staging (upright 0° at +10 mm tool-X clear & +300 mm above handle so motor guard stays >= 31 mm above
+    #    workpiece top Z=0.451 m from ANY prior state including scope="full" withdraw!)
+    #    -> pure vertical 0° descent keeping motor guard >= 12 mm clear -> horizontal slide-in to +1.5 mm safe grasp!
     grasp_safe_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0015, 0.0, 0.0])
     grasp_backoff_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0100, 0.0, 0.0])
-    slot_above_upright = grasp_backoff_pos + np.array([0.0, 0.0, 0.22])
+    slot_above_upright = grasp_backoff_pos + np.array([0.0, 0.0, 0.30])
     _, d1 = _step_joint_move_with_cb(
-        cell, slot_above_pos, T_slot_tilted_entry[:3, :3],
+        cell, slot_above_upright, slot_grasp_rot,
         max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
         phase="d1_staging", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    _, d2b = _step_cart_move_with_cb(
-        cell, slot_above_upright, slot_grasp_rot, linear_speed_m_s=0.06, settle_s=0.10,
-        phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
-    )
     _, d2c_down = _step_cart_move_with_cb(
-        cell, grasp_backoff_pos, slot_grasp_rot, linear_speed_m_s=0.05, settle_s=0.08,
+        cell, grasp_backoff_pos, slot_grasp_rot, linear_speed_m_s=0.055, settle_s=0.08,
         phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
     _, d2c = _step_cart_move_with_cb(
         cell, grasp_safe_pos, slot_grasp_rot, linear_speed_m_s=0.025, settle_s=0.12,
         phase="d2c_straighten", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    t_unload += d1 + d2b + d2c_down + d2c
+    t_unload += d1 + d2c_down + d2c
     if stop_event is not None and stop_event.is_set():
         return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
 
@@ -394,7 +391,14 @@ def _run_unload_stage(
     T_w_place_tcp = T_w_place_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
     place_pos, place_rot = T_w_place_tcp[:3, 3], T_w_place_tcp[:3, :3]
     place_above = place_pos + np.array([0.0, 0.0, 0.22])
-    via_pos = np.array([0.96, 0.28, 0.92])
+    via_z_unload = 0.92
+    try:
+        det_u = OverheadMuJoCoObserver(cell).detect_dynamic_obstacle()
+        if det_u.detected:
+            via_z_unload = float(np.clip(max(0.92, det_u.top_z_m + 0.65), 0.92, 1.06))
+    except Exception:
+        pass
+    via_pos = np.array([0.96, 0.28, via_z_unload])
 
     _, d_tr1 = _step_joint_move_with_cb(
         cell, via_pos, place_rot, max_joint_speed_rad_s=transit_speed_rad_s,

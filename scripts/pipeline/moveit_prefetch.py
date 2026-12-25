@@ -83,7 +83,7 @@ def _load_workspace_bounds() -> dict[str, list[float]]:
 class _RosMoveItBackend:
     """后台线程独占的轻量级 ROS 2 MoveIt 只读服务客户端（不干扰主线程执行器）。"""
 
-    MAX_IK_BRANCH_JUMP = 2.8
+    MAX_IK_BRANCH_JUMP = 2.6
 
     def __init__(self, goal_joint_tolerance: float = 0.002) -> None:
         self._goal_joint_tolerance = float(goal_joint_tolerance)
@@ -93,6 +93,29 @@ class _RosMoveItBackend:
         self._plan = None
         self._cart = None
         self._bounds = _load_workspace_bounds()
+        self._joint_limits_cache: dict[str, dict[str, tuple[float, float]]] = {}
+
+    def _within_joint_limits(self, sol: list[float], safety_profile: str = "loaded") -> bool:
+        try:
+            if safety_profile not in self._joint_limits_cache:
+                if str(SCRIPTS_DIR) not in sys.path:
+                    sys.path.insert(0, str(SCRIPTS_DIR))
+                import safety_limits as _sl
+                self._joint_limits_cache[safety_profile] = {
+                    jname: (float(lo), float(hi))
+                    for jname, lo, hi in _sl.load_joint_limits_rad(profile=safety_profile)
+                }
+            limits = self._joint_limits_cache[safety_profile]
+            for jname, val in zip(JOINTS, sol):
+                lo, hi = limits[jname]
+                if not (lo - 1e-4 <= float(val) <= hi + 1e-4):
+                    return False
+            # Reject flipped wrist_3 (>170 deg) to match PickAndPlace safety contract
+            if abs(float(sol[5])) > math.radians(170.0):
+                return False
+            return True
+        except Exception:
+            return False
 
     def _ensure_ready(self) -> bool:
         if self._node is not None:
@@ -150,7 +173,7 @@ class _RosMoveItBackend:
             return None
         return [float(vals[j]) for j in JOINTS]
 
-    def ik(self, xyz, quat, seed: list[float] | None = None):
+    def ik(self, xyz, quat, seed: list[float] | None = None, *, safety_profile: str = "loaded"):
         if not self._ensure_ready() or seed is None:
             return None
         from sensor_msgs.msg import JointState
@@ -160,6 +183,8 @@ class _RosMoveItBackend:
         for cand in (base, *FALLBACK_SEEDS):
             sol = self._ik_once(xyz, quat, cand)
             if sol is None:
+                continue
+            if not self._within_joint_limits(sol, safety_profile=safety_profile):
                 continue
             jump = max(abs(a - b) for a, b in zip(sol, base))
             if best is None or jump < best[0]:
@@ -426,8 +451,22 @@ class MoveItPrefetcher:
 # High-level reusable prefetch plan builders for the 4 real-hardware windows
 # ---------------------------------------------------------------------------
 
-def build_joint_prefetch_plan(planner: Any, xyz, quat, speed: float, start_q: list[float]) -> dict[str, Any] | None:
-    goal = planner.ik(xyz, quat, seed=start_q)
+def _call_ik(planner: Any, xyz, quat, seed: list[float], safety_profile: str) -> Any:
+    if isinstance(planner, _RosMoveItBackend):
+        return planner.ik(xyz, quat, seed=seed, safety_profile=safety_profile)
+    return planner.ik(xyz, quat, seed=seed)
+
+
+def build_joint_prefetch_plan(
+    planner: Any,
+    xyz,
+    quat,
+    speed: float,
+    start_q: list[float],
+    *,
+    safety_profile: str = "unloaded_observe",
+) -> dict[str, Any] | None:
+    goal = _call_ik(planner, xyz, quat, start_q, safety_profile)
     if goal is None:
         return None
     points = planner.plan_joint(goal, speed, start_q)
@@ -468,7 +507,7 @@ def build_single_shot_pre_grasp_prefetch_plan(
                 q_after_clear = [float(v) for v in p_lift[-1]["q"][:6]]
 
     high_seg_idx = len(segs)
-    g_high = planner.ik(high_above, grasp_quat, seed=q_after_clear)
+    g_high = _call_ik(planner, high_above, grasp_quat, q_after_clear, "unloaded_observe")
     p_high = planner.plan_joint(g_high, 0.25, q_after_clear) if g_high else None
     if not p_high:
         return None
@@ -525,7 +564,7 @@ def build_two_anchor_transit_prefetch_plan(
     blend_radii: list[float] = []
     route_tag = "safe_2anchor_above50_prefetched"
 
-    g_above = planner.ik(above_pre_xyz, pre_insert_quat, seed=q_after_lift)
+    g_above = _call_ik(planner, above_pre_xyz, pre_insert_quat, q_after_lift, "loaded")
     p_above = (
         planner.plan_joint(g_above, transit_vel, q_after_lift, attached_objects=attached_objects)
         if g_above else None
@@ -534,12 +573,12 @@ def build_two_anchor_transit_prefetch_plan(
         segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above])
         blend_radii = [0.0]
     else:
-        g_via = planner.ik(fallback_transit_xyz, grasp_quat, seed=q_after_lift)
+        g_via = _call_ik(planner, fallback_transit_xyz, grasp_quat, q_after_lift, "loaded")
         p_via = (
             planner.plan_joint(g_via, transit_vel, q_after_lift, attached_objects=attached_objects)
             if g_via else None
         )
-        g_above2 = planner.ik(above_pre_xyz, pre_insert_quat, seed=p_via[-1]["q"]) if p_via else None
+        g_above2 = _call_ik(planner, above_pre_xyz, pre_insert_quat, p_via[-1]["q"], "loaded") if p_via else None
         p_above2 = (
             planner.plan_joint(g_above2, transit_vel, p_via[-1]["q"], attached_objects=attached_objects)
             if g_above2 else None
@@ -589,7 +628,7 @@ def build_withdraw_to_standby_prefetch_plan(
     parked_standby = False
     if standby_pose and standby_pose.get("xyz") and standby_pose.get("quat"):
         q_after = [float(v) for v in p_retreat[-1]["q"][:6]]
-        g_sb = planner.ik(standby_pose["xyz"], standby_pose["quat"], seed=q_after)
+        g_sb = _call_ik(planner, standby_pose["xyz"], standby_pose["quat"], q_after, "unloaded_observe")
         # Empty tool state (explicit attached_objects=[] ensures detached collision check during release)
         p_sb = planner.plan_joint(g_sb, 0.25, q_after, attached_objects=[]) if g_sb else None
         if p_sb:
