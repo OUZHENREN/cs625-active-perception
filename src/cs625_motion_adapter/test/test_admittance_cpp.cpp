@@ -126,6 +126,33 @@ int main() {
       min_corner_dist = std::min(min_corner_dist, std::hypot(bp[0] - 0.4, bp[1] - (-1.5)));
     }
     CS625_REQUIRE(min_corner_dist > 0.005 && min_corner_dist <= 0.061);
+
+    // 4c-2. Per-junction blend radii: junction 0 = 0.0 (exact Cartesian corner) + junction 1 = 0.12 (high free-space blend)
+    std::vector<std::array<double, 6>> seg3{
+        {0.4, -1.1, -1.5, -0.8, 1.5, 0.0},
+        {0.4, -1.1, -1.3, -0.8, 1.5, 0.0},
+        {0.4, -1.1, -1.1, -0.8, 1.5, 0.0}};
+    auto per_j = stitch_and_blend_chains_per_junction({seg1, seg2, seg3}, {0.0, 0.12}, 8);
+    double d_j0 = 999.0, d_j1 = 999.0;
+    for (const auto& bp : per_j) {
+      d_j0 = std::min(d_j0, std::hypot(bp[0] - 0.4, bp[1] - (-1.5)));
+      d_j1 = std::min(d_j1, std::hypot(bp[1] - (-1.1), bp[2] - (-1.5)));
+    }
+    CS625_REQUIRE(d_j0 < 1e-6);                   // Exact zero-blend corner near workpiece/table!
+    CS625_REQUIRE(d_j1 > 0.005 && d_j1 <= 0.121); // Smooth high-altitude corner blend!
+
+    // 4c-3. C2 S-curve acceleration & velocity bounds + faster cruise plateau than pure quintic
+    auto sc = arc_length_smooth_retime(per_j, 0.20, 0.02, 0.20, 0.35);
+    CS625_REQUIRE(sc.size() >= 10);
+    double max_v_sc = 0.0, max_a_sc = 0.0;
+    for (const auto& sp : sc) {
+      for (int j = 0; j < 6; ++j) {
+        max_v_sc = std::max(max_v_sc, std::abs(sp.qd[j]));
+        max_a_sc = std::max(max_a_sc, std::abs(sp.qdd[j]));
+      }
+    }
+    CS625_REQUIRE(max_v_sc <= 0.201);
+    CS625_REQUIRE(max_a_sc <= 0.355);
   }
 
   // 4d. Calibrated KWR75D three-tier FT & Elite wrist current guards
@@ -141,6 +168,52 @@ int main() {
     std::array<double, 6> eff_j4{2.0, 8.0, 5.0, 11.2, 2.0, 1.0};
     CS625_REQUIRE(lim.check_wrist_effort(eff_ok, true, &reason));
     CS625_REQUIRE(!lim.check_wrist_effort(eff_j4, true, &reason));
+  }
+
+  // 4e. Layered safety limits + <3 us Eigen FK tool0/camera/motor-guard self-collision & table sweep
+  {
+    std::array<double, 6> q_grasp{43.69 * d2r, -124.52 * d2r, -99.07 * d2r, -46.30 * d2r, 90.07 * d2r, 55.70 * d2r};
+    std::array<double, 6> q_base{6.80 * d2r, -87.90 * d2r, -91.90 * d2r, -50.50 * d2r, 94.40 * d2r, 91.20 * d2r};
+    std::array<double, 6> q_obs{43.10 * d2r, -57.40 * d2r, -146.30 * d2r, 14.30 * d2r, 92.80 * d2r, 89.80 * d2r};
+    std::array<double, 6> q_fold_today{30.0 * d2r, -85.0 * d2r, -100.0 * d2r, -45.0 * d2r, 141.36 * d2r, 90.0 * d2r};
+    std::array<double, 6> q_fold_160{30.0 * d2r, -85.0 * d2r, -100.0 * d2r, -45.0 * d2r, 160.0 * d2r, 45.0 * d2r};
+    std::array<double, 6> q_unloaded_safe{30.0 * d2r, -85.0 * d2r, -100.0 * d2r, -45.0 * d2r, 135.0 * d2r, -45.0 * d2r};
+
+    // Loaded profile blocks J5=135, unloaded_observe allows J5=135 when self-clearance >= 20 mm
+    CS625_REQUIRE(!lim.check_joints(q_unloaded_safe, &reason, SafetyProfile::LOADED));
+    CS625_REQUIRE(lim.check_joints(q_unloaded_safe, &reason, SafetyProfile::UNLOADED_OBSERVE));
+
+    std::string pair;
+    CS625_REQUIRE(cs625_tool_self_clearance_m(q_grasp, &pair) > 0.050);
+    CS625_REQUIRE(cs625_tool_self_clearance_m(q_base, &pair) > 0.050);
+    CS625_REQUIRE(cs625_tool_self_clearance_m(q_obs, &pair) > 0.050);
+    // Today's near-collision fold (J5=141.36, J6=90) and extreme J5=160 MUST be rejected (< 20 mm)!
+    CS625_REQUIRE(cs625_tool_self_clearance_m(q_fold_today, &pair) < 0.020);
+    CS625_REQUIRE(cs625_tool_self_clearance_m(q_fold_160, &pair) < 0.020);
+    CS625_REQUIRE(!cs625_check_tool_envelope(q_fold_today, 0.020, {}, 0.005, &reason));
+
+    // Static workpiece AABB placed right under motor guard at q_grasp MUST fail envelope sweep check
+    const auto fk_g = cs625_fk(q_grasp);
+    const Vec3 p_mg = fk_g.T_ft.block<3, 1>(0, 3) + fk_g.T_ft.block<3, 3>(0, 0) * Vec3(-0.015, 0.0, 0.1845);
+    AabbObstacle fake_wp{"static_workpiece", p_mg - Vec3(0.05, 0.05, 0.05), p_mg + Vec3(0.05, 0.05, 0.05)};
+    CS625_REQUIRE(!cs625_check_tool_envelope(q_grasp, 0.020, {fake_wp}, 0.005, &reason));
+
+    // 4f. Single-shot multi-speed continuous retimer (0.28 -> 0.10 -> 0.045 rad/s, ZERO pauses!)
+    std::vector<std::array<double, 6>> s1{{0.0, -1.5, -1.5, -0.8, 1.5, 0.0}, {0.4, -1.5, -1.5, -0.8, 1.5, 0.0}};
+    std::vector<std::array<double, 6>> s2{{0.4, -1.5, -1.5, -0.8, 1.5, 0.0}, {0.4, -1.3, -1.5, -0.8, 1.5, 0.0}};
+    std::vector<std::array<double, 6>> s3{{0.4, -1.3, -1.5, -0.8, 1.5, 0.0}, {0.4, -1.2, -1.5, -0.8, 1.5, 0.0}};
+    auto ms = arc_length_multi_speed_retime({s1, s2, s3}, {0.28, 0.10, 0.045}, {0.06, 0.0}, 0.02, 0.45);
+    CS625_REQUIRE(ms.size() > 20);
+    double peak_all = 0.0, peak_tail = 0.0;
+    for (size_t i = 0; i < ms.size(); ++i) {
+      if (i > 0) CS625_REQUIRE(ms[i].time_s > ms[i - 1].time_s);
+      double v = 0.0;
+      for (double qd : ms[i].qd) v = std::max(v, std::abs(qd));
+      peak_all = std::max(peak_all, v);
+      if (i > (ms.size() * 85) / 100) peak_tail = std::max(peak_tail, v);
+    }
+    CS625_REQUIRE(peak_all <= 0.285 && peak_all > 0.15);
+    CS625_REQUIRE(peak_tail <= 0.052);
   }
 
   // 5. Hand-guiding interlocks & hard 0.08 m/s cap & virtual wall
@@ -247,6 +320,34 @@ int main() {
     CS625_REQUIRE(r_done.depth_m < d_at_hit - 0.003);  // Lifted ~4 mm
     CS625_REQUIRE(r_done.corr_xyz_m.y() < -0.0015);    // Shifted -2 mm in Y away from +Y rim
     (void)r1;
+
+    // 6e. PassiveMlpPolicy (406 params) zero-init identity, passivity rate limit & feed_throttle check
+    PassiveMlpPolicy pol;
+    std::array<double, 22> obs{};
+    obs[0] = 0.25; obs[1] = -0.15; obs[2] = 0.35; obs[6] = 0.5;
+    auto id_out = pol.step(obs, 0.02);
+    for (int i = 0; i < 6; ++i) {
+      CS625_REQUIRE(std::abs(id_out[static_cast<size_t>(i)] - 1.0) < 1e-12);
+    }
+    std::vector<double> w(PassiveMlpPolicy::kParamDim, 0.35);
+    CS625_REQUIRE(pol.set_weights(w));
+    auto prev = pol.step(obs, 0.008);
+    obs[2] = 1.5;
+    auto next = pol.step(obs, 0.008);
+    for (int i = 0; i < 5; ++i) {
+      CS625_REQUIRE(next[static_cast<size_t>(i)] >= PassiveMlpPolicy::kAlphaMin - 1e-9);
+      CS625_REQUIRE(next[static_cast<size_t>(i)] <= PassiveMlpPolicy::kAlphaMax + 1e-9);
+      const double rate = std::abs(next[static_cast<size_t>(i)] - prev[static_cast<size_t>(i)]) / 0.008;
+      CS625_REQUIRE(rate <= PassiveMlpPolicy::kMaxRatePerS + 1e-6);
+    }
+    CS625_REQUIRE(next[5] >= PassiveMlpPolicy::kBetaMin - 1e-9 && next[5] <= PassiveMlpPolicy::kBetaMax + 1e-9);
+
+    PivotAdmittanceCore th_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                                Vec3(1.159, -0.044, 0.310), str_rot);
+    auto o_paused = th_ctrl.step_multi6(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1.0, 0.0);
+    CS625_REQUIRE(o_paused.depth_m < 1e-9);
+    auto o_half = th_ctrl.step_multi6(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1.0, 0.5);
+    CS625_REQUIRE(o_half.depth_m > 1e-6);
   }
 
   Vec6 ext; ext << 3.0, -2.5, 4.0, 0.1, 0.6, 0.0;

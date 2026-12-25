@@ -56,6 +56,46 @@ if [[ ! "${base_name}" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}_|[0-9]{4}-[0-9]{2}\.) ]];
   die "filename must start with YYYY-MM-DD_ or YYYY-MM.: ${base_name}"
 fi
 
+# Mirror to Obsidian with a readable Chinese filename derived from the document's H1
+# while leaving the WSL source filename completely untouched.
+dest_name="${base_name}"
+if [[ -z "${target_sibling}" ]] && command -v python3 >/dev/null 2>&1; then
+  dest_name="$(python3 - "${source_file}" "${base_name}" <<'PYEOF'
+import re, sys
+from pathlib import Path
+
+src = Path(sys.argv[1])
+base = sys.argv[2]
+stem = base[:-3] if base.endswith(".md") else base
+m_date = re.match(r"^(\d{4}-\d{2}-\d{2})_", stem)
+if not m_date or re.search(r"[\u4e00-\u9fff]", stem):
+    print(base)
+    sys.exit(0)
+h1 = ""
+for line in src.read_text(encoding="utf-8", errors="ignore").splitlines()[:35]:
+    if line.startswith("# "):
+        h1 = line[2:].strip()
+        break
+if not h1 or not re.search(r"[\u4e00-\u9fff]", h1):
+    print(base)
+    sys.exit(0)
+t = h1.strip()
+t = re.sub(r"^\d{4}-\d{2}-\d{2}[\s：:｜|—–-]*", "", t)
+t = re.sub(r"[\s（(—–-]*\d{4}-\d{2}-\d{2}[）)]*$", "", t)
+t = re.sub(r"^(?:工作日志|WORKLOG(?:\s+[A-Z0-9_]+)?)\s*(?:\d{4}-\d{2}-\d{2})?[\s：:｜|—–-]*", "", t, flags=re.I)
+if not t or not re.search(r"[\u4e00-\u9fff]", t):
+    t = "工作日志"
+t = re.sub(r"\s*[/\\]\s*", "·", t)
+t = re.sub(r"\s*[:：]\s*", "——", t)
+t = re.sub(r'[*?"<>|#\[\]\^]', " ", t)
+t = re.sub(r"\s+", " ", t).strip(" .-_")
+if len(t) > 65:
+    t = t[:65].rstrip(" .-_、，,·—")
+print(f"{m_date.group(1)}_{t}.md")
+PYEOF
+)"
+fi
+
 # The local env file only holds machine-local values; loading it is best effort.
 if [[ -z "${CS625_OBSIDIAN_WORKLOG_DIR:-}" && -f "${env_file}" ]]; then
   # shellcheck disable=SC1090
@@ -92,7 +132,8 @@ if [[ ! -d "${destination_directory}" ]]; then
     rest="${BASH_REMATCH[2]}"
     windows_directory="${drive}:\\${rest//\//\\}"
     windows_source="$(wslpath -w "${source_file}")"
-    windows_destination="${windows_directory}\\${base_name}"
+    windows_destination="${windows_directory}\\${dest_name}"
+    windows_legacy="${windows_directory}\\${base_name}"
 
     ps1="$(mktemp --suffix=.ps1)"
     trap 'rm -f "${ps1}"' EXIT
@@ -101,6 +142,7 @@ if [[ ! -d "${destination_directory}" ]]; then
       printf '$ErrorActionPreference = "Stop"\n'
       printf '$src = %s\n' "'${windows_source//\'/\'\'}'"
       printf '$dst = %s\n' "'${windows_destination//\'/\'\'}'"
+      printf '$old = %s\n' "'${windows_legacy//\'/\'\'}'"
       printf 'if (-not (Test-Path -LiteralPath (Split-Path -Parent $dst))) {\n'
       printf '  Write-Output ("ERROR: Obsidian work-log directory does not exist: " + (Split-Path -Parent $dst))\n'
       printf '  exit 4\n'
@@ -109,6 +151,7 @@ if [[ ! -d "${destination_directory}" ]]; then
       printf '$a = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash\n'
       printf '$b = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash\n'
       printf 'if ($a -ne $b) { Write-Output "ERROR: checksum mismatch after copying"; exit 5 }\n'
+      printf 'if (($old -ne $dst) -and (Test-Path -LiteralPath $old)) { Remove-Item -LiteralPath $old -Force }\n'
       printf 'Write-Output ("synced: " + $dst)\n'
       printf 'Write-Output ("sha256: " + $b)\n'
     } >"${ps1}"
@@ -116,7 +159,7 @@ if [[ ! -d "${destination_directory}" ]]; then
     echo "vault drive is not mounted in WSL; copying through Windows PowerShell"
     if ! "$PSH" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "${ps1}")" \
          | tr -d '\r'; then
-      die "PowerShell copy of ${base_name} failed"
+      die "PowerShell copy of ${dest_name} failed"
     fi
     echo "  from ${source_file}"
     echo "  to   ${windows_destination}"
@@ -131,16 +174,20 @@ if [[ ! -d "${destination_directory}" ]]; then
   exit 4
 fi
 
-cp "${source_file}" "${destination_directory}/${base_name}"
+cp "${source_file}" "${destination_directory}/${dest_name}"
 
 if command -v sha256sum >/dev/null 2>&1; then
   source_hash="$(sha256sum < "${source_file}" | cut -d' ' -f1)"
-  target_hash="$(sha256sum < "${destination_directory}/${base_name}" | cut -d' ' -f1)"
+  target_hash="$(sha256sum < "${destination_directory}/${dest_name}" | cut -d' ' -f1)"
   if [[ "${source_hash}" != "${target_hash}" ]]; then
-    die "checksum mismatch after copying ${base_name}"
+    die "checksum mismatch after copying ${dest_name}"
   fi
+fi
+
+if [[ "${dest_name}" != "${base_name}" && -f "${destination_directory}/${base_name}" ]]; then
+  rm -f "${destination_directory}/${base_name}"
 fi
 
 echo "synced work log:"
 echo "  from ${source_file}"
-echo "  to   ${destination_directory}/${base_name}"
+echo "  to   ${destination_directory}/${dest_name}"

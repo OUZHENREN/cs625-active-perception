@@ -127,7 +127,19 @@ def propose_common_yaml_updates(common: dict[str, Any], analysis: dict[str, Any]
     }
 
 
-DEFAULT_SPLINE_BINS_MM = (0.0, 165.0, 200.0, 225.0, 250.0, 300.0, 350.0, 375.0, 400.0, 445.0)
+DEFAULT_SPLINE_BINS_MM = (0.0, 80.0, 165.0, 200.0, 225.0, 250.0, 300.0, 350.0, 375.0, 400.0, 445.0)
+def _eval_spline_xy_mm(knots: list[list[float]] | None, depth_mm: float) -> tuple[float, float]:
+    """Evaluate active PCHIP nominal_spline_knots (dx_mm, dy_mm) at depth_mm (exact parity with force_control_core)."""
+    if not knots or len(knots) < 2:
+        return 0.0, 0.0
+    from scipy.interpolate import PchipInterpolator
+    arr = np.asarray(knots, dtype=float)
+    order = np.argsort(arr[:, 0])
+    arr = arr[order]
+    d_clamped = float(np.clip(depth_mm, arr[0, 0], arr[-1, 0]))
+    dx = float(PchipInterpolator(arr[:, 0], arr[:, 1])(d_clamped))
+    dy = float(PchipInterpolator(arr[:, 0], arr[:, 2])(d_clamped))
+    return dx, dy
 
 
 def extract_spline_knots_from_traces(
@@ -136,21 +148,26 @@ def extract_spline_knots_from_traces(
     bins_mm: tuple[float, ...] = DEFAULT_SPLINE_BINS_MM,
     entry_tilt_deg: float = -9.5,
     max_force_n: float = 12.0,
+    prior_spline_knots: list[list[float]] | None = None,
 ) -> dict[str, Any]:
-    """Extract depth-binned zero-resistance (depth_mm, dx_mm, dy_mm, tilt_deg) C2 spline knots in slot_frame.
+    """Extract depth-binned minimum-friction total (depth_mm, dx_mm, dy_mm, tilt_deg) C2 spline knots in slot_frame.
 
-    Anchors depth <= 165 mm at (0, 0, entry_tilt_deg) so live pre_insert stays 100% exact (0.00 mm jump),
-    and aggregates low-resistance samples (|F| <= max_force_n, non-aborted states) via per-trace median.
+    Adds each trace's active nominal_spline_knots (nom_spline(d) + corr_xyz(d)) so repeated calibrations
+    NEVER drop previously learned feedforward, and weights low-resistance samples via exp(-0.25*(|F| + 3|M|)).
     """
     knots: list[list[float]] = []
     bin_stats: list[dict[str, Any]] = []
     for d_bin in bins_mm:
-        if d_bin <= 165.0:
-            knots.append([round(float(d_bin), 1), 0.0, 0.0, round(float(entry_tilt_deg), 2)])
-            bin_stats.append({"depth_mm": d_bin, "traces": len(traces), "spread_x_mm": 0.0, "source": "anchored_pre_insert"})
+        if d_bin <= 0.1:
+            knots.append([0.0, 0.0, 0.0, round(float(entry_tilt_deg), 2)])
+            bin_stats.append({"depth_mm": 0.0, "traces": len(traces), "spread_x_mm": 0.0, "source": "anchored_pre_insert"})
             continue
-        xs, ys, ts = [], [], []
+        xs, ys, ts, tws = [], [], [], []
         for tr in traces:
+            label_s = str(tr.get("label") or "")
+            tr_knots = tr.get("active_spline_knots")
+            if tr_knots is None and ("spline=" in label_s) and prior_spline_knots:
+                tr_knots = prior_spline_knots
             near = []
             for s in tr.get("samples") or []:
                 st = str(s.get("state", ""))
@@ -160,17 +177,32 @@ def extract_spline_knots_from_traces(
                 if abs(d - d_bin) > 10.0:
                     continue
                 ef = s.get("ext_f_n") or [0.0, 0.0, 0.0]
-                if float(np.linalg.norm(ef)) > max_force_n:
+                f_n = float(np.linalg.norm(ef))
+                if f_n > max_force_n:
                     continue
-                near.append(s)
+                em = s.get("ext_m_nm") or [0.0, 0.0, 0.0]
+                cost = f_n + 3.0 * float(np.linalg.norm(em))
+                nom_x, nom_y = _eval_spline_xy_mm(tr_knots, d)
+                dx_tot = nom_x + float(s.get("corr_x_mm", 0.0))
+                dy_tot = nom_y + float(s.get("corr_y_mm", 0.0))
+                near.append((dx_tot, dy_tot, float(s.get("tilt_deg", entry_tilt_deg)), cost))
             if near:
-                xs.append(float(np.median([float(s.get("corr_x_mm", 0.0)) for s in near])))
-                ys.append(float(np.median([float(s.get("corr_y_mm", 0.0)) for s in near])))
-                ts.append(float(np.median([float(s.get("tilt_deg", entry_tilt_deg)) for s in near])))
+                arr = np.asarray(near, dtype=float)
+                w = np.exp(-0.25 * arr[:, 3])
+                w /= max(float(np.sum(w)), 1e-12)
+                xs.append(float(np.sum(w * arr[:, 0])))
+                ys.append(float(np.sum(w * arr[:, 1])))
+                ts.append(float(np.sum(w * arr[:, 2])))
+                tws.append(1.0 / (1.0 + float(np.mean(arr[:, 3]))))
         if xs:
-            mx = round(float(np.median(xs)), 2)
-            my = round(float(np.median(ys)), 2)
-            mt = round(float(np.clip(np.median(ts), -13.5, -8.5)), 2)
+            w_t = np.asarray(tws, dtype=float)
+            w_t /= max(float(np.sum(w_t)), 1e-12)
+            mx = round(float(np.sum(w_t * np.asarray(xs))), 2)
+            my = round(float(np.sum(w_t * np.asarray(ys))), 2)
+            mt = round(float(np.clip(np.sum(w_t * np.asarray(ts)), -13.5, -8.5)), 2)
+            if d_bin <= 85.0:
+                mx = round(float(np.clip(mx, -0.5, 0.5)), 2)
+                my = round(float(np.clip(my, -0.5, 0.5)), 2)
             sp = round(float(max(xs) - min(xs)), 2) if len(xs) > 1 else 0.0
             knots.append([round(float(d_bin), 1), mx, my, mt])
             bin_stats.append({"depth_mm": d_bin, "traces": len(xs), "spread_x_mm": sp, "source": "measured"})
@@ -217,7 +249,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.update_spline:
         entry_tilt = float((common.get("insert_admittance") or {}).get("entry_tilt_deg", -9.5))
-        sp = extract_spline_knots_from_traces(traces, entry_tilt_deg=entry_tilt)
+        prior_knots = (common.get("insert_admittance") or {}).get("nominal_spline_knots") or []
+        sp = extract_spline_knots_from_traces(
+            traces,
+            entry_tilt_deg=entry_tilt,
+            prior_spline_knots=prior_knots if isinstance(prior_knots, list) else None,
+        )
         if args.json:
             print(json.dumps(sp, ensure_ascii=False, indent=2))
         else:

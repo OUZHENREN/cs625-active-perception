@@ -39,7 +39,7 @@ import safety_limits as sl  # noqa: E402
 from sim_mujoco.cell_env import CS625MuJoCoCell
 from sim_mujoco.digital_twin_monitor import MuJoCoDigitalTwin
 from sim_mujoco.force_control_core import AdmittanceHandGuide
-from sim_mujoco.ik_trajectory import solve_site_ik
+from sim_mujoco.ik_trajectory import compute_tool_arm_min_clearance_mm, solve_site_ik
 from sim_mujoco.recorded_poses import load_recorded_workpiece_poses
 from sim_mujoco.run_full_pipeline_demo import run_full_thesis_pipeline
 
@@ -171,7 +171,18 @@ class MuJoCoSimRuntime:
         self._event_cb = cb
 
     def set_ros_mode(self, enabled: bool) -> None:
-        self._ros_only_overview = bool(enabled)
+        new_flag = bool(enabled)
+        with self._state_lock:
+            changed = (new_flag != self._ros_only_overview)
+            self._ros_only_overview = new_flag
+            if changed:
+                # 2026-12-25 根因修复：从真机切回仿真时必须重置 _rendered_version 并唤醒渲染线程，
+                # 防止 wrist / overhead 视口因版本号相等永久跳过渲染而退化成 overview！
+                self._rendered_version = -1
+                self._state_version += 1
+                if not new_flag:
+                    self._frames.pop("wrist", None)
+                    self._frames.pop("overhead", None)
 
     def _get_default_T_tcp_wp(self) -> np.ndarray:
         if self._T_tcp_wp_default is None:
@@ -420,6 +431,10 @@ class MuJoCoSimRuntime:
         self._ensure_cell()
         if not self._frames_ready.is_set():
             self._frames_ready.wait(timeout=3.0)
+        if cam in ("wrist", "overhead") and not self._ros_only_overview and cam not in self._frames:
+            deadline = time.monotonic() + 1.5
+            while cam not in self._frames and time.monotonic() < deadline:
+                time.sleep(0.03)
         return self._frames.get(cam, self._frames.get("overview", b""))
 
     def sync_from_ros_joints(
@@ -666,6 +681,7 @@ class MuJoCoSimRuntime:
                 "speed_mult": spd,
                 "total_duration_s": float(plan.get("total_duration_s", 0.0)),
                 "limit_violations": 0,
+                "min_self_clearance_mm": 999.0,
                 "world": str(plan.get("world", "real")),
                 "scope": str(plan.get("scope", "load")),
                 "summary": "正在加载 3D MoveIt 预演轨迹...",
@@ -673,9 +689,13 @@ class MuJoCoSimRuntime:
 
         def _replay_worker() -> None:
             cell = self._ensure_cell()
-            joint_lims = sl.load_joint_limits_rad()
+            joint_lims_loaded = sl.load_joint_limits_rad(profile="loaded")
+            joint_lims_obs = sl.load_joint_limits_rad(profile="unloaded_observe")
+            min_clr_req_mm = float(sl.load_min_self_clearance_mm())
             seg_total = len(segments)
             limit_violations = 0
+            clearance_violations = 0
+            min_self_clr_mm = 999.0
             T_tcp_wp: np.ndarray | None = None
             was_carrying = False
 
@@ -769,7 +789,15 @@ class MuJoCoSimRuntime:
                             )
                             span_interp = float(np.interp(t_now, t_arr, span_arr))
 
-                        for j_idx, (_jn, lo, hi) in enumerate(joint_lims):
+                        seg_prof = str(seg.get("safety_profile") or "")
+                        if not seg_prof:
+                            seg_prof = (
+                                "unloaded_observe"
+                                if (not seg_carrying and (phase_name.startswith(("observe:", "nbv:")) or phase_name in ("baseline", "standby", "standby_dual_table")))
+                                else "loaded"
+                            )
+                        active_lims = joint_lims_obs if seg_prof == "unloaded_observe" else joint_lims_loaded
+                        for j_idx, (_jn, lo, hi) in enumerate(active_lims):
                             if not (lo - 1e-3 <= float(q_interp[j_idx]) <= hi + 1e-3):
                                 limit_violations += 1
                                 break
@@ -780,6 +808,12 @@ class MuJoCoSimRuntime:
                             cell.data.qpos[cell.j_fl] = q_f
                             cell.data.qpos[cell.j_fr] = q_f
                             mujoco.mj_forward(cell.model, cell.data)
+                            if f_idx % 3 == 0 or f_idx == n_frames:
+                                clr_mm, _ = compute_tool_arm_min_clearance_mm(cell.model, cell.data)
+                                if clr_mm < min_self_clr_mm:
+                                    min_self_clr_mm = clr_mm
+                                if clr_mm < min_clr_req_mm:
+                                    clearance_violations += 1
 
                             if seg_carrying and not was_carrying:
                                 T_tcp_wp = np.linalg.inv(_get_tcp_T()) @ _get_workpiece_T()
@@ -809,7 +843,9 @@ class MuJoCoSimRuntime:
                                 "phase_total": seg_total,
                                 "progress_pct": prog,
                                 "limit_violations": limit_violations,
-                                "summary": f"预演 [{s_idx + 1}/{seg_total}] {phase_name} ({prog:.0f}% · {limit_violations} 超限)",
+                                "clearance_violations": clearance_violations,
+                                "min_self_clearance_mm": round(min_self_clr_mm, 1),
+                                "summary": f"预演 [{s_idx + 1}/{seg_total}] {phase_name} ({prog:.0f}% · 超限 {limit_violations} · 最小自间隙 {min_self_clr_mm:.1f} mm)",
                             })
                             self._publish_render_snapshot(cell)
                         time.sleep(0.032)
@@ -825,12 +861,13 @@ class MuJoCoSimRuntime:
                             T_tcp_wp = None
 
                 stopped = self._plan_stop.is_set()
+                total_issues = limit_violations + clearance_violations
                 done_msg = (
                     f"3D 预演已停止（停在第 {self.plan_replay_info['phase_index']}/{seg_total} 段）"
                     if stopped
-                    else f"3D 预演播放完成：共 {seg_total} 段，理论时长 {plan.get('total_duration_s', 0)} s，{limit_violations} 处关节超限"
+                    else f"3D 预演完成：共 {seg_total} 段，理论时长 {plan.get('total_duration_s', 0)} s，超限 {limit_violations}，最小自间隙 {min_self_clr_mm:.1f} mm"
                 )
-                self._emit("INFO" if limit_violations == 0 else "WARN", done_msg)
+                self._emit("INFO" if total_issues == 0 else "WARN", done_msg)
                 with self._lock:
                     self.active_phase = "IDLE"
                     self.carrying_workpiece = False
@@ -838,6 +875,8 @@ class MuJoCoSimRuntime:
                         "running": False,
                         "progress_pct": 100.0 if not stopped else self.plan_replay_info.get("progress_pct", 0.0),
                         "limit_violations": limit_violations,
+                        "clearance_violations": clearance_violations,
+                        "min_self_clearance_mm": round(min_self_clr_mm, 1),
                         "summary": done_msg,
                     })
             except Exception as exc:  # noqa: BLE001

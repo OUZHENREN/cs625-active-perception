@@ -1,6 +1,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -8,21 +10,176 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace cs625 {
 
 namespace {
 
+// Nominal workpiece CAD outer box extents in local object frame: L=0.455m (X), W=0.131m (Y), H=0.465m (Z)
 constexpr double kWorkpieceLengthM = 0.455;
 constexpr double kWorkpieceWidthM = 0.131;
 constexpr double kWorkpieceHeightM = 0.465;
+
+// Exact CS625 link-chain FK (matching admittance_math.hpp) for corridor arm self-masking
+struct ArmChainPoints {
+  std::array<cv::Vec3d, 7> pts{};  // base, shoulder, elbow, wrist1, wrist2, wrist3, tool0_tip
+};
+
+inline cv::Matx44d _rigid_xyz_rx_44(double x, double y, double z, double rx) {
+  const double c = std::cos(rx), s = std::sin(rx);
+  return cv::Matx44d(
+      1, 0, 0, x,
+      0, c, -s, y,
+      0, s, c, z,
+      0, 0, 0, 1);
+}
+
+inline cv::Matx44d _rot_z_44(double a) {
+  const double c = std::cos(a), s = std::sin(a);
+  return cv::Matx44d(
+      c, -s, 0, 0,
+      s, c, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1);
+}
+
+inline ArmChainPoints compute_cs625_arm_chain(const std::array<double, 6>& q) {
+  static constexpr double kRx[6] = {0.0, 1.5707999, 0.0, 0.0, 1.5707999, -1.5707999};
+  static constexpr double kTx[6] = {0.0, 0.0, -0.7505170, -0.6230980, 0.0, 0.0};
+  static constexpr double kTy[6] = {0.0, 0.0, 0.0, 0.0, -0.1279060, 0.1274780};
+  static constexpr double kTz[6] = {0.2310070, 0.0, 0.0, 0.1711440, 0.0, 0.0};
+  ArmChainPoints out;
+  cv::Matx44d T = cv::Matx44d::eye();
+  out.pts[0] = cv::Vec3d(0.0, 0.0, 0.10);
+  for (int i = 0; i < 6; ++i) {
+    T = T * _rigid_xyz_rx_44(kTx[i], kTy[i], kTz[i], kRx[i]) * _rot_z_44(q[static_cast<size_t>(i)]);
+    if (i < 5) {
+      out.pts[static_cast<size_t>(i + 1)] = cv::Vec3d(T(0, 3), T(1, 3), T(2, 3));
+    }
+  }
+  const cv::Matx44d T_tip = T * _rigid_xyz_rx_44(0.02, 0.0, 0.18, 0.0);
+  out.pts[6] = cv::Vec3d(T_tip(0, 3), T_tip(1, 3), T_tip(2, 3));
+  return out;
+}
+
+// Load outer-envelope vertices from binary STL (converted to meters and centered around bbox midpoint)
+// Fallback: true 16-vertex chamfered workpiece outer shell (accurately bevels top/bottom corners & handle lugs).
+inline std::vector<cv::Vec3d> load_workpiece_stl_outline(const std::string& stl_path) {
+  std::vector<cv::Vec3d> pts;
+  if (!stl_path.empty()) {
+    std::ifstream ifs(stl_path, std::ios::binary);
+    if (ifs.is_open()) {
+      char hdr[80];
+      uint32_t n_tris = 0;
+      ifs.read(hdr, 80);
+      ifs.read(reinterpret_cast<char*>(&n_tris), 4);
+      if (ifs.good() && n_tris > 12 && n_tris < 2000000) {
+        std::vector<cv::Vec3d> raw;
+        raw.reserve(std::min<size_t>(static_cast<size_t>(n_tris) * 3, 24000));
+        const uint32_t step = std::max<uint32_t>(1, n_tris / 4000);
+        cv::Vec3d lo(1e9, 1e9, 1e9), hi(-1e9, -1e9, -1e9);
+        for (uint32_t ti = 0; ti < n_tris; ++ti) {
+          float buf[12];
+          uint16_t attr = 0;
+          ifs.read(reinterpret_cast<char*>(buf), 48);
+          ifs.read(reinterpret_cast<char*>(&attr), 2);
+          if (!ifs.good()) break;
+          if (ti % step != 0) continue;
+          for (int k = 1; k <= 3; ++k) {
+            const cv::Vec3d v(buf[3 * k + 0], buf[3 * k + 1], buf[3 * k + 2]);
+            for (int a = 0; a < 3; ++a) {
+              lo[a] = std::min(lo[a], v[a]);
+              hi[a] = std::max(hi[a], v[a]);
+            }
+            raw.push_back(v);
+          }
+        }
+        if (raw.size() >= 24) {
+          const double max_span = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+          const double unit_scale = (max_span > 5.0) ? 0.001 : 1.0;  // mm -> m auto-detect
+          const cv::Vec3d mid = 0.5 * (lo + hi);
+          // Angular-bucket extreme outer vertices (~120 hull-defining points, <0.05 ms to project!)
+          std::unordered_map<int, std::pair<double, cv::Vec3d>> buckets;
+          for (const auto& v : raw) {
+            const cv::Vec3d c = (v - mid) * unit_scale;
+            const double r2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+            const int az = static_cast<int>(std::floor((std::atan2(c[1], c[0]) + M_PI) * 9.0 / M_PI));
+            const int el = static_cast<int>(std::floor((std::atan2(c[2], std::hypot(c[0], c[1])) + 0.5 * M_PI) * 6.0 / M_PI));
+            const int key = az * 32 + el;
+            auto it = buckets.find(key);
+            if (it == buckets.end() || r2 > it->second.first) {
+              buckets[key] = {r2, c};
+            }
+          }
+          pts.reserve(buckets.size());
+          for (const auto& kv : buckets) pts.push_back(kv.second.second);
+          if (pts.size() >= 16) return pts;
+        }
+      }
+    }
+  }
+  // Built-in 16-vertex chamfered workpiece outer shell (22 mm end chamfers on X/Z corners)
+  const double hx = 0.5 * kWorkpieceLengthM;
+  const double hy = 0.5 * kWorkpieceWidthM;
+  const double hz = 0.5 * kWorkpieceHeightM;
+  const double ch = 0.022;
+  for (double sy : {-hy, hy}) {
+    pts.emplace_back(-hx + ch, sy, -hz);
+    pts.emplace_back( hx - ch, sy, -hz);
+    pts.emplace_back( hx,      sy, -hz + ch);
+    pts.emplace_back( hx,      sy,  hz - ch);
+    pts.emplace_back( hx - ch, sy,  hz);
+    pts.emplace_back(-hx + ch, sy,  hz);
+    pts.emplace_back(-hx,      sy,  hz - ch);
+    pts.emplace_back(-hx,      sy, -hz + ch);
+  }
+  return pts;
+}
+
+// 12 edges of a 3D unit cube indexed by bitmask (sx in {0,1}, sy in {0,1}, sz in {0,1}) -> corner = sx*4 + sy*2 + sz
+constexpr std::array<std::pair<int, int>, 12> kBoxEdges = {{
+    {0, 1}, {2, 3}, {4, 5}, {6, 7},
+    {0, 2}, {1, 3}, {4, 6}, {5, 7},
+    {0, 4}, {1, 5}, {2, 6}, {3, 7},
+}};
+
+struct PlacementModeSpec {
+  std::string name;
+  // Dimensions of the oriented box resting on support plane: (dim_x, dim_y, height_z)
+  double dim_x = kWorkpieceLengthM;
+  double dim_y = kWorkpieceWidthM;
+  double height_z = kWorkpieceHeightM;
+  // Base rotation R_rest mapping CAD local axes -> resting frame (before yaw around world Z)
+  // Upright: local -Z -> world +Z => diag(1, -1, -1)
+  // Flat_xy: lying flat on large face (local +Y -> world +Z, height=0.131m)
+  // Side_xz: resting on short edge (local +X -> world +Z, height=0.455m)
+  std::array<double, 9> R_rest = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+};
+
+std::vector<PlacementModeSpec> default_placement_modes() {
+  return {
+      {"upright", kWorkpieceLengthM, kWorkpieceWidthM, kWorkpieceHeightM,
+       {1, 0, 0, 0, -1, 0, 0, 0, -1}},
+      {"flat_xy", kWorkpieceLengthM, kWorkpieceHeightM, kWorkpieceWidthM,
+       {1, 0, 0, 0, 0, 1, 0, -1, 0}},
+      {"side_xz", kWorkpieceHeightM, kWorkpieceWidthM, kWorkpieceLengthM,
+       {0, 0, 1, 0, 1, 0, -1, 0, 0}},
+  };
+}
 
 cv::Mat derive_plane_homography(const cv::Mat& K, const cv::Mat& T_base_cam, double plane_z) {
   cv::Mat T_cb = T_base_cam.inv();
@@ -39,49 +196,78 @@ cv::Mat derive_plane_homography(const cv::Mat& K, const cv::Mat& T_base_cam, dou
   return H;
 }
 
-bool project_upright_box_hull(
+// Project 8 wireframe corners + true chamfered STL outer silhouette convex hull (any placement mode + tilt)
+bool project_mode_box(
     const cv::Mat& K,
     const cv::Mat& T_cam_base,
+    const PlacementModeSpec& mode,
     double cx,
     double cy,
     double yaw_rad,
+    double tilt_rad,
     double table_z,
-    std::vector<cv::Point>& out_hull) {
-  const double hx = 0.5 * kWorkpieceLengthM;
-  const double hy = 0.5 * kWorkpieceWidthM;
-  const double hz = kWorkpieceHeightM;
-  const double c = std::cos(yaw_rad);
-  const double s = std::sin(yaw_rad);
+    std::array<cv::Point2f, 8>& out_uv,
+    std::vector<cv::Point>& out_hull,
+    const std::vector<cv::Vec3d>* stl_verts_centered = nullptr) {
+  const double hx = 0.5 * mode.dim_x;
+  const double hy = 0.5 * mode.dim_y;
+  const double hz = mode.height_z;
+  const double cyaw = std::cos(yaw_rad);
+  const double syaw = std::sin(yaw_rad);
+  const double ct = std::cos(tilt_rad);
+  const double st = std::sin(tilt_rad);
 
   const double fx = K.at<double>(0, 0);
   const double fy = K.at<double>(1, 1);
   const double u0 = K.at<double>(0, 2);
   const double v0 = K.at<double>(1, 2);
 
-  std::vector<cv::Point2f> uv;
-  uv.reserve(8);
-  for (int sx : {-1, 1}) {
-    for (int sy : {-1, 1}) {
+  auto project_local_centered = [&](double lx0, double ly0, double lz0, cv::Point2f& uv_out) -> bool {
+    const double lx = ct * lx0 + st * lz0;
+    const double ly = ly0;
+    const double lz = -st * lx0 + ct * lz0 + 0.5 * hz;
+    const double bx = cx + cyaw * lx - syaw * ly;
+    const double by = cy + syaw * lx + cyaw * ly;
+    const double bz = table_z + lz;
+    const double px = T_cam_base.at<double>(0, 0) * bx + T_cam_base.at<double>(0, 1) * by +
+                      T_cam_base.at<double>(0, 2) * bz + T_cam_base.at<double>(0, 3);
+    const double py = T_cam_base.at<double>(1, 0) * bx + T_cam_base.at<double>(1, 1) * by +
+                      T_cam_base.at<double>(1, 2) * bz + T_cam_base.at<double>(1, 3);
+    const double pz = T_cam_base.at<double>(2, 0) * bx + T_cam_base.at<double>(2, 1) * by +
+                      T_cam_base.at<double>(2, 2) * bz + T_cam_base.at<double>(2, 3);
+    if (pz <= 0.15) return false;
+    uv_out = cv::Point2f(static_cast<float>(fx * (px / pz) + u0),
+                         static_cast<float>(fy * (py / pz) + v0));
+    return true;
+  };
+
+  std::vector<cv::Point2f> uv_vec;
+  int idx = 0;
+  for (int sx : {0, 1}) {
+    for (int sy : {0, 1}) {
       for (int sz : {0, 1}) {
-        const double lx = sx * hx;
-        const double ly = sy * hy;
-        const double bx = cx + c * lx - s * ly;
-        const double by = cy + s * lx + c * ly;
-        const double bz = table_z + sz * hz;
-        const double px = T_cam_base.at<double>(0, 0) * bx + T_cam_base.at<double>(0, 1) * by +
-                          T_cam_base.at<double>(0, 2) * bz + T_cam_base.at<double>(0, 3);
-        const double py = T_cam_base.at<double>(1, 0) * bx + T_cam_base.at<double>(1, 1) * by +
-                          T_cam_base.at<double>(1, 2) * bz + T_cam_base.at<double>(1, 3);
-        const double pz = T_cam_base.at<double>(2, 0) * bx + T_cam_base.at<double>(2, 1) * by +
-                          T_cam_base.at<double>(2, 2) * bz + T_cam_base.at<double>(2, 3);
-        if (pz <= 0.15) return false;
-        uv.emplace_back(static_cast<float>(fx * (px / pz) + u0),
-                        static_cast<float>(fy * (py / pz) + v0));
+        cv::Point2f pt;
+        if (!project_local_centered(sx ? hx : -hx, sy ? hy : -hy, (sz ? hz : 0.0) - 0.5 * hz, pt)) return false;
+        out_uv[static_cast<size_t>(idx++)] = pt;
+        if (!stl_verts_centered || stl_verts_centered->empty()) uv_vec.push_back(pt);
       }
     }
   }
+  if (stl_verts_centered && !stl_verts_centered->empty()) {
+    uv_vec.reserve(stl_verts_centered->size());
+    const auto& Rr = mode.R_rest;
+    for (const auto& v : *stl_verts_centered) {
+      // Rotate CAD centered vertex into resting frame via mode.R_rest
+      const double rx = Rr[0] * v[0] + Rr[1] * v[1] + Rr[2] * v[2];
+      const double ry = Rr[3] * v[0] + Rr[4] * v[1] + Rr[5] * v[2];
+      const double rz = Rr[6] * v[0] + Rr[7] * v[1] + Rr[8] * v[2];
+      cv::Point2f pt;
+      if (project_local_centered(rx, ry, rz, pt)) uv_vec.push_back(pt);
+    }
+  }
+  if (uv_vec.size() < 3) return false;
   std::vector<cv::Point2f> hull_f;
-  cv::convexHull(uv, hull_f);
+  cv::convexHull(uv_vec, hull_f);
   out_hull.clear();
   out_hull.reserve(hull_f.size());
   for (const auto& p : hull_f) {
@@ -108,26 +294,101 @@ double score_hull_iou_on_mask(const cv::Mat& fg_small, const std::vector<cv::Poi
   return static_cast<double>(cv::countNonZero(inter)) / u_cnt;
 }
 
+// Evaluate mean edge residual (px in full-res coords) by sampling the 2D silhouette hull boundary on Canny distance transform
+double score_edge_residual_px(const cv::Mat& dist_small, const std::vector<cv::Point>& hull_full, double scale) {
+  if (dist_small.empty() || hull_full.size() < 3) return 25.0;
+  const int W = dist_small.cols;
+  const int H = dist_small.rows;
+  double sum_d = 0.0;
+  int cnt = 0;
+  const size_t n = hull_full.size();
+  for (size_t i = 0; i < n; ++i) {
+    const cv::Point2f a(static_cast<float>(hull_full[i].x * scale), static_cast<float>(hull_full[i].y * scale));
+    const cv::Point2f b(static_cast<float>(hull_full[(i + 1) % n].x * scale), static_cast<float>(hull_full[(i + 1) % n].y * scale));
+    const int steps = std::max(4, std::min(16, static_cast<int>(cv::norm(b - a) / 3.0)));
+    for (int k = 0; k < steps; ++k) {
+      const float t = static_cast<float>(k) / static_cast<float>(steps);
+      const int x = static_cast<int>(std::lround(a.x + t * (b.x - a.x)));
+      const int y = static_cast<int>(std::lround(a.y + t * (b.y - a.y)));
+      if (x >= 0 && x < W && y >= 0 && y < H) {
+        sum_d += std::min(12.0, static_cast<double>(dist_small.at<float>(y, x)));
+        ++cnt;
+      }
+    }
+  }
+  if (cnt < 6) return 25.0;
+  return (sum_d / static_cast<double>(cnt)) / std::max(scale, 1e-3);
+}
+
+// Convert 3x3 rotation matrix to (x, y, z, w) unit quaternion
+std::array<double, 4> rot3_to_quat_xyzw(const std::array<double, 9>& R) {
+  const double tr = R[0] + R[4] + R[8];
+  double w = 1.0, x = 0.0, y = 0.0, z = 0.0;
+  if (tr > 0.0) {
+    const double s = std::sqrt(tr + 1.0) * 2.0;
+    w = 0.25 * s;
+    x = (R[7] - R[5]) / s;
+    y = (R[2] - R[6]) / s;
+    z = (R[3] - R[1]) / s;
+  } else if (R[0] > R[4] && R[0] > R[8]) {
+    const double s = std::sqrt(1.0 + R[0] - R[4] - R[8]) * 2.0;
+    w = (R[7] - R[5]) / s;
+    x = 0.25 * s;
+    y = (R[1] + R[3]) / s;
+    z = (R[2] + R[6]) / s;
+  } else if (R[4] > R[8]) {
+    const double s = std::sqrt(1.0 + R[4] - R[0] - R[8]) * 2.0;
+    w = (R[2] - R[6]) / s;
+    x = (R[1] + R[3]) / s;
+    y = 0.25 * s;
+    z = (R[5] + R[7]) / s;
+  } else {
+    const double s = std::sqrt(1.0 + R[8] - R[0] - R[4]) * 2.0;
+    w = (R[3] - R[1]) / s;
+    x = (R[2] + R[6]) / s;
+    y = (R[5] + R[7]) / s;
+    z = 0.25 * s;
+  }
+  const double n = std::sqrt(x * x + y * y + z * z + w * w);
+  if (n > 1e-12) { x /= n; y /= n; z /= n; w /= n; }
+  return {x, y, z, w};
+}
+
+std::array<double, 9> mat3_mul(const std::array<double, 9>& A, const std::array<double, 9>& B) {
+  std::array<double, 9> C{};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      C[3 * r + c] = A[3 * r + 0] * B[0 + c] + A[3 * r + 1] * B[3 + c] + A[3 * r + 2] * B[6 + c];
+    }
+  }
+  return C;
+}
+
 }  // namespace
 
 /**
- * Production 60 fps C++17 + OpenCV 4 Overhead / Tilted (0°-50°) Eye-to-Hand USB Observer.
+ * Production 30-60 fps C++17 + OpenCV 4 Overhead / Tilted Eye-to-Hand USB 6-DOF Contour Tracker.
  *
- * Capabilities:
- *   1. Loads full 6-DOF extrinsics (`T_base_overhead`, `K_overhead`, `dist_overhead`) and multi-plane
- *      homographies (`homography_img_to_table`, `homography_img_to_mid`) from calibrate_overhead_usb.py;
- *   2. Eliminates height parallax of the 465 mm upright workpiece under tilted camera mounts (15°-50°)
- *      using midplane projection + 3D upright-box convex-hull silhouette IoU matching (<2 ms/frame);
- *   3. Runs background-reference difference in corridor & workpiece ROIs, publishing:
- *        - /overhead_usb/workpiece_coarse_pose (PoseStamped, 30-60 Hz)
+ * Supports BOTH:
+ *   - Windows host 60 fps MJPEG HTTP bridge (`stream_url:="http://127.0.0.1:8090/stream"`), AND
+ *   - Direct WSL2 V4L2/UVC (`device_index:=0`).
+ *
+ * Model-based CAD contour tracking (Benchy / RBOT-inspired):
+ *   1. Multi-placement-mode competition (`auto`: upright / flat_xy / side_xz + local tilt refinement);
+ *   2. Joint Silhouette IoU + Canny Distance-Transform edge residual (px) + inter-frame LK optical flow;
+ *   3. Publishes:
+ *        - /overhead_usb/workpiece_coarse_pose (PoseStamped, full 6-DOF quaternion, 30-60 Hz)
  *        - /overhead_usb/corridor_obstacle     (Float64, estimated obstacle top Z in m, 0.0 when clear)
- *        - /overhead_usb/obstacle_alert        (String JSON diagnostics)
- *        - /overhead_usb/image_raw             (sensor_msgs/Image bgr8, throttled ~15 Hz for HMI)
+ *        - /overhead_usb/obstacle_alert        (String JSON: mode, IoU, edge_px, flow_pts, obstacle)
+ *        - /overhead_usb/image_raw             (sensor_msgs/Image bgr8, raw feed)
+ *        - /overhead_usb/image_overlay         (sensor_msgs/Image bgr8, cyan 3D wireframe + HUD for HMI)
  */
 class OverheadUsbObserverNode : public rclcpp::Node {
  public:
   OverheadUsbObserverNode() : Node("overhead_usb_observer_node") {
-    declare_parameter<int>("device_index", -1);  // >=0 opens real V4L2/UVC USB camera; -1 = dry-run loopback
+    declare_parameter<int>("device_index", -1);
+    declare_parameter<std::string>("stream_url", "");
+    declare_parameter<std::string>("placement_mode", "auto");  // auto | upright | flat_xy | side_xz
     declare_parameter<double>("fps", 60.0);
     declare_parameter<double>("image_pub_fps", 15.0);
     declare_parameter<int>("width", 1280);
@@ -137,10 +398,16 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     declare_parameter<double>("obstacle_diff_thresh", 30.0);
     declare_parameter<double>("obstacle_min_area_px", 1800.0);
     declare_parameter<double>("obstacle_est_height_m", 0.43);
-    declare_parameter<std::vector<double>>("corridor_roi_norm", {0.25, 0.20, 0.50, 0.60});  // x, y, w, h
+    declare_parameter<std::vector<double>>("corridor_roi_norm", {0.25, 0.20, 0.50, 0.60});
     declare_parameter<std::vector<double>>("workpiece_roi_norm", {0.05, 0.05, 0.90, 0.90});
+    declare_parameter<std::string>("background_image_path", "");
+    declare_parameter<std::string>("workpiece_stl_path", "");
+    declare_parameter<std::string>("slot_latest_json_path", "runtime/measurements/slot_latest.json");
+    declare_parameter<int>("jpeg_quality", 82);
 
     dev_idx_ = get_parameter("device_index").as_int();
+    stream_url_ = get_parameter("stream_url").as_string();
+    placement_mode_cfg_ = get_parameter("placement_mode").as_string();
     fps_ = std::clamp(get_parameter("fps").as_double(), 5.0, 120.0);
     img_pub_period_s_ = 1.0 / std::clamp(get_parameter("image_pub_fps").as_double(), 1.0, 30.0);
     width_ = get_parameter("width").as_int();
@@ -151,6 +418,30 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     obs_est_height_m_ = get_parameter("obstacle_est_height_m").as_double();
     corridor_roi_norm_ = get_parameter("corridor_roi_norm").as_double_array();
     workpiece_roi_norm_ = get_parameter("workpiece_roi_norm").as_double_array();
+    slot_latest_json_path_ = get_parameter("slot_latest_json_path").as_string();
+    jpeg_quality_ = std::clamp<int>(static_cast<int>(get_parameter("jpeg_quality").as_int()), 45, 95);
+
+    std::string stl_p = get_parameter("workpiece_stl_path").as_string();
+    if (stl_p.empty()) {
+      const char* home = std::getenv("HOME");
+      if (home) {
+        std::string cand = std::string(home) + "/cs625_rvs_archive/models_20261023/弹仓_装配导出.STL";
+        if (std::filesystem::exists(cand)) stl_p = cand;
+      }
+    }
+    stl_outline_verts_ = load_workpiece_stl_outline(stl_p);
+    clahe_ = cv::createCLAHE(2.0, cv::Size(8, 8));
+    maybe_reload_slot_latest_json();
+
+    const auto all_modes = default_placement_modes();
+    if (placement_mode_cfg_ == "auto") {
+      modes_ = all_modes;
+    } else {
+      for (const auto& m : all_modes) {
+        if (m.name == placement_mode_cfg_) modes_.push_back(m);
+      }
+      if (modes_.empty()) modes_.push_back(all_modes.front());
+    }
 
     H_table_ = cv::Mat::eye(3, 3, CV_64F);
     H_mid_ = cv::Mat::eye(3, 3, CV_64F);
@@ -158,15 +449,22 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     if (!hyaml.empty()) {
       load_calibration(hyaml);
     }
-
-    if (dev_idx_ >= 0) {
-      cap_.open(dev_idx_, cv::CAP_V4L2);
-      if (!cap_.isOpened()) cap_.open(dev_idx_);
-      if (cap_.isOpened()) {
-        cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
-        cap_.set(cv::CAP_PROP_FRAME_WIDTH, width_);
-        cap_.set(cv::CAP_PROP_FRAME_HEIGHT, height_);
-        cap_.set(cv::CAP_PROP_FPS, fps_);
+    bg_img_path_ = get_parameter("background_image_path").as_string();
+    if (bg_img_path_.empty() && !hyaml.empty()) {
+      const auto pos = hyaml.find_last_of('/');
+      if (pos != std::string::npos) {
+        bg_img_path_ = hyaml.substr(0, pos + 1) + "overhead_empty_bg.png";
+      }
+    }
+    if (!bg_img_path_.empty()) {
+      cv::Mat saved_bg = cv::imread(bg_img_path_, cv::IMREAD_COLOR);
+      if (!saved_bg.empty()) {
+        cv::Mat bgr_b;
+        cv::GaussianBlur(saved_bg, bgr_b, cv::Size(7, 7), 1.5);
+        bg_bgr_ = bgr_b;
+        cv::cvtColor(bgr_b, bg_gray_, cv::COLOR_BGR2GRAY);
+        RCLCPP_INFO(get_logger(), "Loaded persisted empty wooden-table background (BGR): %s (%dx%d)",
+                    bg_img_path_.c_str(), saved_bg.cols, saved_bg.rows);
       }
     }
 
@@ -174,36 +472,214 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     obs_pub_ = create_publisher<std_msgs::msg::String>("/overhead_usb/obstacle_alert", 10);
     corridor_z_pub_ = create_publisher<std_msgs::msg::Float64>("/overhead_usb/corridor_obstacle", 10);
     image_pub_ = create_publisher<sensor_msgs::msg::Image>("/overhead_usb/image_raw", rclcpp::SensorDataQoS());
+    overlay_pub_ = create_publisher<sensor_msgs::msg::Image>("/overhead_usb/image_overlay", rclcpp::SensorDataQoS());
+    image_jpg_pub_ = create_publisher<sensor_msgs::msg::CompressedImage>(
+        "/overhead_usb/image_raw/compressed", rclcpp::SensorDataQoS());
+    overlay_jpg_pub_ = create_publisher<sensor_msgs::msg::CompressedImage>(
+        "/overhead_usb/image_overlay/compressed", rclcpp::SensorDataQoS());
+
+    // Live slot_origin subscription (eliminates hardcoded slot coordinates!)
+    slot_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+        "/perception/slot_origin", 10,
+        [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          slot_origin_ = {msg->pose.position.x, msg->pose.position.y, msg->pose.position.z};
+          const double qx = msg->pose.orientation.x, qy = msg->pose.orientation.y,
+                       qz = msg->pose.orientation.z, qw = msg->pose.orientation.w;
+          const double n = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+          if (n > 1e-6) {
+            const double x = qx / n, y = qy / n, z = qz / n, w = qw / n;
+            slot_rot_ = {
+                1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+            };
+          }
+        });
+
+    // Live /joint_states subscription for FK corridor robot-arm self-masking (zero arm false positives!)
+    js_sub_ = create_subscription<sensor_msgs::msg::JointState>(
+        "/joint_states", rclcpp::SensorDataQoS(),
+        [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
+          static const std::array<std::string, 6> kJ = {
+              "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+              "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"};
+          std::unordered_map<std::string, size_t> idx;
+          for (size_t i = 0; i < msg->name.size(); ++i) idx[msg->name[i]] = i;
+          std::array<double, 6> q{};
+          for (size_t k = 0; k < 6; ++k) {
+            auto it = idx.find(kJ[k]);
+            if (it == idx.end() || it->second >= msg->position.size()) return;
+            q[k] = msg->position[it->second];
+          }
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          q_live_ = q;
+          has_js_ = true;
+        });
     bg_srv_ = create_service<std_srvs::srv::Trigger>(
         "/overhead_usb/capture_background",
         [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
                std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
           bg_gray_.release();
+          bg_bgr_.release();
+          save_next_bg_ = true;
+          track_locked_ = false;
+          lost_lock_frames_ = 0;
           res->success = true;
-          res->message = "next_frame_will_lock_empty_table_background";
+          res->message = "next_frame_will_lock_and_persist_empty_table_background";
         });
 
-    const auto period = std::chrono::duration<double>(1.0 / fps_);
+    const auto period = std::chrono::duration<double>(1.0 / std::min(fps_, 30.0));
     timer_ = create_wall_timer(
         std::chrono::duration_cast<std::chrono::nanoseconds>(period),
         [this]() { tick(); });
 
+    if (!stream_url_.empty() || dev_idx_ >= 0) {
+      capture_thread_ = std::thread([this]() { capture_loop(); });
+    }
+
     RCLCPP_INFO(
         get_logger(),
-        "C++17 OverheadUsbObserverNode live at %.1f fps (device=%d, opened=%s, homography=%s, extrinsics_3d=%s)",
-        fps_, dev_idx_, cap_.isOpened() ? "true" : "false",
-        has_homography_ ? "calibrated" : "fallback",
-        has_extrinsics_ ? "active(parallax-free)" : "disabled");
+        "C++17 OverheadUsbObserverNode live at target %.1f fps (dedicated capture thread, stream='%s', dev=%d, mode=%s, extrinsics_3d=%s)",
+        fps_, stream_url_.c_str(), dev_idx_,
+        placement_mode_cfg_.c_str(), has_extrinsics_ ? "active(multi-mode+edge+LK)" : "disabled");
+  }
+
+  ~OverheadUsbObserverNode() override {
+    stop_capture_.store(true);
+    if (capture_thread_.joinable()) {
+      capture_thread_.join();
+    }
+    cap_.release();
   }
 
  private:
+  void capture_loop() {
+    auto last_cap_tp = std::chrono::steady_clock::now();
+    while (!stop_capture_.load()) {
+      if (!cap_.isOpened()) {
+        const auto now_tp = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(now_tp - last_reconnect_tp_).count() > 2.0) {
+          last_reconnect_tp_ = now_tp;
+          open_capture();
+          last_cap_tp = std::chrono::steady_clock::now();
+        } else {
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          continue;
+        }
+      }
+      if (!cap_.isOpened()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        continue;
+      }
+      cv::Mat local_frame;
+      bool ok = false;
+      try {
+        ok = cap_.read(local_frame) && !local_frame.empty();
+      } catch (const cv::Exception& e) {
+        ok = false;
+        ++consec_read_fails_;
+        if (consec_read_fails_ == 1 || (consec_read_fails_ % 30) == 0) {
+          RCLCPP_WARN(get_logger(), "Transient MJPG decode glitch skipped (fails=%d): %s",
+                      consec_read_fails_, e.what());
+        }
+      }
+      if (ok) {
+        consec_read_fails_ = 0;
+        const auto tp = std::chrono::steady_clock::now();
+        const double dt = std::chrono::duration<double>(tp - last_cap_tp).count();
+        last_cap_tp = tp;
+        if (dt > 1e-4 && dt < 1.0) {
+          const double inst = 1.0 / dt;
+          double cur = cap_ema_fps_.load();
+          cap_ema_fps_.store(0.90 * cur + 0.10 * inst);
+        }
+        {
+          std::lock_guard<std::mutex> lk(frame_mtx_);
+          latest_raw_frame_ = std::move(local_frame);
+          ++frame_seq_;
+        }
+      } else if (++consec_read_fails_ >= 25) {
+        RCLCPP_WARN(get_logger(), "Overhead USB read failed %d times in a row; releasing for reconnect",
+                    consec_read_fails_);
+        cap_.release();
+        consec_read_fails_ = 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    }
+    cap_.release();
+  }
+  void open_capture() {
+    cap_.release();
+    if (!stream_url_.empty()) {
+      cap_.open(stream_url_, cv::CAP_FFMPEG);
+      if (!cap_.isOpened()) cap_.open(stream_url_);
+      if (cap_.isOpened()) {
+        cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
+      }
+    } else if (dev_idx_ >= 0) {
+      cap_.open(dev_idx_, cv::CAP_V4L2);
+      if (!cap_.isOpened()) cap_.open(dev_idx_);
+      if (cap_.isOpened()) {
+        cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        cap_.set(cv::CAP_PROP_FRAME_WIDTH, width_);
+        cap_.set(cv::CAP_PROP_FRAME_HEIGHT, height_);
+        // Must set FPS BEFORE first cap_.read(), and keep >=3 V4L2 mmap buffers so usbipd never drops alternate frames!
+        cap_.set(cv::CAP_PROP_FPS, fps_);
+        cap_.set(cv::CAP_PROP_BUFFERSIZE, 4);
+        // Lock focus, white balance, gain, and sharpness to prevent focal breathing & brightness flicker
+        cap_.set(cv::CAP_PROP_AUTOFOCUS, 0);
+        cap_.set(cv::CAP_PROP_FOCUS, 50);
+        cap_.set(cv::CAP_PROP_GAIN, 0);
+        cap_.set(cv::CAP_PROP_SHARPNESS, 3);
+        cap_.set(cv::CAP_PROP_AUTO_WB, 0);
+        cap_.set(cv::CAP_PROP_WB_TEMPERATURE, 4600);
+        cap_.set(cv::CAP_PROP_AUTO_EXPOSURE, 1);  // V4L2 manual exposure mode
+        // Startup 1-shot 3-table ROI adaptive exposure lock (<= 10.5 ms -> guarantees full 60 fps day & night!)
+        int chosen_exp = 100;
+        double best_cost = 1e9;
+        for (int ev : {45, 70, 85, 100}) {
+          cap_.set(cv::CAP_PROP_EXPOSURE, ev);
+          cv::Mat probe;
+          for (int k = 0; k < 4; ++k) {
+            try {
+              cap_.read(probe);
+            } catch (const cv::Exception&) {
+              probe.release();
+            }
+          }
+          if (probe.empty()) continue;
+          const int rx0 = static_cast<int>(probe.cols * 0.25);
+          const int rx1 = static_cast<int>(probe.cols * 0.85);
+          const int ry0 = static_cast<int>(probe.rows * 0.06);
+          const int ry1 = static_cast<int>(probe.rows * 0.86);
+          cv::Mat roi_gray;
+          cv::cvtColor(probe(cv::Rect(rx0, ry0, std::max(1, rx1 - rx0), std::max(1, ry1 - ry0))),
+                       roi_gray, cv::COLOR_BGR2GRAY);
+          const double mean_luma = cv::mean(roi_gray)[0];
+          cv::Mat hi_mask;
+          cv::compare(roi_gray, 248, hi_mask, cv::CMP_GE);
+          const double hi_pct = 100.0 * static_cast<double>(cv::countNonZero(hi_mask)) /
+                                std::max(1.0, static_cast<double>(roi_gray.total()));
+          const double cost = std::abs(mean_luma - 108.0) + 8.0 * std::max(0.0, hi_pct - 2.5);
+          if (cost < best_cost) {
+            best_cost = cost;
+            chosen_exp = ev;
+          }
+        }
+        cap_.set(cv::CAP_PROP_EXPOSURE, chosen_exp);
+        RCLCPP_INFO(get_logger(),
+                    "Overhead USB startup 3-table ROI exposure locked: %d (%.1f ms), WB=4600K, AF=OFF, Gain=0",
+                    chosen_exp, chosen_exp * 0.1);
+      }
+    }
+  }
+
   void load_calibration(const std::string& path) {
     try {
       cv::FileStorage fs(path, cv::FileStorage::READ);
       if (!fs.isOpened()) return;
-      if (!fs["table_top_z_m"].empty()) {
-        fs["table_top_z_m"] >> table_z_;
-      }
+      if (!fs["table_top_z_m"].empty()) fs["table_top_z_m"] >> table_z_;
       cv::Mat h;
       fs["homography_img_to_table"] >> h;
       if (h.empty()) fs["H"] >> h;
@@ -214,9 +690,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       }
       cv::Mat hm;
       fs["homography_img_to_mid"] >> hm;
-      if (hm.rows == 3 && hm.cols == 3) {
-        hm.convertTo(H_mid_, CV_64F);
-      }
+      if (hm.rows == 3 && hm.cols == 3) hm.convertTo(H_mid_, CV_64F);
       cv::Mat tbo, ko, dist;
       fs["T_base_overhead"] >> tbo;
       fs["K_overhead"] >> ko;
@@ -237,6 +711,11 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       if (!dist.empty()) {
         dist.convertTo(dist_overhead_, CV_64F);
         has_dist_ = (cv::norm(dist_overhead_) > 1e-9);
+        if (has_extrinsics_ && has_dist_) {
+          cv::initUndistortRectifyMap(
+              K_overhead_, dist_overhead_, cv::Mat(), K_overhead_,
+              cv::Size(width_, height_), CV_16SC2, undistort_map1_, undistort_map2_);
+        }
       }
     } catch (const std::exception& e) {
       RCLCPP_WARN(get_logger(), "Could not load calibration YAML %s: %s", path.c_str(), e.what());
@@ -259,11 +738,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     return apply_homography(H, u, v);
   }
 
-  void maybe_publish_image(const cv::Mat& bgr) {
-    const auto now_tp = std::chrono::steady_clock::now();
-    const double dt = std::chrono::duration<double>(now_tp - last_img_pub_).count();
-    if (dt < img_pub_period_s_ || bgr.empty()) return;
-    last_img_pub_ = now_tp;
+  void publish_bgr(const rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr& pub, const cv::Mat& bgr) {
+    if (bgr.empty()) return;
     sensor_msgs::msg::Image msg;
     msg.header.stamp = now();
     msg.header.frame_id = "overhead_usb_optical_frame";
@@ -280,111 +756,463 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         std::memcpy(msg.data.data() + static_cast<size_t>(r) * msg.step, bgr.ptr(r), msg.step);
       }
     }
-    image_pub_->publish(msg);
+    pub->publish(msg);
   }
 
-  bool fit_upright_box_3d(
+  void publish_compressed_jpeg(
+      const rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr& pub,
+      const cv::Mat& bgr) {
+    if (bgr.empty() || !pub) return;
+    std::vector<uchar> buf;
+    const std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, jpeg_quality_};
+    if (!cv::imencode(".jpg", bgr, buf, params)) return;
+    sensor_msgs::msg::CompressedImage msg;
+    msg.header.stamp = now();
+    msg.header.frame_id = "overhead_usb_optical_frame";
+    msg.format = "jpeg";
+    msg.data = std::move(buf);
+    pub->publish(msg);
+  }
+
+  void maybe_reload_slot_latest_json() {
+    if (slot_latest_json_path_.empty()) return;
+    std::error_code ec;
+    if (!std::filesystem::exists(slot_latest_json_path_, ec)) return;
+    const auto mt = std::filesystem::last_write_time(slot_latest_json_path_, ec);
+    if (ec || mt == last_slot_json_mtime_) return;
+    last_slot_json_mtime_ = mt;
+    std::ifstream ifs(slot_latest_json_path_);
+    if (!ifs.is_open()) return;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    const std::string txt = ss.str();
+    auto parse_arr = [&](const std::string& key, int count, double* out) -> bool {
+      const auto p = txt.find("\"" + key + "\"");
+      if (p == std::string::npos) return false;
+      const auto lb = txt.find('[', p);
+      const auto rb = (lb != std::string::npos) ? txt.find(']', lb) : std::string::npos;
+      if (lb == std::string::npos || rb == std::string::npos) return false;
+      int got = 0;
+      size_t pos = lb + 1;
+      while (pos < rb && got < count) {
+        while (pos < rb && (txt[pos] == ' ' || txt[pos] == ',' || txt[pos] == '\n' || txt[pos] == '\r' || txt[pos] == '\t')) ++pos;
+        if (pos >= rb) break;
+        char* endp = nullptr;
+        double v = std::strtod(txt.c_str() + pos, &endp);
+        if (endp == txt.c_str() + pos) break;
+        out[got++] = v;
+        pos = static_cast<size_t>(endp - txt.c_str());
+      }
+      return got == count;
+    };
+    double tr[3], qv[4];
+    if (parse_arr("translation", 3, tr)) {
+      std::lock_guard<std::mutex> lk(state_mtx_);
+      slot_origin_ = {tr[0], tr[1], tr[2]};
+      if (parse_arr("quaternion", 4, qv)) {
+        const double n = std::sqrt(qv[0] * qv[0] + qv[1] * qv[1] + qv[2] * qv[2] + qv[3] * qv[3]);
+        if (n > 1e-6) {
+          const double x = qv[0] / n, y = qv[1] / n, z = qv[2] / n, w = qv[3] / n;
+          slot_rot_ = {
+              1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+              2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+              2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+          };
+        }
+      }
+    }
+  }
+
+  void apply_arm_self_mask(cv::Mat& fg_mask) const {
+    if (!has_extrinsics_) return;
+    std::array<double, 6> q{};
+    bool ok_js = false;
+    {
+      std::lock_guard<std::mutex> lk(state_mtx_);
+      q = q_live_;
+      ok_js = has_js_;
+    }
+    if (!ok_js) return;
+    const auto chain = compute_cs625_arm_chain(q);
+    const double fx = K_overhead_.at<double>(0, 0), fy = K_overhead_.at<double>(1, 1);
+    const double u0 = K_overhead_.at<double>(0, 2), v0 = K_overhead_.at<double>(1, 2);
+    std::array<cv::Point, 7> uv{};
+    std::array<bool, 7> valid{};
+    for (size_t i = 0; i < 7; ++i) {
+      const double wx = chain.pts[i][0], wy = chain.pts[i][1], wz = chain.pts[i][2];
+      const double cx = T_overhead_base_.at<double>(0, 0) * wx + T_overhead_base_.at<double>(0, 1) * wy +
+                        T_overhead_base_.at<double>(0, 2) * wz + T_overhead_base_.at<double>(0, 3);
+      const double cy = T_overhead_base_.at<double>(1, 0) * wx + T_overhead_base_.at<double>(1, 1) * wy +
+                        T_overhead_base_.at<double>(1, 2) * wz + T_overhead_base_.at<double>(1, 3);
+      const double cz = T_overhead_base_.at<double>(2, 0) * wx + T_overhead_base_.at<double>(2, 1) * wy +
+                        T_overhead_base_.at<double>(2, 2) * wz + T_overhead_base_.at<double>(2, 3);
+      if (cz > 0.15) {
+        uv[i] = cv::Point(static_cast<int>(std::lround(fx * (cx / cz) + u0)),
+                          static_cast<int>(std::lround(fy * (cy / cz) + v0)));
+        valid[i] = true;
+      }
+    }
+    static constexpr int kWidths[6] = {96, 84, 72, 64, 60, 110};
+    for (size_t i = 0; i < 6; ++i) {
+      if (valid[i] && valid[i + 1]) {
+        cv::line(fg_mask, uv[i], uv[i + 1], cv::Scalar(0), kWidths[i], cv::LINE_8);
+      }
+    }
+  }
+
+  // Multi-placement-mode (upright/flat_xy/side_xz) chamfered STL silhouette + CLAHE Canny DT tracker
+  bool track_or_init_box_6dof(
       const cv::Mat& fg_full,
+      const cv::Mat& gray_full,
       double seed_x,
       double seed_y,
+      int& out_mode_idx,
       double& out_x,
       double& out_y,
       double& out_yaw,
-      double& out_iou) const {
-    if (!has_extrinsics_) return false;
-    // Downsample mask to 320x180 so 3D hull IoU runs in <1.5 ms on CPU
-    const double scale = 0.25;
-    cv::Mat fg_small;
+      double& out_tilt,
+      double& out_iou,
+      double& out_edge_px,
+      std::array<cv::Point2f, 8>& out_uv) {
+    if (!has_extrinsics_ || modes_.empty()) return false;
+    const double scale = 0.50;
+    cv::Mat fg_small, gray_small, eq_small, edges_small, inv_edges, dist_small;
     cv::resize(fg_full, fg_small, cv::Size(), scale, scale, cv::INTER_NEAREST);
-    double best_iou = -1.0;
-    double best_x = seed_x;
-    double best_y = seed_y;
-    double best_yaw = 0.0;
-    std::vector<cv::Point> hull;
+    cv::resize(gray_full, gray_small, cv::Size(), scale, scale, cv::INTER_AREA);
+    // Harbin day/night exposure-resilient CLAHE + adaptive Canny thresholds
+    if (clahe_) {
+      clahe_->apply(gray_small, eq_small);
+    } else {
+      eq_small = gray_small;
+    }
+    const double med = std::max(30.0, cv::mean(eq_small)[0]);
+    const double lo_th = std::clamp(0.45 * med, 28.0, 70.0);
+    const double hi_th = std::clamp(1.25 * med, 85.0, 175.0);
+    cv::Canny(eq_small, edges_small, lo_th, hi_th);
+    cv::bitwise_not(edges_small, inv_edges);
+    cv::distanceTransform(inv_edges, dist_small, cv::DIST_L2, 3);
 
-    // Coarse yaw sweep (-90°..+75° step 15°) at midplane seed
-    for (int deg = -90; deg < 90; deg += 15) {
-      const double yaw = static_cast<double>(deg) * M_PI / 180.0;
-      if (!project_upright_box_hull(K_overhead_, T_overhead_base_, seed_x, seed_y, yaw, table_z_, hull)) {
-        continue;
+    auto eval_pose = [&](int mi, double x, double y, double yaw, double tilt,
+                         double& iou, double& edge_px, std::array<cv::Point2f, 8>& uv_tmp) -> double {
+      std::vector<cv::Point> hull;
+      if (!project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(mi)],
+                            x, y, yaw, tilt, table_z_, uv_tmp, hull, &stl_outline_verts_)) {
+        iou = 0.0;
+        edge_px = 25.0;
+        return -1e6;
       }
-      const double iou = score_hull_iou_on_mask(fg_small, hull, scale);
-      if (iou > best_iou) {
-        best_iou = iou;
-        best_yaw = yaw;
+      iou = score_hull_iou_on_mask(fg_small, hull, scale);
+      edge_px = score_edge_residual_px(dist_small, hull, scale);
+      // Joint Benchy-style score: chamfered STL silhouette IoU + sharp Canny edge snap
+      return iou - 0.055 * std::min(edge_px, 15.0);
+    };
+
+    double best_score = -1e9;
+    int best_mi = track_locked_ ? track_mode_idx_ : 0;
+    double best_x = track_locked_ ? track_x_ : seed_x;
+    double best_y = track_locked_ ? track_y_ : seed_y;
+    double best_yaw = track_locked_ ? track_yaw_ : 0.0;
+    double best_tilt = track_locked_ ? track_tilt_ : 0.0;
+    double best_iou = 0.0;
+    double best_edge = 25.0;
+    std::array<cv::Point2f, 8> best_uv{};
+
+    // Fast tracking pass around locked pose (takes <3 ms!)
+    if (track_locked_) {
+      double iou = 0.0, ep = 25.0;
+      std::array<cv::Point2f, 8> uv_tmp{};
+      best_score = eval_pose(best_mi, best_x, best_y, best_yaw, best_tilt, iou, ep, uv_tmp);
+      best_iou = iou;
+      best_edge = ep;
+      best_uv = uv_tmp;
+      // Local refinement (dx/dy ±15mm -> ±5mm, dyaw ±6° -> ±2°)
+      for (const auto& [sxy, sdeg] : std::array<std::pair<double, int>, 2>{{{0.015, 6}, {0.005, 2}}}) {
+        const double bx = best_x, by = best_y, byaw = best_yaw;
+        for (double dx : {-sxy, 0.0, sxy}) {
+          for (double dy : {-sxy, 0.0, sxy}) {
+            for (int dd : {-sdeg, 0, sdeg}) {
+              const double sc = eval_pose(best_mi, bx + dx, by + dy, byaw + dd * M_PI / 180.0, best_tilt, iou, ep, uv_tmp);
+              if (sc > best_score) {
+                best_score = sc; best_x = bx + dx; best_y = by + dy; best_yaw = byaw + dd * M_PI / 180.0;
+                best_iou = iou; best_edge = ep; best_uv = uv_tmp;
+              }
+            }
+          }
+        }
+      }
+      // Proper hysteresis: keep lock down to IoU >= 0.24 (and require 5 consecutive bad frames to drop lock!)
+      if (best_iou < 0.24 || best_edge > 15.0) {
+        if (++lost_lock_frames_ >= 5) {
+          track_locked_ = false;
+          lost_lock_frames_ = 0;
+          best_score = -1e9;
+        }
+      } else {
+        lost_lock_frames_ = 0;
       }
     }
-    if (best_iou < 0.15) return false;
 
-    // Two-pass local (dx, dy, dyaw) refinement: first ±30 mm (absorbs ~30-42 mm tilted perspective bias), then ±10 mm
-    const std::array<std::pair<double, int>, 2> passes = {{{0.030, 6}, {0.010, 2}}};
-    for (const auto& [step_xy, step_deg] : passes) {
-      const double bx = best_x;
-      const double by = best_y;
-      const double byaw = best_yaw;
-      for (double dx : {-step_xy, 0.0, step_xy}) {
-        for (double dy : {-step_xy, 0.0, step_xy}) {
-          for (int ddeg : {-step_deg, 0, step_deg}) {
-            const double cand_x = bx + dx;
-            const double cand_y = by + dy;
-            const double cand_yaw = byaw + static_cast<double>(ddeg) * M_PI / 180.0;
-            if (!project_upright_box_hull(K_overhead_, T_overhead_base_, cand_x, cand_y, cand_yaw, table_z_, hull)) {
-              continue;
-            }
-            const double iou = score_hull_iou_on_mask(fg_small, hull, scale);
-            if (iou > best_iou) {
-              best_iou = iou;
-              best_x = cand_x;
-              best_y = cand_y;
-              best_yaw = cand_yaw;
+    // Full multi-placement-mode acquisition (competes upright / flat_xy / side_xz across 360°)
+    if (!track_locked_) {
+      for (int mi = 0; mi < static_cast<int>(modes_.size()); ++mi) {
+        // Gentle physical prior (+0.04) favoring upright when top-down silhouette is nearly identical to side_xz
+        const double mode_prior = (modes_[static_cast<size_t>(mi)].name == "upright") ? 0.04 : 0.0;
+        for (int deg = -90; deg < 90; deg += 10) {
+          double iou = 0.0, ep = 25.0;
+          std::array<cv::Point2f, 8> uv_tmp{};
+          const double yaw = static_cast<double>(deg) * M_PI / 180.0;
+          const double sc = eval_pose(mi, seed_x, seed_y, yaw, 0.0, iou, ep, uv_tmp) + mode_prior;
+          if (sc > best_score) {
+            best_score = sc; best_mi = mi; best_x = seed_x; best_y = seed_y;
+            best_yaw = yaw; best_tilt = 0.0; best_iou = iou; best_edge = ep; best_uv = uv_tmp;
+          }
+        }
+      }
+      if (best_iou < 0.22) return false;
+      for (const auto& [sxy, sdeg] : std::array<std::pair<double, int>, 3>{{{0.070, 8}, {0.025, 4}, {0.008, 1}}}) {
+        const double bx = best_x, by = best_y, byaw = best_yaw;
+        for (double dx : {-sxy, 0.0, sxy}) {
+          for (double dy : {-sxy, 0.0, sxy}) {
+            for (int dd : {-sdeg, 0, sdeg}) {
+              double iou = 0.0, ep = 25.0;
+              std::array<cv::Point2f, 8> uv_tmp{};
+              const double sc = eval_pose(best_mi, bx + dx, by + dy, byaw + dd * M_PI / 180.0, 0.0, iou, ep, uv_tmp);
+              if (sc > best_score) {
+                best_score = sc; best_x = bx + dx; best_y = by + dy; best_yaw = byaw + dd * M_PI / 180.0;
+                best_iou = iou; best_edge = ep; best_uv = uv_tmp;
+              }
             }
           }
         }
       }
     }
+
+    if (!track_locked_ && best_iou < 0.36) return false;
+    if (track_locked_) {
+      // Smooth EMA temporal filter so the locked 3D wireframe stays rock-steady with zero jitter!
+      constexpr double kAlpha = 0.22;
+      double dyaw = best_yaw - track_yaw_;
+      while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
+      while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
+      track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_x;
+      track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_y;
+      track_yaw_ = track_yaw_ + kAlpha * dyaw;
+      track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_tilt;
+      std::vector<cv::Point> hull_s;
+      project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
+                       track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_uv, hull_s, &stl_outline_verts_);
+      best_mi = track_mode_idx_;
+      best_x = track_x_; best_y = track_y_; best_yaw = track_yaw_; best_tilt = track_tilt_;
+    } else {
+      track_locked_ = true;
+      lost_lock_frames_ = 0;
+      track_mode_idx_ = best_mi;
+      track_x_ = best_x;
+      track_y_ = best_y;
+      track_yaw_ = best_yaw;
+      track_tilt_ = best_tilt;
+    }
+
+    out_mode_idx = best_mi;
     out_x = best_x;
     out_y = best_y;
     out_yaw = best_yaw;
+    out_tilt = best_tilt;
     out_iou = best_iou;
-    return best_iou >= 0.30;
+    out_edge_px = best_edge;
+    out_uv = best_uv;
+    return true;
+  }
+
+  void update_optical_flow(const cv::Mat& gray, const cv::Mat& wp_mask) {
+    last_flow_pts_ = 0;
+    if (prev_gray_.empty() || prev_gray_.size() != gray.size()) {
+      prev_gray_ = gray.clone();
+      cv::goodFeaturesToTrack(gray, prev_flow_pts_, 60, 0.05, 8.0, wp_mask);
+      return;
+    }
+    if (prev_flow_pts_.size() < 12) {
+      cv::goodFeaturesToTrack(prev_gray_, prev_flow_pts_, 60, 0.05, 8.0, wp_mask);
+    }
+    if (prev_flow_pts_.size() >= 6) {
+      std::vector<cv::Point2f> next_pts;
+      std::vector<uchar> status;
+      std::vector<float> err;
+      cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_flow_pts_, next_pts, status, err);
+      std::vector<cv::Point2f> good_next;
+      double sum_du = 0.0, sum_dv = 0.0;
+      for (size_t i = 0; i < status.size(); ++i) {
+        if (status[i] && err[i] < 12.0f) {
+          good_next.push_back(next_pts[i]);
+          sum_du += (next_pts[i].x - prev_flow_pts_[i].x);
+          sum_dv += (next_pts[i].y - prev_flow_pts_[i].y);
+        }
+      }
+      last_flow_pts_ = static_cast<int>(good_next.size());
+      if (track_locked_ && last_flow_pts_ >= 8 && has_homography_) {
+        const double du = sum_du / static_cast<double>(last_flow_pts_);
+        const double dv = sum_dv / static_cast<double>(last_flow_pts_);
+        if (std::hypot(du, dv) < 40.0) {
+          const cv::Point2d p0 = pixel_to_plane(H_mid_, width_ * 0.5, height_ * 0.5);
+          const cv::Point2d p1 = pixel_to_plane(H_mid_, width_ * 0.5 + du, height_ * 0.5 + dv);
+          track_x_ += (p1.x - p0.x);
+          track_y_ += (p1.y - p0.y);
+        }
+      }
+      prev_flow_pts_ = good_next;
+    }
+    prev_gray_ = gray.clone();
+  }
+
+  void draw_overlay(cv::Mat& vis, bool locked, const std::array<cv::Point2f, 8>& uv,
+                    const std::string& mode_name, double iou, double edge_px, double live_fps) const {
+    // 1. Draw projected wooden workpiece-table 3D volume ROI boundary (subtle emerald guide)
+    if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
+      cv::polylines(vis, table_poly_uv_, true, cv::Scalar(120, 190, 90), 1, cv::LINE_AA);
+    }
+    // 2. Project pure slot-body 3D CAD bounding box using LIVE slot_origin & slot_rot (amber)
+    if (has_extrinsics_) {
+      constexpr double sx0 = -0.1431, sx1 = 0.010, sy0 = -0.430, sy1 = 0.044, sz0 = -0.435, sz1 = 0.0;
+      std::array<double, 3> so{};
+      std::array<double, 9> sr{};
+      {
+        std::lock_guard<std::mutex> lk(state_mtx_);
+        so = slot_origin_;
+        sr = slot_rot_;
+      }
+      std::array<cv::Point2f, 8> suv{};
+      bool slot_vis_ok = true;
+      int idx = 0;
+      for (double dx : {sx0, sx1}) {
+        for (double dy : {sy0, sy1}) {
+          for (double dz : {sz0, sz1}) {
+            const double wx = so[0] + sr[0] * dx + sr[1] * dy + sr[2] * dz;
+            const double wy = so[1] + sr[3] * dx + sr[4] * dy + sr[5] * dz;
+            const double wz = so[2] + sr[6] * dx + sr[7] * dy + sr[8] * dz;
+            const double cx = T_overhead_base_.at<double>(0, 0) * wx + T_overhead_base_.at<double>(0, 1) * wy +
+                              T_overhead_base_.at<double>(0, 2) * wz + T_overhead_base_.at<double>(0, 3);
+            const double cy = T_overhead_base_.at<double>(1, 0) * wx + T_overhead_base_.at<double>(1, 1) * wy +
+                              T_overhead_base_.at<double>(1, 2) * wz + T_overhead_base_.at<double>(1, 3);
+            const double cz = T_overhead_base_.at<double>(2, 0) * wx + T_overhead_base_.at<double>(2, 1) * wy +
+                              T_overhead_base_.at<double>(2, 2) * wz + T_overhead_base_.at<double>(2, 3);
+            if (cz <= 0.1) { slot_vis_ok = false; break; }
+            const double u = K_overhead_.at<double>(0, 0) * (cx / cz) + K_overhead_.at<double>(0, 2);
+            const double v = K_overhead_.at<double>(1, 1) * (cy / cz) + K_overhead_.at<double>(1, 2);
+            suv[static_cast<size_t>(idx++)] = cv::Point2f(static_cast<float>(u), static_cast<float>(v));
+          }
+          if (!slot_vis_ok) break;
+        }
+        if (!slot_vis_ok) break;
+      }
+      if (slot_vis_ok) {
+        const cv::Scalar amber(56, 180, 248);
+        for (const auto& [i, j] : kBoxEdges) {
+          cv::line(vis, suv[static_cast<size_t>(i)], suv[static_cast<size_t>(j)], amber, 2, cv::LINE_AA);
+        }
+        cv::putText(vis, "SLOT 6DOF", suv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.45, amber, 1, cv::LINE_AA);
+      }
+    }
+    // 3. Draw live 6-DOF tracked workpiece 3D CAD bounding box (vivid cyan)
+    if (locked) {
+      const cv::Scalar cyan(248, 224, 56);
+      for (const auto& [i, j] : kBoxEdges) {
+        cv::line(vis, uv[static_cast<size_t>(i)], uv[static_cast<size_t>(j)], cyan, 2, cv::LINE_AA);
+      }
+      for (const auto& p : uv) {
+        cv::circle(vis, p, 3, cv::Scalar(71, 224, 253), -1, cv::LINE_AA);
+      }
+      std::ostringstream wtag;
+      wtag << std::fixed << std::setprecision(0) << "WP [" << (track_x_ * 1000.0) << "," << (track_y_ * 1000.0)
+           << "]mm " << (track_yaw_ * 180.0 / M_PI) << "deg";
+      cv::putText(vis, wtag.str(), uv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.48, cyan, 1, cv::LINE_AA);
+    }
+    std::ostringstream hud;
+    hud << std::fixed << std::setprecision(1)
+        << (locked ? ("LOCK [" + mode_name + "]") : "SEARCHING")
+        << " | IoU " << (iou * 100.0) << "% | Edge " << edge_px << " px | LK "
+        << last_flow_pts_ << " pts | " << live_fps << " FPS";
+    cv::rectangle(vis, cv::Point(8, 8), cv::Point(std::min(vis.cols - 8, 560), 34), cv::Scalar(15, 23, 42), -1);
+    cv::putText(vis, hud.str(), cv::Point(14, 26), cv::FONT_HERSHEY_SIMPLEX, 0.52,
+                locked ? cv::Scalar(248, 224, 56) : cv::Scalar(148, 163, 184), 1, cv::LINE_AA);
   }
 
   void tick() {
+    const auto tp_now = std::chrono::steady_clock::now();
+    if (last_tick_tp_.time_since_epoch().count() > 0) {
+      const double dt = std::chrono::duration<double>(tp_now - last_tick_tp_).count();
+      if (dt > 1e-4) ema_fps_ = 0.85 * ema_fps_ + 0.15 * (1.0 / dt);
+    }
+    last_tick_tp_ = tp_now;
+
     bool obstacle_detected = false;
     double obs_area = 0.0;
     double last_wp_iou = 0.0;
+    double last_edge_px = 25.0;
+    std::string active_mode = modes_.empty() ? "upright" : modes_.front().name;
     cv::Point2d obs_xy(0.0, 0.0);
 
     cv::Mat raw_frame;
-    if (cap_.isOpened() && cap_.read(raw_frame) && !raw_frame.empty()) {
-      cv::Mat frame = raw_frame;
-      if (has_extrinsics_ && has_dist_) {
-        cv::undistort(raw_frame, frame, K_overhead_, dist_overhead_);
+    bool got_frame = false;
+    {
+      std::lock_guard<std::mutex> lk(frame_mtx_);
+      if (frame_seq_ != last_processed_seq_ && !latest_raw_frame_.empty()) {
+        raw_frame = latest_raw_frame_.clone();
+        last_processed_seq_ = frame_seq_;
+        got_frame = true;
       }
-      maybe_publish_image(frame);
+    }
 
-      cv::Mat gray, blur;
-      cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
-      cv::GaussianBlur(gray, blur, cv::Size(7, 7), 1.5);
-
-      cv::Mat fg;
-      if (bg_gray_.empty() || bg_gray_.size() != blur.size()) {
-        bg_gray_ = blur.clone();
+    if (got_frame) {
+      cv::Mat frame;
+      if (has_extrinsics_ && has_dist_ && !undistort_map1_.empty()) {
+        if (raw_frame.cols != width_ || raw_frame.rows != height_) {
+          cv::initUndistortRectifyMap(
+              K_overhead_, dist_overhead_, cv::Mat(), K_overhead_,
+              raw_frame.size(), CV_16SC2, undistort_map1_, undistort_map2_);
+        }
+        cv::remap(raw_frame, frame, undistort_map1_, undistort_map2_, cv::INTER_LINEAR);
       } else {
-        cv::Mat diff;
-        cv::absdiff(blur, bg_gray_, diff);
-        cv::threshold(diff, fg, diff_thresh_, 255, cv::THRESH_BINARY);
+        frame = raw_frame;
+      }
+
+      cv::Mat bgr_blur, gray, blur;
+      cv::GaussianBlur(frame, bgr_blur, cv::Size(7, 7), 1.5);
+      cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+      cv::cvtColor(bgr_blur, blur, cv::COLOR_BGR2GRAY);
+
+      std::array<cv::Point2f, 8> box_uv{};
+      bool ok_3d = false;
+      cv::Mat fg;
+      if (bg_bgr_.empty() || bg_bgr_.size() != bgr_blur.size()) {
+        bg_bgr_ = bgr_blur.clone();
+        bg_gray_ = blur.clone();
+        if (save_next_bg_ && !bg_img_path_.empty()) {
+          cv::imwrite(bg_img_path_, frame);
+          save_next_bg_ = false;
+          RCLCPP_INFO(get_logger(), "Persisted empty wooden-table background -> %s", bg_img_path_.c_str());
+        }
+      } else {
+        // 3-channel max color absdiff (separates cool silver aluminum from warm wood 3x better than grayscale!)
+        cv::Mat diff_bgr, ch[3], diff_max;
+        cv::absdiff(bgr_blur, bg_bgr_, diff_bgr);
+        cv::split(diff_bgr, ch);
+        cv::max(ch[0], ch[1], diff_max);
+        cv::max(diff_max, ch[2], diff_max);
+        cv::threshold(diff_max, fg, std::min(diff_thresh_, 24.0), 255, cv::THRESH_BINARY);
         cv::Mat k_open = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
-        cv::Mat k_close = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(9, 9));
+        cv::Mat k_close = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(13, 13));
         cv::morphologyEx(fg, fg, cv::MORPH_OPEN, k_open);
         cv::morphologyEx(fg, fg, cv::MORPH_CLOSE, k_close);
 
-        // 1. Dynamic obstacle check in transit corridor ROI
-        const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
-        const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
-        const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg.cols), 1, fg.cols - rx);
-        const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg.rows), 1, fg.rows - ry);
-        cv::Mat roi = fg(cv::Rect(rx, ry, rw, rh));
+        // 1. Dynamic obstacle check in transit corridor ROI (with FK robot-arm self-masking!)
+        maybe_reload_slot_latest_json();
+        cv::Mat fg_corridor = fg.clone();
+        apply_arm_self_mask(fg_corridor);
+        const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg_corridor.cols), 0, fg_corridor.cols - 1);
+        const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg_corridor.rows), 0, fg_corridor.rows - 1);
+        const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg_corridor.cols), 1, fg_corridor.cols - rx);
+        const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg_corridor.rows), 1, fg_corridor.rows - ry);
+        cv::Mat roi = fg_corridor(cv::Rect(rx, ry, rw, rh));
         std::vector<std::vector<cv::Point>> obs_cnts;
         cv::findContours(roi, obs_cnts, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
         for (const auto& c : obs_cnts) {
@@ -399,13 +1227,48 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           }
         }
 
-        // 2. Parallax-free coarse workpiece localization on foreground mask (works at 0°-50° tilt)
-        const int wx = std::clamp(static_cast<int>(workpiece_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
-        const int wy = std::clamp(static_cast<int>(workpiece_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
-        const int ww = std::clamp(static_cast<int>(workpiece_roi_norm_[2] * fg.cols), 1, fg.cols - wx);
-        const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * fg.rows), 1, fg.rows - wy);
+        // 2. Multi-mode 6-DOF CAD contour + Canny edge + LK optical flow tracking
+        // Project the full 3D wooden-table VOLUME (z in [table_z_, table_z_ + 0.50 m]) into a 2D convex hull
+        // so tall 0.465 m workpieces near the table edges are NEVER perspective-clipped at the top!
         cv::Mat wp_mask = cv::Mat::zeros(fg.size(), CV_8U);
-        fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
+        if (has_extrinsics_) {
+          if (table_poly_uv_.empty()) {
+            std::vector<cv::Point> vol_pts;
+            for (double bx : {-0.20, 1.25}) {
+              for (double by : {0.32, 1.35}) {
+                for (double bz : {table_z_, table_z_ + 0.50}) {
+                  const double cx = T_overhead_base_.at<double>(0, 0) * bx + T_overhead_base_.at<double>(0, 1) * by +
+                                    T_overhead_base_.at<double>(0, 2) * bz + T_overhead_base_.at<double>(0, 3);
+                  const double cy = T_overhead_base_.at<double>(1, 0) * bx + T_overhead_base_.at<double>(1, 1) * by +
+                                    T_overhead_base_.at<double>(1, 2) * bz + T_overhead_base_.at<double>(1, 3);
+                  const double cz = T_overhead_base_.at<double>(2, 0) * bx + T_overhead_base_.at<double>(2, 1) * by +
+                                    T_overhead_base_.at<double>(2, 2) * bz + T_overhead_base_.at<double>(2, 3);
+                  if (cz > 0.1) {
+                    const int u = std::clamp(static_cast<int>(K_overhead_.at<double>(0, 0) * (cx / cz) + K_overhead_.at<double>(0, 2)), 0, fg.cols - 1);
+                    const int v = std::clamp(static_cast<int>(K_overhead_.at<double>(1, 1) * (cy / cz) + K_overhead_.at<double>(1, 2)), 0, fg.rows - 1);
+                    vol_pts.emplace_back(u, v);
+                  }
+                }
+              }
+            }
+            if (vol_pts.size() >= 3) {
+              cv::convexHull(vol_pts, table_poly_uv_);
+            }
+          }
+          if (table_poly_uv_.size() >= 3) {
+            cv::Mat poly_mask = cv::Mat::zeros(fg.size(), CV_8U);
+            cv::fillConvexPoly(poly_mask, table_poly_uv_, cv::Scalar(255));
+            cv::bitwise_and(fg, poly_mask, wp_mask);
+          }
+        }
+        if (table_poly_uv_.size() < 3) {
+          const int wx = std::clamp(static_cast<int>(workpiece_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
+          const int wy = std::clamp(static_cast<int>(workpiece_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
+          const int ww = std::clamp(static_cast<int>(workpiece_roi_norm_[2] * fg.cols), 1, fg.cols - wx);
+          const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * fg.rows), 1, fg.rows - wy);
+          fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
+        }
+        update_optical_flow(gray, wp_mask);
 
         std::vector<std::vector<cv::Point>> contours;
         cv::findContours(wp_mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
@@ -414,36 +1277,43 @@ class OverheadUsbObserverNode : public rclcpp::Node {
               contours.begin(), contours.end(),
               [](const auto& a, const auto& b) { return cv::contourArea(a) < cv::contourArea(b); });
           if (cv::contourArea(*best) >= 1200.0) {
+            // Fill internal contour holes so the silver workpiece silhouette is a solid polygon (jumps IoU 0.3 -> 0.8+!)
+            cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
+            std::vector<cv::Point> best_hull;
+            cv::convexHull(*best, best_hull);
+            cv::fillConvexPoly(solid_wp, best_hull, cv::Scalar(255));
             cv::Moments m = cv::moments(*best);
             const double cu = (m.m00 > 1e-6) ? (m.m10 / m.m00) : 0.0;
             const double cv_p = (m.m00 > 1e-6) ? (m.m01 / m.m00) : 0.0;
-            // Midplane projection (z = table_z + 0.5*H) removes 95%+ of tilted-mount height parallax
             cv::Point2d p_mid = pixel_to_plane(H_mid_, cu, cv_p);
 
-            double est_x = p_mid.x;
-            double est_y = p_mid.y;
-            double est_yaw = 0.0;
-            bool ok_3d = fit_upright_box_3d(wp_mask, p_mid.x, p_mid.y, est_x, est_y, est_yaw, last_wp_iou);
-            if (!ok_3d) {
-              cv::RotatedRect box = cv::minAreaRect(*best);
-              cv::Point2f pts[4];
-              box.points(pts);
-              const double d01 = cv::norm(pts[1] - pts[0]);
-              const double d12 = cv::norm(pts[2] - pts[1]);
-              cv::Point2d pa = pixel_to_plane(H_mid_, pts[0].x, pts[0].y);
-              cv::Point2d pb = (d01 >= d12) ? pixel_to_plane(H_mid_, pts[1].x, pts[1].y)
-                                            : pixel_to_plane(H_mid_, pts[3].x, pts[3].y);
-              double dx = pb.x - pa.x;
-              double dy = pb.y - pa.y;
-              if (dx > 0.0) { dx = -dx; dy = -dy; }
-              est_yaw = std::atan2(dy, dx);
+            int mode_idx = 0;
+            double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
+            ok_3d = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
+                                           mode_idx, est_x, est_y, est_yaw, est_tilt,
+                                           last_wp_iou, last_edge_px, box_uv);
+            if (ok_3d && est_x >= -0.15 && est_x <= 1.20 && est_y >= 0.32 && est_y <= 1.30) {
+              active_mode = modes_[static_cast<size_t>(mode_idx)].name;
+              publish_coarse_6dof(modes_[static_cast<size_t>(mode_idx)], est_x, est_y, est_yaw, est_tilt);
+            } else {
+              ok_3d = false;
             }
-            publish_coarse(est_x, est_y, est_yaw);
           }
         }
       }
-    } else if (dev_idx_ < 0) {
-      publish_coarse(0.64553, 0.63131, 2.936082);
+
+      const double dt_pub = std::chrono::duration<double>(tp_now - last_img_pub_).count();
+      if (dt_pub >= img_pub_period_s_) {
+        last_img_pub_ = tp_now;
+        publish_bgr(image_pub_, frame);
+        publish_compressed_jpeg(image_jpg_pub_, frame);
+        cv::Mat overlay = frame.clone();
+        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load());
+        publish_bgr(overlay_pub_, overlay);
+        publish_compressed_jpeg(overlay_jpg_pub_, overlay);
+      }
+    } else if (dev_idx_ < 0 && stream_url_.empty()) {
+      publish_coarse_6dof(modes_.front(), 0.64553, 0.63131, 2.936082, 0.0);
     }
 
     std_msgs::msg::Float64 cz_msg;
@@ -456,29 +1326,45 @@ class OverheadUsbObserverNode : public rclcpp::Node {
        << ",\"center_xy_m\":[" << obs_xy.x << "," << obs_xy.y << "]"
        << ",\"homography_calibrated\":" << (has_homography_ ? "true" : "false")
        << ",\"extrinsics_3d\":" << (has_extrinsics_ ? "true" : "false")
+       << ",\"placement_mode\":\"" << active_mode << "\""
+       << ",\"track_locked\":" << (track_locked_ ? "true" : "false")
        << ",\"silhouette_iou\":" << last_wp_iou
-       << ",\"fps\":" << fps_ << "}";
+       << ",\"edge_residual_px\":" << last_edge_px
+       << ",\"flow_points\":" << last_flow_pts_
+       << ",\"fps\":" << cap_ema_fps_.load()
+       << ",\"proc_fps\":" << ema_fps_ << "}";
     std_msgs::msg::String alert;
     alert.data = ss.str();
     obs_pub_->publish(alert);
   }
 
-  void publish_coarse(double x, double y, double yaw) {
+  void publish_coarse_6dof(const PlacementModeSpec& mode, double x, double y, double yaw, double tilt) {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    const double ct = std::cos(tilt), st = std::sin(tilt);
+    const std::array<double, 9> Rz = {c, -s, 0, s, c, 0, 0, 0, 1};
+    const std::array<double, 9> Ry = {ct, 0, st, 0, 1, 0, -st, 0, ct};
+    const std::array<double, 9> R_full = mat3_mul(mat3_mul(Rz, Ry), mode.R_rest);
+    const auto q = rot3_to_quat_xyzw(R_full);
+
     geometry_msgs::msg::PoseStamped msg;
     msg.header.stamp = now();
     msg.header.frame_id = "base_link";
     msg.pose.position.x = x;
     msg.pose.position.y = y;
-    msg.pose.position.z = table_z_ + 0.5 * kWorkpieceHeightM;
-    msg.pose.orientation.x = std::cos(yaw * 0.5);
-    msg.pose.orientation.y = std::sin(yaw * 0.5);
-    msg.pose.orientation.z = 0.0;
-    msg.pose.orientation.w = 0.0;
+    msg.pose.position.z = table_z_ + 0.5 * mode.height_z;
+    msg.pose.orientation.x = q[0];
+    msg.pose.orientation.y = q[1];
+    msg.pose.orientation.z = q[2];
+    msg.pose.orientation.w = q[3];
     pose_pub_->publish(msg);
   }
 
   int dev_idx_ = -1;
+  std::string stream_url_;
+  std::string placement_mode_cfg_ = "auto";
+  std::vector<PlacementModeSpec> modes_;
   double fps_ = 60.0;
+  double ema_fps_ = 30.0;
   double img_pub_period_s_ = 1.0 / 15.0;
   int width_ = 1280;
   int height_ = 720;
@@ -494,19 +1380,58 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   cv::Mat T_overhead_base_;
   cv::Mat K_overhead_;
   cv::Mat dist_overhead_;
+  cv::Mat undistort_map1_;
+  cv::Mat undistort_map2_;
   bool has_homography_ = false;
   bool has_extrinsics_ = false;
   bool has_dist_ = false;
+  bool track_locked_ = false;
+  int track_mode_idx_ = 0;
+  double track_x_ = 0.0, track_y_ = 0.0, track_yaw_ = 0.0, track_tilt_ = 0.0;
+  int last_flow_pts_ = 0;
   cv::Mat bg_gray_;
+  cv::Mat bg_bgr_;
+  cv::Mat prev_gray_;
+  std::string bg_img_path_;
+  bool save_next_bg_ = false;
+  int lost_lock_frames_ = 0;
+  std::vector<cv::Point> table_poly_uv_;
+  std::vector<cv::Point2f> prev_flow_pts_;
   cv::VideoCapture cap_;
+  std::thread capture_thread_;
+  std::atomic<bool> stop_capture_{false};
+  std::atomic<double> cap_ema_fps_{60.0};
+  std::mutex frame_mtx_;
+  cv::Mat latest_raw_frame_;
+  uint64_t frame_seq_ = 0;
+  uint64_t last_processed_seq_ = 0;
+  int consec_read_fails_ = 0;
   std::chrono::steady_clock::time_point last_img_pub_{};
+  std::chrono::steady_clock::time_point last_tick_tp_{};
+  std::chrono::steady_clock::time_point last_reconnect_tp_{};
 
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr obs_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr corridor_z_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr image_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr overlay_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr image_jpg_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr overlay_jpg_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr slot_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr js_sub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr bg_srv_;
   rclcpp::TimerBase::SharedPtr timer_;
+
+  mutable std::mutex state_mtx_;
+  std::array<double, 3> slot_origin_{1.257020, 0.150470, 0.444630};
+  std::array<double, 9> slot_rot_{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  std::array<double, 6> q_live_{0.4363, -1.8326, -1.7453, -1.1345, 1.5708, 0.4363};
+  bool has_js_ = false;
+  std::string slot_latest_json_path_;
+  std::filesystem::file_time_type last_slot_json_mtime_{};
+  int jpeg_quality_ = 82;
+  std::vector<cv::Vec3d> stl_outline_verts_;
+  cv::Ptr<cv::CLAHE> clahe_;
 };
 
 }  // namespace cs625

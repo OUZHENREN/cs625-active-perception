@@ -25,15 +25,11 @@
   <disable_collisions link1="base_link_inertia" link2="upperarm_link" reason="Never"/>
   <disable_collisions link1="forearm_link" link2="upperarm_link" reason="Adjacent"/>
   <disable_collisions link1="forearm_link" link2="wrist_1_link" reason="Adjacent"/>
-  <!-- 两份描述共用这一份 SRDF，而它们把工具网格挂在**不同**的 link 上：
-         · 本仓库 cs625_ap_description（2026-12-05 升级）：flange → upper_adapter_link
-           → ft_sensor → tool0（Z=+45 mm）→ gripper_{left,right}_finger_link
-         · 厂商 eli_cs_robot_description（旧真机 MoveIt 兼容）：网格在 my_end_effector_link
-       所以两组豁免都要留着。对某一份描述里不存在的 link，MoveIt 只会忽略该条，
-       而少了主人在的那一组，就会把"工具贴着腕部"判成自碰撞，MoveIt 直接拒绝规划
-       （真机上表现为模型全红）。 -->
-  <disable_collisions link1="tool0" link2="wrist_1_link" reason="Never"/>
-  <disable_collisions link1="tool0" link2="wrist_2_link" reason="Never"/>
+  <!-- 2026-12-25 安全根治（11 月 J4 抱闸损毁 & 12-24 J5=+141.36° 近撞同一根因）：
+       2026-12-05 升级后 tool0 承载整套长 229.5 mm 的夹爪主体+电机保护座+腕部相机实体
+       （tool0_20261205_collision.stl），绝对不可对 wrist_1_link / wrist_2_link 豁免碰撞。
+       正常抓取/观测姿态下 tool0 距 wrist_2 ≥ 94.7 mm、距 wrist_1 ≥ 115.6 mm，移除豁免零误报；
+       仅保留物理紧邻连接件（wrist_3_link ↔ upper_adapter_link ↔ ft_sensor ↔ tool0）。 -->
   <disable_collisions link1="tool0" link2="wrist_3_link" reason="Adjacent"/>
   <disable_collisions link1="my_end_effector_link" link2="wrist_1_link" reason="Never"/>
   <disable_collisions link1="my_end_effector_link" link2="wrist_2_link" reason="Never"/>
@@ -45,12 +41,10 @@
 
   <disable_collisions link1="upper_adapter_link" link2="wrist_3_link" reason="Adjacent"/>
   <disable_collisions link1="upper_adapter_link" link2="wrist_2_link" reason="Never"/>
-  <disable_collisions link1="upper_adapter_link" link2="wrist_1_link" reason="Never"/>
   <disable_collisions link1="upper_adapter_link" link2="ft_sensor" reason="Adjacent"/>
   <disable_collisions link1="upper_adapter_link" link2="tool0" reason="Never"/>
   <disable_collisions link1="ft_sensor" link2="wrist_3_link" reason="Never"/>
   <disable_collisions link1="ft_sensor" link2="wrist_2_link" reason="Never"/>
-  <disable_collisions link1="ft_sensor" link2="wrist_1_link" reason="Never"/>
   <disable_collisions link1="ft_sensor" link2="tool0" reason="Adjacent"/>
   <disable_collisions link1="ft_sensor" link2="gripper_left_finger_link" reason="Never"/>
   <disable_collisions link1="ft_sensor" link2="gripper_right_finger_link" reason="Never"/>

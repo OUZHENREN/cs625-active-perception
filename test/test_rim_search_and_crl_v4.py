@@ -22,17 +22,19 @@ def test_common_yaml_rim_search_and_independent_rx_params():
     common = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
     adm = common["insert_admittance"]
     assert adm["rim_search_enabled"] is True
-    assert float(adm["rim_search_max_depth_mm"]) == 145.0
-    assert float(adm["rim_search_fz_trigger_n"]) == 10.0
-    assert float(adm["rim_search_lift_mm"]) == 4.0
-    assert float(adm["rim_search_step_mm"]) == 2.0
+    assert float(adm["rim_search_max_depth_mm"]) == 185.0
+    assert float(adm["rim_search_fz_trigger_n"]) == 8.5
+    assert float(adm["rim_search_fy_trigger_n"]) == 9.0
+    assert float(adm["rim_search_mx_trigger_nm"]) == 2.2
+    assert float(adm["rim_search_lift_mm"]) == 5.0
+    assert float(adm["rim_search_step_mm"]) == 2.5
     assert float(adm["rim_search_max_x_mm"]) == 10.0
-    assert float(adm["rim_search_max_y_mm"]) == 8.0
-    assert int(adm["rim_search_max_attempts"]) == 4
+    assert float(adm["rim_search_max_y_mm"]) == 10.0
+    assert int(adm["rim_search_max_attempts"]) == 5
     assert float(adm["K_rx"]) <= 5.0
-    assert float(adm["max_corr_rx_deg"]) >= 2.0
-    assert float(adm["bottom_level_mx_threshold_nm"]) == 3.5
-    assert float(adm["bottom_level_mx_release_nm"]) == 3.0
+    assert float(adm["max_corr_rx_deg"]) >= 3.0
+    assert float(adm["bottom_level_mx_threshold_nm"]) == 2.5
+    assert float(adm["bottom_level_mx_release_nm"]) == 2.0
 
 
 def test_rim_search_unit_lift_shift_rollback_and_bottom_level_gate():

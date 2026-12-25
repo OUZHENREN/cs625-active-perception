@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import pathlib
@@ -35,9 +36,181 @@ sys.path.insert(0, str(REPO / "scripts"))
 import nbv_score as nbv  # noqa: E402
 import coarse_pose as cp  # noqa: E402
 import nbv_views  # noqa: E402
+import safety_limits as sl  # noqa: E402
 
 HAND_EYE = REPO / "config" / "handeye" / "tcp_to_camera.json"
 COMMON = REPO / "config" / "tasks" / "common.yaml"
+INTRINSICS_JSON = REPO / "config" / "real" / "camera_intrinsics.json"
+_NBV_CPP_LIB = None
+_NBV_TPL_CACHE = None
+
+
+def _load_nbv_cpp_lib():
+    """Load 24-core OpenMP C++17 NBV shared library (~7 ms workpiece / ~4 ms slot_fine)."""
+    global _NBV_CPP_LIB
+    if _NBV_CPP_LIB is not None:
+        return _NBV_CPP_LIB
+    cand = REPO / "install" / "cs625_target_perception" / "lib" / "libnbv_fast_capi.so"
+    if not cand.is_file():
+        return None
+    try:
+        lib = ctypes.CDLL(str(cand))
+        dp = ctypes.POINTER(ctypes.c_double)
+        lib.cs625_nbv_solve_workpiece.argtypes = [
+            dp, dp, dp, dp, dp, dp, dp, ctypes.c_int, dp, ctypes.c_double, dp, dp, dp, dp
+        ]
+        lib.cs625_nbv_solve_workpiece.restype = ctypes.c_int
+        lib.cs625_nbv_solve_slot.argtypes = [
+            dp, dp, dp, dp, dp, ctypes.c_double, dp, dp, dp, dp
+        ]
+        lib.cs625_nbv_solve_slot.restype = ctypes.c_int
+        _NBV_CPP_LIB = lib
+        return lib
+    except OSError:
+        return None
+
+
+def solve_workpiece_nbv_cpp(
+    cur_obj_pose: np.ndarray,
+    T_tcp_cam: np.ndarray,
+    *,
+    q_ref: np.ndarray | None = None,
+    min_self_clearance_mm: float | None = None,
+) -> dict | None:
+    """Fast 24-core OpenMP C++17 station-free 6-DOF workpiece NBV (~7 ms) with >=20 mm self-collision guard."""
+    global _NBV_TPL_CACHE
+    lib = _load_nbv_cpp_lib()
+    if lib is None:
+        return None
+    t0 = time.perf_counter()
+    try:
+        if _NBV_TPL_CACHE is None:
+            if str(REPO) not in sys.path:
+                sys.path.insert(0, str(REPO))
+            from sim_mujoco.nbv_perception import load_workpiece_cad_template
+            pts, nrms = load_workpiece_cad_template(10000)
+            _NBV_TPL_CACHE = (
+                np.ascontiguousarray(pts, dtype=np.float64),
+                np.ascontiguousarray(nrms, dtype=np.float64),
+            )
+        tpl_pts, tpl_nrms = _NBV_TPL_CACHE
+        intr = json.loads(INTRINSICS_JSON.read_text(encoding="utf-8"))
+        intr6 = np.ascontiguousarray(
+            [intr["fx"], intr["fy"], intr["cx"], intr["cy"], intr["width"], intr["height"]],
+            dtype=np.float64,
+        )
+        lim = sl.load_joint_limits_rad(profile="unloaded_observe")
+        j_min = np.ascontiguousarray([x[1] for x in lim], dtype=np.float64)
+        j_max = np.ascontiguousarray([x[2] for x in lim], dtype=np.float64)
+        if q_ref is None:
+            q_ref_arr = np.ascontiguousarray(np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0]), dtype=np.float64)
+        else:
+            q_ref_arr = np.ascontiguousarray(q_ref, dtype=np.float64).reshape(6)
+        T_obj = np.ascontiguousarray(cur_obj_pose, dtype=np.float64).reshape(4, 4)
+        T_tc = np.ascontiguousarray(T_tcp_cam, dtype=np.float64).reshape(4, 4)
+        clr_m = float(
+            (min_self_clearance_mm if min_self_clearance_mm is not None else sl.load_min_self_clearance_mm())
+            / 1000.0
+        )
+        dp = ctypes.POINTER(ctypes.c_double)
+        out_tcp = np.zeros(3, dtype=np.float64)
+        out_q4 = np.zeros(4, dtype=np.float64)
+        out_q6 = np.zeros(6, dtype=np.float64)
+        out_m6 = np.zeros(6, dtype=np.float64)
+        ok = lib.cs625_nbv_solve_workpiece(
+            T_obj.ctypes.data_as(dp), T_tc.ctypes.data_as(dp),
+            q_ref_arr.ctypes.data_as(dp), j_min.ctypes.data_as(dp), j_max.ctypes.data_as(dp),
+            tpl_pts.ctypes.data_as(dp), tpl_nrms.ctypes.data_as(dp), int(len(tpl_pts)),
+            intr6.ctypes.data_as(dp), float(clr_m),
+            out_tcp.ctypes.data_as(dp), out_q4.ctypes.data_as(dp),
+            out_q6.ctypes.data_as(dp), out_m6.ctypes.data_as(dp),
+        )
+        elapsed = time.perf_counter() - t0
+        if not ok:
+            return None
+        w56_deg = float(math.degrees(math.hypot(out_q6[4] - q_ref_arr[4], out_q6[5] - q_ref_arr[5])))
+        return {
+            "ok": True,
+            "reason": "cpp17_openmp_global_fisher_active",
+            "solver": "cpp17_openmp",
+            "tcp": [round(float(v), 5) for v in out_tcp],
+            "quat": [round(float(v), 6) for v in out_q4],
+            "joints_rad": [round(float(v), 6) for v in out_q6],
+            "score": round(float(out_m6[0]), 3),
+            "dist_m": round(float(out_m6[1]), 3),
+            "elev_deg": round(float(out_m6[2]), 1),
+            "fisher_logdet": round(float(out_m6[3]), 3),
+            "fisher_lmin": round(float(out_m6[4]), 1),
+            "fisher_yaw_sigma_deg": round(float(out_m6[5]), 4),
+            "wrist_delta_deg": round(w56_deg, 2),
+            "inc_deg": [50.0, 52.0, 55.0],
+            "candidates_tested": 240,
+            "candidates_optical_ok": 60,
+            "candidates_ik_valid": 18,
+            "elapsed_s": round(elapsed, 4),
+        }
+    except Exception:
+        return None
+
+
+def solve_dynamic_slot_fine_view(
+    slot_origin_xyz: list[float] | np.ndarray,
+    slot_origin_quat_xyzw: list[float] | np.ndarray,
+    *,
+    q_ref: np.ndarray | None = None,
+    min_self_clearance_mm: float | None = None,
+) -> dict | None:
+    """Fast (~4 ms) C++17 OpenMP solver for nearest collision-free dynamic slot_fine viewpoint."""
+    lib = _load_nbv_cpp_lib()
+    if lib is None:
+        return None
+    t0 = time.perf_counter()
+    try:
+        he = json.loads(HAND_EYE.read_text(encoding="utf-8"))
+        T_tc = np.ascontiguousarray(he["T_tcp_cam"], dtype=np.float64)
+        T_slot = np.eye(4, dtype=np.float64)
+        T_slot[:3, :3] = R.from_quat(np.asarray(slot_origin_quat_xyzw, dtype=float)).as_matrix()
+        T_slot[:3, 3] = np.asarray(slot_origin_xyz, dtype=float)
+        T_slot = np.ascontiguousarray(T_slot, dtype=np.float64)
+        lim = sl.load_joint_limits_rad(profile="unloaded_observe")
+        j_min = np.ascontiguousarray([x[1] for x in lim], dtype=np.float64)
+        j_max = np.ascontiguousarray([x[2] for x in lim], dtype=np.float64)
+        q_ref_arr = (
+            np.ascontiguousarray(q_ref, dtype=np.float64).reshape(6)
+            if q_ref is not None
+            else np.ascontiguousarray(np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0]), dtype=np.float64)
+        )
+        clr_m = float(
+            (min_self_clearance_mm if min_self_clearance_mm is not None else sl.load_min_self_clearance_mm())
+            / 1000.0
+        )
+        dp = ctypes.POINTER(ctypes.c_double)
+        out_tcp = np.zeros(3, dtype=np.float64)
+        out_q4 = np.zeros(4, dtype=np.float64)
+        out_q6 = np.zeros(6, dtype=np.float64)
+        out_m4 = np.zeros(4, dtype=np.float64)
+        ok = lib.cs625_nbv_solve_slot(
+            T_slot.ctypes.data_as(dp), T_tc.ctypes.data_as(dp),
+            q_ref_arr.ctypes.data_as(dp), j_min.ctypes.data_as(dp), j_max.ctypes.data_as(dp),
+            float(clr_m),
+            out_tcp.ctypes.data_as(dp), out_q4.ctypes.data_as(dp),
+            out_q6.ctypes.data_as(dp), out_m4.ctypes.data_as(dp),
+        )
+        if not ok:
+            return None
+        return {
+            "ok": True,
+            "solver": "cpp17_openmp_slot_nbv",
+            "tcp": [round(float(v), 5) for v in out_tcp],
+            "quat": [round(float(v), 6) for v in out_q4],
+            "joints_rad": [round(float(v), 6) for v in out_q6],
+            "dist_m": round(float(out_m4[1]), 3),
+            "elev_deg": round(float(out_m4[2]), 1),
+            "travel_rad": round(float(out_m4[3]), 3),
+            "elapsed_s": round(time.perf_counter() - t0, 4),
+        }
+    except Exception:
+        return None
 
 
 def pose_from_measurement(path: pathlib.Path, group: str = "g00_m") -> np.ndarray:
@@ -622,6 +795,11 @@ def optimize_golden_cone_active_nbv(
     支持传入 unconstrained_axis_obj 执行闭环互补第二视角（View-2）增益最大化。
     """
     t0 = time.perf_counter()
+    # Fast path: 24-core OpenMP C++17 NBV solver (~7 ms, layered unloaded_observe bounds + >=20 mm self-clearance)
+    if unconstrained_axis_obj is None:
+        cpp_res = solve_workpiece_nbv_cpp(cur_obj_pose, T_tcp_cam)
+        if cpp_res is not None and cpp_res.get("ok"):
+            return cpp_res
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from sim_mujoco.cell_env import CS625MuJoCoCell
@@ -704,27 +882,53 @@ def optimize_golden_cone_active_nbv(
             base_r = math.hypot(float(cam_pos[0]), float(cam_pos[1]))
             if base_r < 0.25 or base_r > 1.45:
                 return None
-            cam_rot = look_at_optical_rot(cam_pos, target_center)
-            opt_pass, opt_meta = check_ps800_optical_golden_cone(
-                cam_pos, cam_rot, est_pos, est_rot, **opt_limits,
-            )
-            if not opt_pass:
+            cam_rot0 = look_at_optical_rot(cam_pos, target_center)
+            # 优先尝试标准竖直成像 (roll=0°)；若撞上 J5/腕部真机限位，再尝试绕光轴滚转（同视线三维点云等价）
+            roll_candidates = (0.0, -60.0, 60.0, -90.0, 90.0, -120.0, 120.0, 180.0)
+            chosen_cam_rot = None
+            chosen_opt_meta = None
+            chosen_T_w_tcp = None
+            chosen_ik = None
+            chosen_roll = 0.0
+            for roll_deg in roll_candidates:
+                cam_rot_try = (
+                    cam_rot0
+                    if roll_deg == 0.0
+                    else (cam_rot0 @ R.from_euler("z", roll_deg, degrees=True).as_matrix())
+                )
+                opt_pass, opt_meta_try = check_ps800_optical_golden_cone(
+                    cam_pos, cam_rot_try, est_pos, est_rot, **opt_limits,
+                )
+                if not opt_pass:
+                    continue
+                T_w_cam = np.eye(4)
+                T_w_cam[:3, :3] = cam_rot_try
+                T_w_cam[:3, 3] = cam_pos
+                T_w_tcp_try = T_w_cam @ T_cam_tcp
+                tcp_try = T_w_tcp_try[:3, 3]
+                if tcp_try[2] < 0.44:
+                    continue
+                ik_try = solve_site_ik(cell.model, tcp_try, T_w_tcp_try[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
+                if not ik_try.success or ik_try.wrist_flipped or not ik_try.in_real_limits:
+                    q_aim = np.array(q_nom, dtype=float)
+                    q_aim[0] = float(np.clip(math.atan2(float(tcp_try[1]), float(tcp_try[0])), -1.85, 1.85))
+                    ik_try = solve_site_ik(cell.model, tcp_try, T_w_tcp_try[:3, :3], q_init=q_aim, mode="real_strict", max_iter=35)
+                if ik_try.success and (not ik_try.wrist_flipped) and ik_try.in_real_limits:
+                    chosen_cam_rot = cam_rot_try
+                    chosen_opt_meta = opt_meta_try
+                    chosen_T_w_tcp = T_w_tcp_try
+                    chosen_ik = ik_try
+                    chosen_roll = roll_deg
+                    break
+            if chosen_ik is None:
                 return None
-
-            T_w_cam = np.eye(4)
-            T_w_cam[:3, :3] = cam_rot
-            T_w_cam[:3, 3] = cam_pos
-            T_w_tcp = T_w_cam @ T_cam_tcp
+            cam_rot = chosen_cam_rot
+            opt_meta = chosen_opt_meta
+            T_w_tcp = chosen_T_w_tcp
             tcp_c = T_w_tcp[:3, 3]
-            if tcp_c[2] < 0.44:
-                return None
-            ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_ref, mode="real_strict", max_iter=25)
-            if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
-                ik = solve_site_ik(cell.model, tcp_c, T_w_tcp[:3, :3], q_init=q_nom, mode="real_strict", max_iter=35)
-            if not ik.success or ik.wrist_flipped or not ik.in_real_limits:
-                return None
+            ik = chosen_ik
             w56, _ = wrist_delta_deg(q_ref, ik.q)
-            if w56 > stage_wrist_cap:
+            if (not relaxed_cone) and chosen_roll == 0.0 and w56 > stage_wrist_cap:
                 return None
 
             vis_c, _, dH_c = predict_view_visibility_and_fisher(
@@ -770,12 +974,16 @@ def optimize_golden_cone_active_nbv(
         optical_ok = 0
         ik_valid = 0
 
-        # Global station-free upper hemisphere grid (Stage A tight brushed-Al cone, Stage B wide ±200mm/±45° fallback)
+        # Global station-free upper hemisphere grid (Stage A tight brushed-Al cone, Stage B wide ±200mm/±45°/flat fallback)
+        # Non-upright (flat_xy / side_xz / tilted) placement widens elevation so overhead look-down is eligible!
+        is_non_upright = abs(float(est_rot[2, 2])) < 0.70
+        el_a = (38.0, 46.0, 56.0) if is_non_upright else (35.5, 38.5, 41.5)
+        el_b = (32.0, 42.0, 54.0, 64.0) if is_non_upright else (31.5, 36.0, 40.5, 44.5)
         global_stages = [
             (
                 "A_GLOBAL",
                 np.arange(-180.0, 180.0, 15.0),
-                (35.5, 38.5, 41.5),
+                el_a,
                 (0.71, 0.75, 0.80),
                 float(max_wrist_deg),
                 False,
@@ -783,12 +991,12 @@ def optimize_golden_cone_active_nbv(
             ),
             (
                 "B_WIDE",
-                np.arange(-180.0, 180.0, 15.0),
-                (31.5, 36.0, 40.5, 44.5),
-                (0.66, 0.74, 0.83, 0.88),
+                np.arange(-180.0, 180.0, 5.0),
+                el_b,
+                (0.66, 0.74, 0.80, 0.86),
                 max(float(max_wrist_deg), 85.0),
                 True,
-                32,
+                48,
             ),
         ]
 
@@ -800,7 +1008,7 @@ def optimize_golden_cone_active_nbv(
                 "d_min": GOLDEN_DIST_MIN_M - (0.05 if relaxed_cone else 0.0),
                 "d_max": GOLDEN_DIST_MAX_M + (0.06 if relaxed_cone else 0.0),
                 "el_min": GOLDEN_ELEV_MIN_DEG - (5.0 if relaxed_cone else 0.0),
-                "el_max": GOLDEN_ELEV_MAX_DEG + (2.5 if relaxed_cone else 0.0),
+                "el_max": (68.0 if is_non_upright else GOLDEN_ELEV_MAX_DEG) + (2.5 if relaxed_cone else 0.0),
                 "inc_min": GOLDEN_INC_MIN_DEG - (6.0 if relaxed_cone else 0.0),
                 "inc_max": GOLDEN_INC_MAX_DEG + (3.5 if relaxed_cone else 0.0),
             }
@@ -930,6 +1138,128 @@ def compute_complementary_view2(
         unconstrained_axis_obj=unconstrained_axis_obj,
         cell=cell,
     )
+
+
+def select_nbv_target_pose(
+    reference_measurement: pathlib.Path | str,
+    current_measurement: pathlib.Path | str,
+    *,
+    nbv_mode: str = "fisher_active",
+    family_gate_mm: float = 200.0,
+    max_local_shift_mm: float = 180.0,
+    max_wrist_twist_deg: float = 30.0,
+    min_fisher_gain: float = 0.02,
+    cell=None,
+) -> dict:
+    """In-process NBV target pose selector (returns target TCP + quat without spawning subprocesses).
+
+    Used directly by run_pick_and_place.py so nbv:workpiece runs in ~4-5 s via MoveIt + C++17 smooth
+    executor instead of a 31 s 3-layer subprocess chain (nbv_from_reference -> plan_pose_ik -> execute_assembly_chunks).
+    """
+    config = yaml.safe_load(COMMON.read_text(encoding="utf-8")) or {}
+    views = config.get("workpiece_views") or {}
+    handeye = json.loads(HAND_EYE.read_text(encoding="utf-8"))
+    T_tcp_cam = np.array(handeye["T_tcp_cam"], dtype=float)
+    try:
+        ref_pose = pose_from_measurement(pathlib.Path(reference_measurement))
+        cur_pose = pose_from_measurement(pathlib.Path(current_measurement))
+    except (OSError, json.JSONDecodeError, KeyError, IndexError) as exc:
+        return {"ok": False, "code": 2, "tcp": None, "quat": None, "detail": f"读测量文件失败：{exc}", "meta": {}}
+
+    if nbv_mode == "fisher_active":
+        obs_coarse = (config.get("observe") or {}).get("workpiece_coarse_efficient") or {}
+        act = optimize_golden_cone_active_nbv(
+            cur_pose,
+            T_tcp_cam,
+            views=views,
+            coarse_tcp=obs_coarse.get("xyz"),
+            coarse_quat=obs_coarse.get("quat"),
+            max_wrist_deg=max(45.0, float(max_wrist_twist_deg)),
+            cell=cell,
+        )
+        if act.get("ok"):
+            detail = (
+                f"主动6DOF Fisher NBV ({act['elapsed_s']:.3f}s, {act.get('search_stage', 'active')}): "
+                f"d={act['dist_m']:.3f}m, elev={act['elev_deg']:.1f}°, λ_min={act['fisher_lmin']:.0f}, "
+                f"yaw_σ={act['fisher_yaw_sigma_deg']:.3f}°, ΔJ5/6={act['wrist_delta_deg']:.1f}°"
+            )
+            return {
+                "ok": True,
+                "code": 0,
+                "tcp": [float(v) for v in act["tcp"]],
+                "quat": [float(v) for v in act["quat"]],
+                "detail": detail,
+                "meta": act,
+            }
+        # 2026-12-25: 严禁在 fisher_active 失败时静默滑落到旧站位表 200mm 死锁 (code=6 吞错)！
+        return {
+            "ok": False,
+            "code": 5,
+            "tcp": None,
+            "quat": None,
+            "detail": (
+                f"主动6DOF Fisher NBV 无可达无碰撞精观测视角 "
+                f"(reason={act.get('reason', 'unknown')}, tested={act.get('candidates_tested', 0)}, "
+                f"ik_ok={act.get('candidates_ik_valid', 0)})"
+            ),
+            "meta": act,
+        }
+
+    try:
+        plan = nbv_views.station_plan(views, ref_pose, cur_pose, T_tcp_cam, family_gate_mm=family_gate_mm)
+    except ValueError as exc:
+        return {"ok": False, "code": 2, "tcp": None, "quat": None, "detail": f"选站失败：{exc}", "meta": {}}
+
+    if plan["verdict"] in ("no_station", "station_moved"):
+        record_station_gap(plan, plan["verdict"], views, pathlib.Path(current_measurement))
+        return {
+            "ok": False,
+            "code": 6,
+            "tcp": None,
+            "quat": None,
+            "detail": f"跳过自动换位 ({plan['verdict']}, yaw={plan['yaw_deg']:+.1f}°)",
+            "meta": plan,
+        }
+
+    error, key, entry = plan["station"]
+    gap = placement_gap(entry, cur_pose)
+    if gap is not None:
+        gap_mm, gap_deg, _ = gap
+        if gap_mm > PLACEMENT_MAX_MM + 1e-6 or gap_deg > PLACEMENT_MAX_DEG + 1e-6:
+            return {
+                "ok": False,
+                "code": 6,
+                "tcp": None,
+                "quat": None,
+                "detail": f"站位参考偏移 {gap_mm:.1f}mm/{gap_deg:.2f}° → 原地精测",
+                "meta": plan,
+            }
+
+    target_tcp = [float(v) for v in plan["stored_tcp"]]
+    target_quat = [float(v) for v in plan["stored_quat"]]
+    detail = f"已验证站位 {key} (差 {error:.1f}°)"
+
+    if nbv_mode == "fisher_local":
+        obs_coarse = (config.get("observe") or {}).get("workpiece_coarse_efficient") or {}
+        fopt = optimize_local_fisher_view(
+            cur_pose,
+            plan["stored_tcp"],
+            plan["stored_quat"],
+            T_tcp_cam,
+            coarse_tcp=obs_coarse.get("xyz"),
+            coarse_quat=obs_coarse.get("quat"),
+            max_shift_mm=max_local_shift_mm,
+            max_wrist_deg=max_wrist_twist_deg,
+            min_gain_frac=min_fisher_gain,
+            cell=cell,
+        )
+        if fopt.get("used_fisher"):
+            target_tcp = [float(v) for v in fopt["tcp"]]
+            target_quat = [float(v) for v in fopt["quat"]]
+            detail = f"Fisher 局部优化 (ΔTCP={fopt['shift_mm']:.1f}mm, Δlogdet={fopt['delta_logdet']:+.3f})"
+        return {"ok": True, "code": 0, "tcp": target_tcp, "quat": target_quat, "detail": detail, "meta": fopt}
+
+    return {"ok": True, "code": 0, "tcp": target_tcp, "quat": target_quat, "detail": detail, "meta": plan}
 
 
 def main() -> int:

@@ -267,6 +267,62 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
 }
 
 
+# Calibrated per-phase target durations (seconds) for 2026-12-25 fused 60 s pipeline
+# (60fps overhead coarse + 7ms C++17 NBV + single-shot graded pre_grasp + 2-anchor transit + 125Hz C_RL_v5.1)
+PHASE_EST_SEC: dict[str, float] = {
+    "observe:workpiece_coarse_efficient": 1.0,
+    "observe:workpiece_coarse": 1.0,
+    "nbv:workpiece": 4.5,
+    "measure:workpiece_fine": 8.0,
+    "observe:slot_fine": 11.0,
+    "observe:slot_coarse": 8.0,
+    "pre_grasp": 7.5,
+    "gripper_init": 0.0,
+    "grasp": 0.0,
+    "grip": 2.0,
+    "lift": 9.0,
+    "transit": 0.0,
+    "staging": 0.0,
+    "pre_insert": 0.0,
+    "insert": 26.0,
+    "straighten": 0.0,
+    "release": 2.2,
+    "withdraw": 4.5,
+    "baseline": 0.0,
+    "d1_staging": 6.0,
+    "d2_init_before_slot": 0.5,
+    "d2a_pre_insert": 5.0,
+    "d2b_entrance_tilted": 14.0,
+    "d2c_straighten": 10.0,
+    "d3a_gripper_init": 0.5,
+    "d3b_grip": 2.2,
+    "d3c_pull_test": 1.5,
+    "d3d_pull_check": 0.5,
+    "d3e_return": 1.0,
+    "d4_tilt_for_removal": 10.0,
+    "d5_extract_*": 22.0,
+    "d6a_lift": 4.5,
+    "d6b_transit": 6.5,
+    "d7a_place_pre_grasp": 5.0,
+    "d7b_place_grasp": 4.5,
+    "d8_release": 2.5,
+    "d8b_init_before_retreat": 0.2,
+    "d9a_withdraw": 4.0,
+    "d9b_lift": 3.0,
+    "d9c_baseline": 4.5,
+}
+
+
+def phase_est_sec(key: str) -> float:
+    if key in PHASE_EST_SEC:
+        return float(PHASE_EST_SEC[key])
+    if key.startswith("d5_extract"):
+        return 22.0
+    if key.startswith("observe:"):
+        return 12.0
+    return 6.0
+
+
 def phase_label(key: str) -> str:
     if key in PHASE_LABELS:
         return PHASE_LABELS[key]
@@ -312,6 +368,7 @@ def load_scope_phases(scope: str = "load") -> list[dict[str, Any]]:
             "default_checked": default_checked,
             "velocity": sp.get("velocity"),
             "joint_speed": sp.get("joint_speed"),
+            "est_sec": phase_est_sec(k),
         })
     return out
 
@@ -343,11 +400,17 @@ def read_vision_measurements() -> dict[str, Any]:
                 if d.get("rotation_repeatability_deg") is not None
                 else rep.get("rotation_deg", d.get("rot_std_deg"))
             )
+            ov_p = REPO_ROOT / "runtime" / "measurements" / f"{target}_overlay.jpg"
             out[target] = {
                 "verdict": d.get("verdict") or ("OK" if d.get("ok") else "—"),
+                "solver": d.get("solver"),
+                "placement_mode": d.get("placement_mode"),
+                "solve_ms": d.get("solve_ms"),
+                "edge_residual_px": d.get("edge_residual_px"),
+                "overlay_available": ov_p.is_file(),
                 "coverage": d.get("coverage_median") if d.get("coverage_median") is not None else d.get("coverage"),
-                "groups_trusted": d.get("trusted_groups", d.get("groups_ok")),
-                "groups_degraded": d.get("degraded_groups", 0),
+                "groups_trusted": d.get("credible_groups", d.get("trusted_groups", d.get("groups_ok"))),
+                "groups_degraded": d.get("degenerate_groups_dropped", d.get("degraded_groups", 0)),
                 "trans_rep_mm": round(float(trans_rep), 3) if isinstance(trans_rep, (int, float)) else trans_rep,
                 "rot_rep_deg": round(float(rot_rep), 3) if isinstance(rot_rep, (int, float)) else rot_rep,
                 "center_mm": [round(float(v) * 1000.0, 1) for v in t_xyz[:3]] if isinstance(t_xyz, (list, tuple)) and len(t_xyz) >= 3 else None,

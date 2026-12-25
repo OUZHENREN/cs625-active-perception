@@ -356,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--four-points-json", type=str, default="", help="JSON with {pixels_uv: [[u,v]...], table_xy_m: [[x,y]...]}")
     ap.add_argument("--wrist-image", type=str, default="", help="Captured wrist PS800-E1 chessboard image")
     ap.add_argument("--overhead-image", type=str, default="", help="Captured overhead/tilted USB chessboard image")
+    ap.add_argument("--stream-url", type=str, default="", help="Live Windows MJPEG/snapshot HTTP URL (e.g. http://<WIN_IP>:8090/snapshot or /stream)")
+    ap.add_argument("--device", type=int, default=-1, help="Direct V4L2 /dev/video<N> index (when USB passed via usbipd)")
     ap.add_argument("--robot-tcp-json", type=str, default="", help="JSON with {translation:[x,y,z], quaternion:[x,y,z,w]} for T_base_tcp")
     ap.add_argument("--overhead-intrinsics", type=str, default="", help="JSON with {fx,fy,cx,cy,dist} for USB camera")
     ap.add_argument("--board-cols", type=int, default=8)
@@ -377,11 +379,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[calibrate_overhead_usb] Saved 4-point homography -> {out_p}")
         return 0
 
-    if args.mode == "dual-cam-board" and args.wrist_image and args.overhead_image and args.robot_tcp_json:
+    if args.mode == "dual-cam-board" and args.wrist_image and (args.overhead_image or args.stream_url or args.device >= 0) and args.robot_tcp_json:
         from scipy.spatial.transform import Rotation as R
 
         w_img = cv2.imread(args.wrist_image)
-        o_img = cv2.imread(args.overhead_image)
+        o_img = None
+        if args.overhead_image:
+            o_img = cv2.imread(args.overhead_image)
+        elif args.stream_url:
+            if args.stream_url.rstrip("/").endswith("/snapshot"):
+                import urllib.request
+                with urllib.request.urlopen(args.stream_url, timeout=5.0) as resp:
+                    arr = np.frombuffer(resp.read(), dtype=np.uint8)
+                o_img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            else:
+                cap = cv2.VideoCapture(args.stream_url)
+                ok_f, frm = cap.read()
+                cap.release()
+                o_img = frm if ok_f else None
+        elif args.device >= 0:
+            cap = cv2.VideoCapture(args.device)
+            ok_f, frm = cap.read()
+            cap.release()
+            o_img = frm if ok_f else None
         if w_img is None or o_img is None:
             print("[calibrate_overhead_usb] ERROR: cannot read wrist or overhead chessboard image", file=sys.stderr)
             return 2

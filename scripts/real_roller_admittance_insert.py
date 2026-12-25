@@ -50,8 +50,9 @@ from sim_mujoco.rl_variable_damping import (  # noqa: E402
 )
 
 ARCHIVED_POLICY_PATHS = (
-    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
     DEFAULT_POLICY_PATH,
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
 )
 CALIB_TRACE_DIR = REPO_ROOT / "runtime" / "calibration"
@@ -220,24 +221,25 @@ def build_controller(
 
     params = PivotAdmittanceParams(
         entry_tilt_deg=float(np.clip(eff_tilt, -14.0, -6.0)),
-        nominal_feed_m_s=float(np.clip(eff_slot_feed, 0.001, 0.006)),
+        nominal_feed_m_s=float(np.clip(eff_slot_feed, 0.001, 0.025)),
         air_lead_depth_m=float(adm.get("air_lead_depth_mm", 100.0)) / 1000.0,
-        air_feed_m_s=float(np.clip(eff_air_feed, 0.0, 0.015)) if eff_air_feed > 0.0 else 0.0,
-        slot_cruise_feed_m_s=float(np.clip(eff_cruise_feed, 0.0, 0.010)) if eff_cruise_feed > 0.0 else 0.0,
+        air_feed_m_s=float(np.clip(eff_air_feed, 0.0, 0.035)) if eff_air_feed > 0.0 else 0.0,
+        slot_cruise_feed_m_s=float(np.clip(eff_cruise_feed, 0.0, 0.025)) if eff_cruise_feed > 0.0 else 0.0,
         contact_slow_force_n=float(adm.get("contact_slow_force_n", 5.0)),
         contact_slow_moment_nm=float(adm.get("contact_slow_moment_nm", 1.5)),
-        deep_slow_depth_m=float(adm.get("deep_slow_depth_mm", 370.0)) / 1000.0,
+        deep_slow_depth_m=float(adm.get("deep_slow_depth_mm", 405.0)) / 1000.0,
         nominal_spline_knots=spline_knots,
-        straighten_duration_s=float(np.clip(eff_str_dur, 6.0, 30.0)),
+        straighten_duration_s=float(np.clip(eff_str_dur, 5.0, 30.0)),
         B_xyz=(float(b_xyz_raw[0]), float(b_xyz_raw[1]), float(b_xyz_raw[2])),
         K_xyz=(float(k_xyz_raw[0]), float(k_xyz_raw[1]), 0.0),  # K_z = 0 strictly preserved!
         k_lat_zero=False,
-        B_rx=float(adm.get("B_rx", 125.0)),
-        K_rx=float(adm.get("K_rx", 2.0)),
-        max_corr_rx_deg=float(adm.get("max_corr_rx_deg", 2.0)),
-        B_ry=float(adm.get("B_ry", 60.0)),
+        B_rx=float(adm.get("B_rx", 200.0)),
+        K_rx=float(adm.get("K_rx", 1.5)),
+        max_corr_rx_deg=float(adm.get("max_corr_rx_deg", 3.5)),
+        max_corr_y_m=float(adm.get("max_corr_y_mm", 26.0)) / 1000.0,
+        B_ry=float(adm.get("B_ry", 160.0)),
         K_ry=float(adm.get("K_ry", 7.2)),
-        B_rz=float(adm.get("B_rz", 242.9)),
+        B_rz=float(adm.get("B_rz", 900.0)),
         K_rz=float(adm.get("K_rz", 20.4)),
         deadband_f_n=float(adm.get("deadband_f_n", 2.0)),
         deadband_m_nm=float(adm.get("deadband_m_nm", 0.35)),
@@ -245,15 +247,17 @@ def build_controller(
         soft_relief_dm_nm=float(adm.get("soft_relief_dm_nm", 3.5)),
         soft_relief_m_raw_nm=float(adm.get("soft_relief_m_raw_nm", 16.0)),
         rim_search_enabled=bool(adm.get("rim_search_enabled", True)),
-        rim_search_max_depth_m=float(adm.get("rim_search_max_depth_mm", 145.0)) / 1000.0,
-        rim_search_fz_trigger_n=float(adm.get("rim_search_fz_trigger_n", 10.0)),
-        rim_search_lift_m=float(adm.get("rim_search_lift_mm", 4.0)) / 1000.0,
-        rim_search_step_m=float(adm.get("rim_search_step_mm", 2.0)) / 1000.0,
+        rim_search_max_depth_m=float(adm.get("rim_search_max_depth_mm", 185.0)) / 1000.0,
+        rim_search_fz_trigger_n=float(adm.get("rim_search_fz_trigger_n", 8.5)),
+        rim_search_fy_trigger_n=float(adm.get("rim_search_fy_trigger_n", 9.0)),
+        rim_search_mx_trigger_nm=float(adm.get("rim_search_mx_trigger_nm", 2.2)),
+        rim_search_lift_m=float(adm.get("rim_search_lift_mm", 5.0)) / 1000.0,
+        rim_search_step_m=float(adm.get("rim_search_step_mm", 2.5)) / 1000.0,
         rim_search_max_x_m=float(adm.get("rim_search_max_x_mm", 10.0)) / 1000.0,
-        rim_search_max_y_m=float(adm.get("rim_search_max_y_mm", 8.0)) / 1000.0,
-        rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 4)),
-        bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 3.5)),
-        bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 3.0)),
+        rim_search_max_y_m=float(adm.get("rim_search_max_y_mm", 10.0)) / 1000.0,
+        rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 5)),
+        bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 2.5)),
+        bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 2.0)),
     )
     policy_fn = None
     spline_tag = f"spline={len(spline_knots)}pts" if spline_knots else "linear"
@@ -352,6 +356,8 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
     actual_depth_mm = 0.0
     max_lag_mm = 0.0
     sim_steps = 0
+    lag_tau_s = float(adm.get("lag_feedforward_tau_s", servo_tau_s))
+    lag_base_mm = float(adm.get("lag_base_margin_mm", 2.5))
     for step_i in range(36000):
         sim_steps = step_i + 1
         fk_live = cs625_fk(q_live)
@@ -359,14 +365,31 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
         actual_depth_mm = max(0.0, (z_start_tcp - float(fk_live["T_tcp"][2, 3])) * 1000.0)
         lag_mm = float(np.linalg.norm(fk_cmd["T_tcp"][:3, 3] - fk_live["T_tcp"][:3, 3]) * 1000.0)
         max_lag_mm = max(max_lag_mm, lag_mm)
-        pause_feed = lag_mm > 5.0 or float(np.max(np.abs(q_cmd - q_live))) > 0.025
-
         # Synthetic spring wall + rigid aluminum floor keyed to TRUE physical robot depth!
         fz = 16.0 if actual_depth_mm >= 444.6 else (2.5 if actual_depth_mm > 100.0 else 0.0)
         fx = -1.2 if 100.0 < actual_depth_mm < 440.0 else 0.0
         my = 0.6 if ctrl.state == ContactState.STRAIGHTEN else 0.0
         ext = np.array([fx, 0.0, -fz, 0.0, my, 0.0], dtype=float)
-        out = ctrl.step(ext, fk_live["T_ft"][:3, :3], dt, raw_moment_norm_nm=11.0 + abs(my), pause_feed=pause_feed)
+        in_impact_zone = (ctrl.depth_m < 0.095) or (ctrl.depth_m >= 0.390)
+        in_contact = in_impact_zone or (float(np.linalg.norm(ext[:3])) >= 3.0) or (float(np.linalg.norm(ext[3:])) >= 0.9) or (ctrl.state == ContactState.RIM_SEARCH)
+        q_lag_sil = float(np.max(np.abs(q_cmd - q_live)))
+        if in_contact:
+            lag_allow_mm = 2.6
+            feed_throttle = float(np.clip(1.0 - max(0.0, lag_mm - lag_allow_mm) / 1.5, 0.0, 1.0))
+            pause_feed = (lag_mm > 2.8) or (q_lag_sil > 0.015)
+        else:
+            v_cmd_mm_s = max(float(ctrl._smooth_base_feed) * 1000.0, 2.0)
+            lag_allow_mm = min(lag_base_mm + 0.90 * v_cmd_mm_s * lag_tau_s, 4.8)
+            feed_throttle = float(np.clip(1.0 - max(0.0, lag_mm - lag_allow_mm) / 2.2, 0.0, 1.0))
+            pause_feed = (lag_mm > lag_allow_mm + 2.2) or (q_lag_sil > 0.020)
+        out = ctrl.step(
+            ext,
+            fk_live["T_ft"][:3, :3],
+            dt,
+            raw_moment_norm_nm=11.0 + abs(my),
+            pause_feed=pause_feed,
+            feed_throttle=feed_throttle,
+        )
         if not states or states[-1] != out.state.value:
             states.append(out.state.value)
 
@@ -390,7 +413,7 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
     )
     if partial_reached:
         return 0 if abs(actual_depth_mm - max_depth_mm) < 2.0 else 2
-    return 0 if out is not None and out.state == ContactState.SEATED and actual_depth_mm >= 440.0 else 2
+    return 0 if out is not None and out.state == ContactState.SEATED and actual_depth_mm >= 438.0 and (out.depth_m * 1000.0) >= 443.0 else 2
 
 
 def run_real(args) -> int:
@@ -595,7 +618,24 @@ def run_real(args) -> int:
             lag_mm = float(np.linalg.norm(fk_cmd["T_tcp"][:3, 3] - fk["T_tcp"][:3, 3]) * 1000.0)
             max_lag_mm = max(max_lag_mm, lag_mm)
             joint_lag_rad = float(np.max(np.abs(q_cmd_int - q_live)))
-            pause_feed = (lag_mm > 2.5) or (joint_lag_rad > 0.015)
+            lag_tau_s = float(adm.get("lag_feedforward_tau_s", 0.22))
+            lag_base_mm = float(adm.get("lag_base_margin_mm", 2.5))
+            in_impact_zone_real = (ctrl.depth_m < 0.095) or (ctrl.depth_m >= 0.390)
+            in_contact_real = (
+                in_impact_zone_real
+                or float(np.linalg.norm(ext[:3])) >= 3.0
+                or float(np.linalg.norm(ext[3:])) >= 0.9
+                or ctrl.state == ContactState.RIM_SEARCH
+            )
+            if in_contact_real:
+                lag_allow_mm = 2.6
+                lag_throttle = float(np.clip(1.0 - max(0.0, lag_mm - lag_allow_mm) / 1.5, 0.0, 1.0))
+                pause_feed = (lag_mm > 2.8) or (joint_lag_rad > 0.015)
+            else:
+                v_cmd_mm_s = max(float(ctrl._smooth_base_feed) * 1000.0, 2.0)
+                lag_allow_mm = min(lag_base_mm + 0.90 * v_cmd_mm_s * lag_tau_s, 4.8)
+                lag_throttle = float(np.clip(1.0 - max(0.0, lag_mm - lag_allow_mm) / 2.2, 0.0, 1.0))
+                pause_feed = (lag_mm > lag_allow_mm + 2.2) or (joint_lag_rad > 0.020)
             if actual_depth_mm > last_progress_depth_mm + 0.5:
                 last_progress_depth_mm = actual_depth_mm
                 lag_stall_since = None
@@ -615,13 +655,15 @@ def run_real(args) -> int:
             raw_m_norm = float(np.linalg.norm(raw_w[3:]))
             peak_m_raw = max(peak_m_raw, raw_m_norm)
             ext_w = (raw_w - w_tare) - (_grav_wrench_sensor(R_world_ft) - w_grav_tare)
-            # 侧向轻触即时卸荷暂停下插（>12 N 停进给先让 X/Ry 慢速让位，<8 N 自动恢复下插）
+            # 连续力-速度平滑降速（消除 12 N 阶跃开/停顿挫；仅超 18 N 才硬暂停下插让位）
             lat_f_n = math.hypot(float(ext_w[0]), float(ext_w[1]))
-            if lat_f_n > 12.0:
+            lat_throttle = float(np.clip(1.0 - max(0.0, lat_f_n - 6.0) / 14.0, 0.15, 1.0))
+            if lat_f_n > 18.0:
                 contact_pause_feed = True
-            elif lat_f_n < 8.0:
+            elif lat_f_n < 10.0:
                 contact_pause_feed = False
             pause_feed = pause_feed or contact_pause_feed
+            eff_throttle = min(lag_throttle, lat_throttle)
             age_ms = (time.time() - latest["w_t"]) * 1000.0
             f_mag = float(np.linalg.norm(ext_w[:3]))
             m_mag = float(np.linalg.norm(ext_w[3:]))
@@ -675,7 +717,14 @@ def run_real(args) -> int:
             else:
                 ft_guard_breach = 0
 
-            out = ctrl.step(ext_w, R_world_ft, dt, raw_moment_norm_nm=raw_m_norm, pause_feed=pause_feed)
+            out = ctrl.step(
+                ext_w,
+                R_world_ft,
+                dt,
+                raw_moment_norm_nm=raw_m_norm,
+                pause_feed=pause_feed,
+                feed_throttle=eff_throttle,
+            )
             depth_mm = out.depth_m * 1000.0
             tilt_deg = out.tilt_deg
             if out.aborted:
@@ -800,6 +849,7 @@ def run_real(args) -> int:
                     "slot_origin": slot_pos.tolist(),
                     "pre_insert": pre_pos.tolist(),
                     "straighten": str_pos.tolist(),
+                    "active_spline_knots": [list(k) for k in ctrl.p.nominal_spline_knots],
                     "samples": trace_samples,
                 }, ensure_ascii=False, indent=2), encoding="utf-8")
                 print(f"[real_admittance] 柔顺轨迹已存档（供反向标定）：{trace_path}")

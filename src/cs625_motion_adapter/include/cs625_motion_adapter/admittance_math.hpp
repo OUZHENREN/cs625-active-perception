@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -15,19 +17,43 @@ using Mat3 = Eigen::Matrix3d;
 using Mat4 = Eigen::Matrix4d;
 using Mat6 = Eigen::Matrix<double, 6, 6>;
 
+// Layered safety profile: loaded 9.85 kg keeps tight J5 +-120 deg & wrist delta <= 45 deg;
+// unloaded observe/NBV permits J5 +-150 deg / J4,J6 +-165 deg ONLY when paired with >=20 mm
+// real tool0+camera+motor-guard self-collision clearance verification.
+enum class SafetyProfile {
+  LOADED = 0,
+  UNLOADED_OBSERVE = 1,
+};
+
+struct AabbObstacle {
+  std::string name;
+  Vec3 min_xyz = Vec3::Zero();
+  Vec3 max_xyz = Vec3::Zero();
+};
+
 // Authoritative real CS625 joint limits & anti-flip guards (synced with config/tasks/common.yaml:safety_limits)
 struct RealSafetyLimits {
   static constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
   std::array<double, 6> joint_min_rad{
       -110.0 * kDegToRad, -135.0 * kDegToRad, -160.0 * kDegToRad,
-      -160.0 * kDegToRad, -160.0 * kDegToRad, -160.0 * kDegToRad};
+      -160.0 * kDegToRad, -120.0 * kDegToRad, -160.0 * kDegToRad};
   std::array<double, 6> joint_max_rad{
        110.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
-       160.0 * kDegToRad,  160.0 * kDegToRad,  160.0 * kDegToRad};
+       160.0 * kDegToRad,  120.0 * kDegToRad,  160.0 * kDegToRad};
+  std::array<double, 6> unloaded_observe_min_rad{
+      -110.0 * kDegToRad, -135.0 * kDegToRad, -160.0 * kDegToRad,
+      -165.0 * kDegToRad, -150.0 * kDegToRad, -165.0 * kDegToRad};
+  std::array<double, 6> unloaded_observe_max_rad{
+       110.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
+       165.0 * kDegToRad,  150.0 * kDegToRad,  165.0 * kDegToRad};
+  double min_self_clearance_m = 0.020;     // >= 20 mm hard clearance tool0/camera/motor-guard <-> arm
+  double min_table_clearance_m = 0.005;    // >= 5 mm clearance tool0/motor-guard <-> table/static workpiece
   double wrist3_flip_deg = 170.0;
   double flip_travel_deg = 90.0;
-  double default_joint_speed_rad_s = 0.10;
-  double hard_max_joint_speed_rad_s = 0.20;
+  double loaded_wrist_delta_deg = 45.0;
+  double default_joint_speed_rad_s = 0.20;
+  double hard_max_joint_speed_rad_s = 0.30;
+  double default_joint_accel_rad_s2 = 0.60;
   double max_hand_guide_linear_m_s = 0.08;
   double max_hand_guide_angular_rad_s = 0.25;
 
@@ -108,11 +134,14 @@ struct RealSafetyLimits {
     return true;
   }
 
-  bool check_joints(const std::array<double, 6>& q, std::string* reason = nullptr) const {
+  bool check_joints(const std::array<double, 6>& q, std::string* reason = nullptr,
+                    SafetyProfile profile = SafetyProfile::LOADED) const {
     static const char* kNames[6] = {"shoulder_pan", "shoulder_lift", "elbow",
                                     "wrist_1", "wrist_2", "wrist_3"};
+    const auto& lo = (profile == SafetyProfile::UNLOADED_OBSERVE) ? unloaded_observe_min_rad : joint_min_rad;
+    const auto& hi = (profile == SafetyProfile::UNLOADED_OBSERVE) ? unloaded_observe_max_rad : joint_max_rad;
     for (int i = 0; i < 6; ++i) {
-      if (!std::isfinite(q[i]) || q[i] < joint_min_rad[i] - 1e-4 || q[i] > joint_max_rad[i] + 1e-4) {
+      if (!std::isfinite(q[i]) || q[i] < lo[i] - 1e-4 || q[i] > hi[i] + 1e-4) {
         if (reason) {
           *reason = std::string(kNames[i]) + " out of real safety limits";
         }
@@ -137,8 +166,9 @@ struct RealSafetyLimits {
   bool check_transition(const std::array<double, 6>& q0,
                         const std::array<double, 6>& q1,
                         bool allow_flip = false,
-                        std::string* reason = nullptr) const {
-    if (!check_joints(q1, reason)) return false;
+                        std::string* reason = nullptr,
+                        SafetyProfile profile = SafetyProfile::LOADED) const {
+    if (!check_joints(q1, reason, profile)) return false;
     const double w1_travel = std::abs(q1[3] - q0[3]) / kDegToRad;
     const double w3_travel = std::abs(q1[5] - q0[5]) / kDegToRad;
     if (!allow_flip && std::max(w1_travel, w3_travel) > flip_travel_deg) {
@@ -163,6 +193,7 @@ struct Cs625FkResult {
   Mat4 T_ft = Mat4::Identity();
   Mat4 T_tcp = Mat4::Identity();
   Mat4 T_pivot = Mat4::Identity();
+  std::array<Mat4, 6> link_frames{};
   std::array<Vec3, 6> joint_origins{};
   std::array<Vec3, 6> joint_axes{};
 };
@@ -197,6 +228,7 @@ inline Cs625FkResult cs625_fk(const std::array<double, 6>& q) {
     res.joint_origins[i] = T.block<3, 1>(0, 3);
     res.joint_axes[i] = T.block<3, 1>(0, 2);
     T = T * _rot_z(q[i]);
+    res.link_frames[i] = T;
   }
   res.T_flange = T;
 
@@ -214,6 +246,161 @@ inline Cs625FkResult cs625_fk(const std::array<double, 6>& q) {
   T_fl_piv(2, 3) = 0.3755;
   res.T_pivot = T * T_fl_piv;
   return res;
+}
+
+// Fast (<3 us/pose) Eigen FK tool0/camera/motor-guard/finger self-collision & environment envelope check.
+// Uses exact tool0_20261205_collision.stl bounds (X[-50,+127.1], Y[-119,+86], Z[-7,+184.5] mm in tool0 frame)
+// plus stepped finger tips (Y=+-120 mm, Z=+127.5 mm) against upperarm/forearm/wrist_1 capsules and AABB boxes.
+inline double _point_to_segment_dist(const Vec3& p, const Vec3& a, const Vec3& b) {
+  const Vec3 ab = b - a;
+  const double denom = ab.squaredNorm();
+  if (denom <= 1e-12) return (p - a).norm();
+  const double t = std::clamp((p - a).dot(ab) / denom, 0.0, 1.0);
+  return (p - (a + t * ab)).norm();
+}
+
+inline double _point_to_aabb_signed_dist(const Vec3& p, const AabbObstacle& box) {
+  Vec3 d_out = Vec3::Zero();
+  bool inside = true;
+  double max_neg = -1e9;
+  for (int i = 0; i < 3; ++i) {
+    if (p[i] < box.min_xyz[i]) {
+      d_out[i] = box.min_xyz[i] - p[i];
+      inside = false;
+    } else if (p[i] > box.max_xyz[i]) {
+      d_out[i] = p[i] - box.max_xyz[i];
+      inside = false;
+    } else {
+      double margin = std::min(p[i] - box.min_xyz[i], box.max_xyz[i] - p[i]);
+      max_neg = std::max(max_neg, -margin);
+    }
+  }
+  return inside ? max_neg : d_out.norm();
+}
+
+inline double cs625_tool_self_clearance_m(const std::array<double, 6>& q, std::string* worst_pair = nullptr) {
+  const Cs625FkResult fk = cs625_fk(q);
+  const Mat3 R_t = fk.T_ft.block<3, 3>(0, 0);
+  const Vec3 p_t = fk.T_ft.block<3, 1>(0, 3);
+
+  // 20 key boundary points of tool0_20261205_collision.stl + fingers (in tool0 = ft_sensor frame, meters):
+  //   - PS800-E1 wrist camera & bracket (+X up to +127.1 mm, -Y out to -119.0 mm)
+  //   - Main gripper housing (+X=+95 mm, +-Y=86 mm, Z=0..85 mm)
+  //   - Motor protection guard (-50..+20 mm X, +-86 mm Y, Z down to +184.5 mm = flange + 229.5 mm)
+  //   - Stepped gripper fingers (Y +-120 mm, Z up to +127.5 mm)
+  static const std::array<std::pair<const char*, Vec3>, 20> kToolPts = {{
+      {"cam_front_negY_top", Vec3(0.1271, -0.1190, 0.005)},
+      {"cam_front_negY_bot", Vec3(0.1271, -0.1190, 0.090)},
+      {"cam_front_posY_top", Vec3(0.1271,  0.0600, 0.005)},
+      {"cam_front_posY_bot", Vec3(0.1271,  0.0600, 0.090)},
+      {"cam_mid_negY",       Vec3(0.0650, -0.1190, 0.045)},
+      {"housing_fl_top",     Vec3(0.0950,  0.0860, 0.005)},
+      {"housing_fl_bot",     Vec3(0.0950,  0.0860, 0.085)},
+      {"housing_fr_top",     Vec3(0.0950, -0.0860, 0.005)},
+      {"housing_fr_bot",     Vec3(0.0950, -0.0860, 0.085)},
+      {"housing_rear_posY",  Vec3(-0.0495, 0.0860, 0.045)},
+      {"housing_rear_negY",  Vec3(-0.0495,-0.0860, 0.045)},
+      {"motor_guard_fl",     Vec3(0.0200,  0.0860, 0.1845)},
+      {"motor_guard_fr",     Vec3(0.0200, -0.0860, 0.1845)},
+      {"motor_guard_rl",     Vec3(-0.0500, 0.0860, 0.1845)},
+      {"motor_guard_rr",     Vec3(-0.0500,-0.0860, 0.1845)},
+      {"motor_guard_mid",    Vec3(-0.0150, 0.0000, 0.1845)},
+      {"finger_L_tip",       Vec3(-0.0320, 0.1200, 0.1050)},
+      {"finger_R_tip",       Vec3(-0.0320,-0.1200, 0.1050)},
+      {"finger_L_bot",       Vec3(-0.0490, 0.0960, 0.1275)},
+      {"finger_R_bot",       Vec3(-0.0490,-0.0960, 0.1275)},
+  }};
+
+  // Exact physical link tube capsules verified 1:1 against CS625 STL meshes in MuJoCo:
+  //   - upperarm_link (link_frames[1]): X in [0.0, -0.7505], Z = +0.2233 m, R = 0.085 m
+  //   - forearm_link  (link_frames[2]): X in [+0.02, -0.6231], Z = +0.0502 m, R = 0.068 m
+  //                                     + wrist_1 elbow housing end-stub X = -0.6231, Z in [0.05, 0.14], R = 0.058 m
+  //   - wrist_1_link  (link_frames[3]): sphere at origin, R = 0.058 m
+  //   - wrist_2_link  (link_frames[4]): sphere at origin, R = 0.052 m
+  const auto xform = [](const Mat4& M, const Vec3& v) -> Vec3 {
+    return M.block<3, 3>(0, 0) * v + M.block<3, 1>(0, 3);
+  };
+  const Vec3 up_a = xform(fk.link_frames[1], Vec3(0.0, 0.0, 0.2233));
+  const Vec3 up_b = xform(fk.link_frames[1], Vec3(-0.7505, 0.0, 0.2233));
+  const Vec3 fa_a = xform(fk.link_frames[2], Vec3(0.02, 0.0, 0.0502));
+  const Vec3 fa_b = xform(fk.link_frames[2], Vec3(-0.6231, 0.0, 0.0502));
+  const Vec3 fa_stub = xform(fk.link_frames[2], Vec3(-0.6231, 0.0, 0.1450));
+  const Vec3 p_w1 = fk.link_frames[3].block<3, 1>(0, 3);
+  const Vec3 p_w2 = fk.link_frames[4].block<3, 1>(0, 3);
+  constexpr double kUpperRadius = 0.085;
+  constexpr double kForearmRadius = 0.068;
+  constexpr double kWrist1Radius = 0.058;
+  constexpr double kWrist2Radius = 0.052;
+  constexpr double kBaseRadius = 0.105;
+
+  double min_clr = 10.0;
+  for (const auto& kv : kToolPts) {
+    const Vec3 pw = p_t + R_t * kv.second;
+    const double d_up = _point_to_segment_dist(pw, up_a, up_b) - kUpperRadius;
+    const double d_fa = std::min(
+        _point_to_segment_dist(pw, fa_a, fa_b) - kForearmRadius,
+        _point_to_segment_dist(pw, fa_b, fa_stub) - kWrist1Radius);
+    const double d_w1 = (pw - p_w1).norm() - kWrist1Radius;
+    const double d_w2 = (pw - p_w2).norm() - kWrist2Radius;
+    const double d_bs = _point_to_segment_dist(pw, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 0.23)) - kBaseRadius;
+    const double d_min = std::min({d_up, d_fa, d_w1, d_w2, d_bs});
+    if (d_min < min_clr) {
+      min_clr = d_min;
+      if (worst_pair) {
+        const char* lnk = (d_min == d_fa) ? "forearm_link"
+                        : (d_min == d_w1) ? "wrist_1_link"
+                        : (d_min == d_w2) ? "wrist_2_link"
+                        : (d_min == d_up) ? "upperarm_link"
+                                          : "base_link";
+        *worst_pair = std::string(kv.first) + "<->" + lnk;
+      }
+    }
+  }
+  return min_clr;
+}
+
+inline bool cs625_check_tool_envelope(
+    const std::array<double, 6>& q,
+    double min_self_clearance_m,
+    const std::vector<AabbObstacle>& obstacles,
+    double min_obs_clearance_m,
+    std::string* reason = nullptr) {
+  std::string pair;
+  const double self_clr = cs625_tool_self_clearance_m(q, &pair);
+  if (self_clr < min_self_clearance_m) {
+    if (reason) {
+      *reason = "SELF_COLLISION_ENVELOPE:" + pair +
+                " clr=" + std::to_string(self_clr * 1000.0) + "mm < " +
+                std::to_string(min_self_clearance_m * 1000.0) + "mm";
+    }
+    return false;
+  }
+  if (!obstacles.empty()) {
+    const Cs625FkResult fk = cs625_fk(q);
+    const Mat3 R_t = fk.T_ft.block<3, 3>(0, 0);
+    const Vec3 p_t = fk.T_ft.block<3, 1>(0, 3);
+    static const std::array<Vec3, 10> kEnvPts = {{
+        Vec3(0.1271, -0.1190, 0.045), Vec3(0.1271, 0.0600, 0.045),
+        Vec3(0.0200,  0.0860, 0.1845), Vec3(0.0200,-0.0860, 0.1845),
+        Vec3(-0.0500, 0.0860, 0.1845), Vec3(-0.0500,-0.0860, 0.1845),
+        Vec3(-0.0150, 0.0000, 0.1845), Vec3(-0.0320, 0.1200, 0.1050),
+        Vec3(-0.0320,-0.1200, 0.1050), Vec3(-0.0305, 0.0000, 0.0545),
+    }};
+    for (const auto& box : obstacles) {
+      for (const auto& pt : kEnvPts) {
+        const Vec3 pw = p_t + R_t * pt;
+        const double d = _point_to_aabb_signed_dist(pw, box);
+        if (d < min_obs_clearance_m) {
+          if (reason) {
+            *reason = "TOOL_ENVELOPE_SWEEP:" + box.name +
+                      " clr=" + std::to_string(d * 1000.0) + "mm";
+          }
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 inline Mat6 cs625_jacobian_tcp(const Cs625FkResult& fk) {
@@ -301,11 +488,12 @@ inline std::vector<RetimedPoint> quintic_retime(
   return out;
 }
 
-// Stitch K consecutive free-space MoveIt trajectory segments and apply bounded quadratic Bezier
-// corner blending ONLY at interior segment junctions (start/end boundary points remain 100% exact).
-inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
+// Stitch K consecutive MoveIt trajectory segments with per-junction blend radii
+// (0.0 rad enforces exact zero-deviation Cartesian straight lines near workpiece/table;
+//  >0.0 rad applies bounded quadratic Bezier corner blending in high free space).
+inline std::vector<std::array<double, 6>> stitch_and_blend_chains_per_junction(
     const std::vector<std::vector<std::array<double, 6>>>& segments,
-    double blend_radius_rad = 0.06,
+    const std::vector<double>& junction_blend_radii,
     int blend_samples = 8) {
   std::vector<std::array<double, 6>> stitched;
   if (segments.empty()) return stitched;
@@ -326,26 +514,29 @@ inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
     return r;
   };
 
-  // Collect cleaned non-empty segments
   std::vector<std::vector<std::array<double, 6>>> clean;
-  for (const auto& seg : segments) {
+  std::vector<double> clean_radii;
+  for (size_t idx = 0; idx < segments.size(); ++idx) {
     std::vector<std::array<double, 6>> s;
-    for (const auto& pt : seg) {
+    for (const auto& pt : segments[idx]) {
       if (s.empty() || dist_inf(s.back(), pt) > 1e-6) s.push_back(pt);
     }
-    if (!s.empty()) clean.push_back(std::move(s));
+    if (!s.empty()) {
+      if (!clean.empty()) {
+        double r_j = 0.0;
+        if (idx - 1 < junction_blend_radii.size()) {
+          r_j = std::max(0.0, junction_blend_radii[idx - 1]);
+        } else if (!junction_blend_radii.empty()) {
+          r_j = std::max(0.0, junction_blend_radii.back());
+        }
+        clean_radii.push_back(r_j);
+      }
+      clean.push_back(std::move(s));
+    }
   }
   if (clean.empty()) return stitched;
-  if (clean.size() == 1 || blend_radius_rad <= 1e-6) {
-    for (const auto& seg : clean) {
-      for (const auto& pt : seg) {
-        if (stitched.empty() || dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
-      }
-    }
-    return stitched;
-  }
+  if (clean.size() == 1) return clean[0];
 
-  // Helper: extract point at arc distance `d` moving backwards from end of `seg` (or forwards from start)
   auto trim_tail = [&](const std::vector<std::array<double, 6>>& seg, double d,
                        std::vector<std::array<double, 6>>& out_prefix,
                        std::array<double, 6>& p_enter) {
@@ -392,11 +583,11 @@ inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
     return L;
   };
 
-  // Iteratively blend junction between accumulated path and next segment
   stitched = clean[0];
   for (size_t s_idx = 1; s_idx < clean.size(); ++s_idx) {
     const auto& next = clean[s_idx];
-    if (stitched.size() < 2 || next.size() < 2) {
+    const double req_r = (s_idx - 1 < clean_radii.size()) ? clean_radii[s_idx - 1] : 0.0;
+    if (req_r <= 1e-6 || stitched.size() < 2 || next.size() < 2) {
       for (const auto& pt : next) {
         if (stitched.empty() || dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
       }
@@ -404,7 +595,7 @@ inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
     }
     const double len_prev = seg_arc_len(clean[s_idx - 1]);
     const double len_next = seg_arc_len(next);
-    const double r = std::min({blend_radius_rad, 0.35 * len_prev, 0.35 * len_next});
+    const double r = std::min({req_r, 0.35 * len_prev, 0.35 * len_next});
     if (r <= 1e-4) {
       for (const auto& pt : next) {
         if (dist_inf(stitched.back(), pt) > 1e-6) stitched.push_back(pt);
@@ -436,18 +627,26 @@ inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
   return stitched;
 }
 
-// Geometry-preserving arc-length C2 quintic smoother over arbitrary N-point Joint or Cartesian polyline.
-// Preserves every MoveIt intermediate waypoint (zero arc deviation on 3 mm Cartesian lines!) while
-// generating C2 continuous positions, velocities, and accelerations strictly obeying max_joint_speed_rad_s.
+inline std::vector<std::array<double, 6>> stitch_and_blend_chains(
+    const std::vector<std::vector<std::array<double, 6>>>& segments,
+    double blend_radius_rad = 0.06,
+    int blend_samples = 8) {
+  std::vector<double> radii(segments.size() > 1 ? segments.size() - 1 : 0, blend_radius_rad);
+  return stitch_and_blend_chains_per_junction(segments, radii, blend_samples);
+}
+
+// Geometry-preserving arc-length C2 S-curve (quintic accel + constant-velocity cruise + quintic decel)
+// over arbitrary N-point Joint or Cartesian polyline. Preserves every MoveIt intermediate waypoint
+// (zero arc deviation on 3 mm Cartesian lines!) while obeying BOTH max_joint_speed_rad_s and max_joint_accel_rad_s2.
 inline std::vector<RetimedPoint> arc_length_smooth_retime(
     const std::vector<std::array<double, 6>>& raw_waypoints,
     double max_joint_speed_rad_s,
     double dt = 0.02,
-    double min_duration_s = 0.20) {
+    double min_duration_s = 0.20,
+    double max_joint_accel_rad_s2 = 0.35) {
   std::vector<RetimedPoint> out;
   if (raw_waypoints.empty()) return out;
 
-  // Deduplicate identical consecutive waypoints
   std::vector<std::array<double, 6>> pts;
   pts.reserve(raw_waypoints.size());
   for (const auto& p : raw_waypoints) {
@@ -470,7 +669,6 @@ inline std::vector<RetimedPoint> arc_length_smooth_retime(
     return quintic_retime(pts[0], pts[1], max_joint_speed_rad_s, dt);
   }
 
-  // Build cumulative Euclidean joint-space arc length s[k] and compute worst joint slope |dq_j/ds|
   std::vector<double> s_cum(pts.size(), 0.0);
   double max_joint_slope = 0.0;
   for (size_t k = 1; k < pts.size(); ++k) {
@@ -496,13 +694,33 @@ inline std::vector<RetimedPoint> arc_length_smooth_retime(
     return out;
   }
 
-  const double v_cap = std::max(max_joint_speed_rad_s, 1e-4);
-  // Peak ds/dt of quintic s(u)=S*(10u^3-15u^4+6u^5) is 1.875 * S / T;
-  // therefore peak |qd_j| <= (1.875 * S / T) * max_joint_slope <= v_cap.
-  const double dur = std::max(min_duration_s, (1.875 * S * std::max(max_joint_slope, 1e-6)) / v_cap);
+  const double slope = std::max(max_joint_slope, 1e-6);
+  const double s_dot_max = std::max(max_joint_speed_rad_s, 1e-4) / slope;
+  const double s_ddot_max = std::max(max_joint_accel_rad_s2, 0.05) / slope;
+
+  // C2 S-curve velocity profile: quintic ramp-up (T_r) + constant-velocity cruise (T_c) + quintic ramp-down (T_r).
+  // For quintic velocity ramp v(u)=v_c*(10u^3-15u^4+6u^5), peak accel = 1.875*v_c/T_r, ramp distance = 0.5*v_c*T_r.
+  double v_cruise = s_dot_max;
+  double t_ramp = 1.875 * v_cruise / s_ddot_max;
+  double d_ramp = 0.5 * v_cruise * t_ramp;
+  double t_cruise = 0.0;
+  bool use_scurve = true;
+  if (2.0 * d_ramp <= S) {
+    t_cruise = (S - 2.0 * d_ramp) / v_cruise;
+  } else {
+    v_cruise = std::sqrt(S * s_ddot_max / 1.875);
+    t_ramp = 1.875 * v_cruise / s_ddot_max;
+    d_ramp = 0.5 * S;
+    t_cruise = 0.0;
+  }
+  double dur = 2.0 * t_ramp + t_cruise;
+  if (dur < min_duration_s) {
+    dur = min_duration_s;
+    use_scurve = false;
+  }
+
   const double step_dt = std::max(dt, 0.004);
   const int steps = std::max(static_cast<int>(pts.size()), static_cast<int>(std::ceil(dur / step_dt)) + 1);
-  // Cap output point count modestly for ROS FollowJointTrajectory efficiency while preserving 3 mm fidelity
   const int final_steps = std::clamp(steps, 4, 2000);
 
   auto eval_at_s = [&](double s_val, std::array<double, 6>& q_out, std::array<double, 6>& dq_ds_out) {
@@ -521,21 +739,170 @@ inline std::vector<RetimedPoint> arc_length_smooth_retime(
 
   out.reserve(static_cast<size_t>(final_steps));
   for (int k = 0; k < final_steps; ++k) {
-    const double u = static_cast<double>(k) / static_cast<double>(final_steps - 1);
-    const double s_norm = 10.0 * u * u * u - 15.0 * u * u * u * u + 6.0 * u * u * u * u * u;
-    const double ds_du = 30.0 * u * u - 60.0 * u * u * u + 30.0 * u * u * u * u;
-    const double d2s_du2 = 60.0 * u - 180.0 * u * u + 120.0 * u * u * u;
-    const double s_val = S * s_norm;
-    const double s_dot = (S * ds_du) / dur;
-    const double s_ddot = (S * d2s_du2) / (dur * dur);
+    const double t = (static_cast<double>(k) / static_cast<double>(final_steps - 1)) * dur;
+    double s_val = 0.0, s_dot = 0.0, s_ddot = 0.0;
+    if (!use_scurve) {
+      const double u = t / dur;
+      const double s_norm = 10.0 * u * u * u - 15.0 * u * u * u * u + 6.0 * u * u * u * u * u;
+      const double ds_du = 30.0 * u * u - 60.0 * u * u * u + 30.0 * u * u * u * u;
+      const double d2s_du2 = 60.0 * u - 180.0 * u * u + 120.0 * u * u * u;
+      s_val = S * s_norm;
+      s_dot = (S * ds_du) / dur;
+      s_ddot = (S * d2s_du2) / (dur * dur);
+    } else if (t <= t_ramp) {
+      const double u = std::clamp(t / std::max(t_ramp, 1e-9), 0.0, 1.0);
+      const double u2 = u * u, u3 = u2 * u, u4 = u3 * u, u5 = u4 * u, u6 = u5 * u;
+      s_val = v_cruise * t_ramp * (2.5 * u4 - 3.0 * u5 + u6);
+      s_dot = v_cruise * (10.0 * u3 - 15.0 * u4 + 6.0 * u5);
+      s_ddot = (v_cruise / std::max(t_ramp, 1e-9)) * (30.0 * u2 - 60.0 * u3 + 30.0 * u4);
+    } else if (t <= t_ramp + t_cruise) {
+      s_val = d_ramp + v_cruise * (t - t_ramp);
+      s_dot = v_cruise;
+      s_ddot = 0.0;
+    } else {
+      const double w = std::clamp((dur - t) / std::max(t_ramp, 1e-9), 0.0, 1.0);
+      const double w2 = w * w, w3 = w2 * w, w4 = w3 * w, w5 = w4 * w, w6 = w5 * w;
+      s_val = S - v_cruise * t_ramp * (2.5 * w4 - 3.0 * w5 + w6);
+      s_dot = v_cruise * (10.0 * w3 - 15.0 * w4 + 6.0 * w5);
+      s_ddot = -(v_cruise / std::max(t_ramp, 1e-9)) * (30.0 * w2 - 60.0 * w3 + 30.0 * w4);
+    }
 
     RetimedPoint pt;
-    pt.time_s = u * dur;
+    pt.time_s = t;
     std::array<double, 6> dq_ds{};
     eval_at_s(s_val, pt.q, dq_ds);
     for (int j = 0; j < 6; ++j) {
       pt.qd[j] = (k == 0 || k == final_steps - 1) ? 0.0 : (dq_ds[j] * s_dot);
       pt.qdd[j] = (k == 0 || k == final_steps - 1) ? 0.0 : (dq_ds[j] * s_ddot);
+    }
+    out.push_back(pt);
+  }
+  return out;
+}
+
+// Single-shot multi-speed continuous C1/C2 arc-length retimer for graded deceleration
+// (e.g. high-altitude 0.28 rad/s -> vertical pre-grasp 0.10 rad/s -> final grasp 0.045 rad/s)
+// with ZERO inter-segment stop pauses and strict forward/backward acceleration-limited velocity profile!
+inline std::vector<RetimedPoint> arc_length_multi_speed_retime(
+    const std::vector<std::vector<std::array<double, 6>>>& segments,
+    const std::vector<double>& segment_speed_caps,
+    const std::vector<double>& junction_blend_radii,
+    double dt = 0.02,
+    double max_joint_accel_rad_s2 = 0.45) {
+  std::vector<RetimedPoint> out;
+  if (segments.empty()) return out;
+
+  // Record cumulative arc length of each raw segment to map speed caps accurately onto stitched path
+  auto dist_l2 = [](const std::array<double, 6>& a, const std::array<double, 6>& b) {
+    double s = 0.0;
+    for (int j = 0; j < 6; ++j) s += (a[j] - b[j]) * (a[j] - b[j]);
+    return std::sqrt(s);
+  };
+  std::vector<double> seg_cum_end;
+  double cum_raw = 0.0;
+  for (const auto& seg : segments) {
+    for (size_t k = 1; k < seg.size(); ++k) cum_raw += dist_l2(seg[k - 1], seg[k]);
+    seg_cum_end.push_back(cum_raw);
+  }
+
+  auto pts = stitch_and_blend_chains_per_junction(segments, junction_blend_radii, 8);
+  if (pts.size() < 2) {
+    if (!pts.empty()) {
+      RetimedPoint p0;
+      p0.q = pts[0];
+      out.push_back(p0);
+    }
+    return out;
+  }
+
+  // Build uniform arc-length grid (~0.008 rad resolution) along the stitched polyline
+  std::vector<double> s_raw(pts.size(), 0.0);
+  for (size_t k = 1; k < pts.size(); ++k) s_raw[k] = s_raw[k - 1] + dist_l2(pts[k - 1], pts[k]);
+  const double S = s_raw.back();
+  if (S <= 1e-9) {
+    RetimedPoint p0;
+    p0.q = pts[0];
+    out.push_back(p0);
+    return out;
+  }
+
+  const size_t N = static_cast<size_t>(std::clamp<int>(static_cast<int>(std::ceil(S / 0.008)) + 1, 16, 1500));
+  const double ds = S / static_cast<double>(N - 1);
+  std::vector<std::array<double, 6>> q_grid(N);
+  std::vector<std::array<double, 6>> dq_ds(N);
+  std::vector<double> v_cap(N, 0.0);
+  std::vector<double> a_cap(N, std::max(max_joint_accel_rad_s2, 0.08));
+
+  const double scale_raw = (cum_raw > 1e-9) ? (cum_raw / S) : 1.0;
+  for (size_t i = 0; i < N; ++i) {
+    const double sc = static_cast<double>(i) * ds;
+    auto it = std::upper_bound(s_raw.begin(), s_raw.end(), sc);
+    size_t hi = (it == s_raw.end()) ? (pts.size() - 1) : static_cast<size_t>(std::distance(s_raw.begin(), it));
+    if (hi == 0) hi = 1;
+    const size_t lo = hi - 1;
+    const double seg_ds = std::max(s_raw[hi] - s_raw[lo], 1e-12);
+    const double frac = std::clamp((sc - s_raw[lo]) / seg_ds, 0.0, 1.0);
+    double slope = 0.0;
+    for (int j = 0; j < 6; ++j) {
+      q_grid[i][j] = pts[lo][j] + frac * (pts[hi][j] - pts[lo][j]);
+      dq_ds[i][j] = (pts[hi][j] - pts[lo][j]) / seg_ds;
+      slope = std::max(slope, std::abs(dq_ds[i][j]));
+    }
+    slope = std::max(slope, 1e-4);
+
+    // Find active segment speed cap at sc
+    const double sc_raw = sc * scale_raw;
+    size_t seg_idx = 0;
+    while (seg_idx + 1 < seg_cum_end.size() && sc_raw > seg_cum_end[seg_idx]) ++seg_idx;
+    const double j_cap = (seg_idx < segment_speed_caps.size())
+                             ? std::max(segment_speed_caps[seg_idx], 0.01)
+                             : (segment_speed_caps.empty() ? 0.20 : std::max(segment_speed_caps.back(), 0.01));
+    v_cap[i] = j_cap / slope;
+    a_cap[i] = std::max(max_joint_accel_rad_s2, 0.08) / slope;
+  }
+
+  // Forward-backward pass enforces continuous deceleration BEFORE entering slower zones (zero pause!)
+  std::vector<double> v_prof = v_cap;
+  v_prof[0] = 0.0;
+  v_prof[N - 1] = 0.0;
+  for (size_t i = 1; i + 1 < N; ++i) {
+    const double v_next = std::sqrt(v_prof[i - 1] * v_prof[i - 1] + 2.0 * a_cap[i] * ds);
+    v_prof[i] = std::min(v_prof[i], v_next);
+  }
+  for (size_t i = N - 1; i-- > 1;) {
+    const double v_prev = std::sqrt(v_prof[i + 1] * v_prof[i + 1] + 2.0 * a_cap[i] * ds);
+    v_prof[i] = std::min(v_prof[i], v_prev);
+  }
+
+  // Integrate timestamps t(s) and resample cleanly onto dt
+  std::vector<double> t_grid(N, 0.0);
+  for (size_t i = 1; i < N; ++i) {
+    const double v_avg = std::max(0.5 * (v_prof[i - 1] + v_prof[i]), 0.005);
+    t_grid[i] = t_grid[i - 1] + ds / v_avg;
+  }
+  const double total_dur = std::max(t_grid.back(), 0.20);
+  const double step_dt = std::max(dt, 0.008);
+  const int n_out = std::clamp<int>(static_cast<int>(std::ceil(total_dur / step_dt)) + 1, 4, 2000);
+  out.reserve(static_cast<size_t>(n_out));
+
+  for (int k = 0; k < n_out; ++k) {
+    const double t = (static_cast<double>(k) / static_cast<double>(n_out - 1)) * total_dur;
+    auto it = std::upper_bound(t_grid.begin(), t_grid.end(), t);
+    size_t hi = (it == t_grid.end()) ? (N - 1) : static_cast<size_t>(std::distance(t_grid.begin(), it));
+    if (hi == 0) hi = 1;
+    const size_t lo = hi - 1;
+    const double seg_dt = std::max(t_grid[hi] - t_grid[lo], 1e-9);
+    const double f = std::clamp((t - t_grid[lo]) / seg_dt, 0.0, 1.0);
+    const double s_dot = (k == 0 || k == n_out - 1) ? 0.0 : (v_prof[lo] + f * (v_prof[hi] - v_prof[lo]));
+    const double s_ddot = (k == 0 || k == n_out - 1) ? 0.0 : ((v_prof[hi] - v_prof[lo]) / seg_dt);
+
+    RetimedPoint pt;
+    pt.time_s = t;
+    for (int j = 0; j < 6; ++j) {
+      pt.q[j] = q_grid[lo][j] + f * (q_grid[hi][j] - q_grid[lo][j]);
+      const double slp = dq_ds[lo][j] + f * (dq_ds[hi][j] - dq_ds[lo][j]);
+      pt.qd[j] = slp * s_dot;
+      pt.qdd[j] = slp * s_ddot;
     }
     out.push_back(pt);
   }
@@ -822,7 +1189,8 @@ class PivotAdmittanceCore {
                                     double alpha_ry,
                                     double alpha_rx,
                                     double alpha_rz,
-                                    double beta_feed = 1.0) {
+                                    double beta_feed = 1.0,
+                                    double feed_throttle = 1.0) {
     const Vec6 w_piv = transport_wrench_to_pivot(ext_wrench_sensor);
     const Vec3 f_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.head<3>());
     const Vec3 m_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.tail<3>());
@@ -1036,13 +1404,17 @@ class PivotAdmittanceCore {
           bottom_hold_ = 0;
           const double f_res = std::max(0.0, fz_up - cfg_.desired_fz_n);
           const double ext_m_mag = ext_wrench_sensor.tail<3>().norm();
-          double target_base_feed = cfg_.nominal_feed_m_s * b_feed;
-          if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m &&
-              f_mag < 4.0 && ext_m_mag < cfg_.contact_slow_moment_nm) {
-            target_base_feed = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
-          } else if (cfg_.slot_cruise_feed_m_s > 0.0 && depth_m_ < cfg_.deep_slow_depth_m &&
-                     f_mag < cfg_.contact_slow_force_n && ext_m_mag < cfg_.contact_slow_moment_nm) {
-            target_base_feed = cfg_.slot_cruise_feed_m_s * std::min(b_feed, 1.15);
+          const double f_blend = std::clamp(1.0 - std::max(0.0, f_mag - 2.0) / 3.0, 0.0, 1.0);
+          const double m_blend = std::clamp(1.0 - std::max(0.0, ext_m_mag - 0.5) / 1.0, 0.0, 1.0);
+          const double free_blend = f_blend * m_blend;
+          const double nom_f = cfg_.nominal_feed_m_s * b_feed;
+          double target_base_feed = nom_f;
+          if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m) {
+            const double hi_air = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
+            target_base_feed = nom_f + free_blend * std::max(0.0, hi_air - nom_f);
+          } else if (cfg_.slot_cruise_feed_m_s > 0.0 && depth_m_ < cfg_.deep_slow_depth_m) {
+            const double hi_cr = cfg_.slot_cruise_feed_m_s * std::min(b_feed, 1.15);
+            target_base_feed = nom_f + free_blend * std::max(0.0, hi_cr - nom_f);
           }
           double base_feed = target_base_feed;
           if (cfg_.air_feed_m_s > 0.0 || cfg_.slot_cruise_feed_m_s > 0.0) {
@@ -1056,11 +1428,13 @@ class PivotAdmittanceCore {
             base_feed = smooth_base_feed_;
           }
           if (depth_m_ < rim_slow_until_depth_) base_feed = std::min(base_feed, 0.004);
-          if (depth_m_ >= cfg_.bottom_depth_min_m - 0.007) {
+          if (depth_m_ >= cfg_.bottom_depth_min_m - 0.012) {
             base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.15));
+          } else if (depth_m_ >= cfg_.bottom_depth_min_m - 0.028) {
+            base_feed = std::min(base_feed, std::max(0.010, 2.0 * cfg_.bottom_search_feed_m_s) * std::min(b_feed, 1.15));
           }
           const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
-          double feed = base_feed * std::max(0.05, 1.0 - f_res / denom);
+          double feed = std::clamp(feed_throttle, 0.0, 1.0) * base_feed * std::max(0.05, 1.0 - f_res / denom);
           if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
           depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
         }
@@ -1131,6 +1505,33 @@ class PivotAdmittanceCore {
     out.corr_xyz_m = e_xyz_;
     out.corr_ry_deg = e_ry_ / RealSafetyLimits::kDegToRad;
     return out;
+  }
+
+  double smooth_base_feed_m_s() const { return smooth_base_feed_; }
+  double depth_m() const { return depth_m_; }
+  double e_rx_rad() const { return e_rx_; }
+  double e_rz_rad() const { return e_rz_; }
+
+  std::array<double, 22> build_obs_22(const Vec6& ext_wrench_sensor,
+                                      const Mat3& R_world_sensor,
+                                      double last_damping_scale = 1.0,
+                                      double vision_conf = 0.9) const {
+    const Vec6 w_piv = transport_wrench_to_pivot(ext_wrench_sensor);
+    const Vec3 f_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.head<3>());
+    const Vec3 m_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.tail<3>());
+    return {
+        f_slot.x() / 40.0, f_slot.y() / 40.0, f_slot.z() / 40.0,
+        m_slot.x() / 15.0, m_slot.y() / 15.0, m_slot.z() / 15.0,
+        depth_m_ / std::max(cfg_.stroke_m, 1e-4),
+        tilt_deg_ * RealSafetyLimits::kDegToRad,
+        last_damping_scale,
+        vision_conf,
+        e_xyz_.x() * 100.0, e_xyz_.y() * 100.0, e_xyz_.z() * 100.0,
+        e_ry_,
+        v_xyz_.x() * 10.0, v_xyz_.y() * 10.0, v_xyz_.z() * 10.0,
+        v_ry_,
+        e_rx_, e_rz_, v_rx_, v_rz_,
+    };
   }
 
  private:
@@ -1234,6 +1635,140 @@ class PivotAdmittanceCore {
   double rim_cum_y_ = 0.0;
   double rim_slow_until_depth_ = 0.0;
   double pre_rim_e_rx_ = 0.0;
+};
+
+// ---------------------------------------------------------------------------
+// Passive 406-param MLP Variable-Damping Policy (18 -> 16 tanh -> 6 tanh)
+// Bit-identical to sim_mujoco/rl_variable_damping.py:PassiveMLPAdmittancePolicy
+// Enforces Kronander & Billard (2016) passivity: alpha in [0.35, 3.00], |da/dt| <= 4.0/s
+// ---------------------------------------------------------------------------
+class PassiveMlpPolicy {
+ public:
+  static constexpr int kInDim = 18;
+  static constexpr int kHidDim = 16;
+  static constexpr int kOutDim = 6;
+  static constexpr int kParamDim = kHidDim * kInDim + kHidDim + kOutDim * kHidDim + kOutDim;  // 406
+  static constexpr double kAlphaMin = 0.35;
+  static constexpr double kAlphaMax = 3.00;
+  static constexpr double kBetaMin = 0.35;
+  static constexpr double kBetaMax = 1.35;
+  static constexpr double kMaxRatePerS = 4.0;
+
+  PassiveMlpPolicy() {
+    weights_.fill(0.0);
+    reset();
+  }
+
+  void reset() {
+    last_alpha_.fill(1.0);
+    last_beta_ = 1.0;
+  }
+
+  bool set_weights(const std::vector<double>& w) {
+    if (static_cast<int>(w.size()) != kParamDim) return false;
+    for (int i = 0; i < kParamDim; ++i) weights_[static_cast<size_t>(i)] = w[static_cast<size_t>(i)];
+    loaded_ = true;
+    reset();
+    return true;
+  }
+
+  bool load_json_file(const std::string& path, std::string* err = nullptr) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) {
+      if (err) *err = "cannot_open:" + path;
+      return false;
+    }
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    const std::string txt = ss.str();
+    const auto key = txt.find("\"weights\"");
+    if (key == std::string::npos) {
+      if (err) *err = "missing_weights_key";
+      return false;
+    }
+    const auto lb = txt.find('[', key);
+    const auto rb = (lb != std::string::npos) ? txt.find(']', lb) : std::string::npos;
+    if (lb == std::string::npos || rb == std::string::npos) {
+      if (err) *err = "malformed_weights_array";
+      return false;
+    }
+    std::vector<double> parsed;
+    parsed.reserve(kParamDim);
+    size_t pos = lb + 1;
+    while (pos < rb) {
+      while (pos < rb && (txt[pos] == ' ' || txt[pos] == '\n' || txt[pos] == '\r' || txt[pos] == '\t' || txt[pos] == ',')) ++pos;
+      if (pos >= rb) break;
+      char* endp = nullptr;
+      double val = std::strtod(txt.c_str() + pos, &endp);
+      if (endp == txt.c_str() + pos) break;
+      parsed.push_back(val);
+      pos = static_cast<size_t>(endp - txt.c_str());
+    }
+    if (!set_weights(parsed)) {
+      if (err) *err = "weight_count_mismatch:" + std::to_string(parsed.size());
+      return false;
+    }
+    return true;
+  }
+
+  bool is_loaded() const { return loaded_; }
+
+  std::array<double, 6> step(const std::array<double, 22>& obs, double dt) {
+    std::array<double, 22> x{};
+    for (int i = 0; i < 22; ++i) x[static_cast<size_t>(i)] = std::clamp(obs[static_cast<size_t>(i)], -5.0, 5.0);
+    const double fxy = std::hypot(x[0], x[1]);
+    const double vxy = std::hypot(x[14], x[15]);
+    const std::array<double, kInDim> phi = {
+        x[0], x[1], x[2], fxy,
+        x[3], x[4], x[5], std::clamp(x[6], 0.0, 1.2), x[7],
+        x[10], x[11], x[12], x[18], x[19],
+        vxy, x[16], x[17], x[20],
+    };
+    const int n1 = kHidDim * kInDim;
+    const int n2 = n1 + kHidDim;
+    const int n3 = n2 + kOutDim * kHidDim;
+    std::array<double, kHidDim> h{};
+    for (int i = 0; i < kHidDim; ++i) {
+      double acc = weights_[static_cast<size_t>(n1 + i)];
+      for (int j = 0; j < kInDim; ++j) {
+        acc += weights_[static_cast<size_t>(i * kInDim + j)] * phi[static_cast<size_t>(j)];
+      }
+      h[static_cast<size_t>(i)] = std::tanh(acc);
+    }
+    std::array<double, kOutDim> raw{};
+    for (int i = 0; i < kOutDim; ++i) {
+      double acc = weights_[static_cast<size_t>(n3 + i)];
+      for (int j = 0; j < kHidDim; ++j) {
+        acc += weights_[static_cast<size_t>(n2 + i * kHidDim + j)] * h[static_cast<size_t>(j)];
+      }
+      raw[static_cast<size_t>(i)] = std::tanh(acc);
+    }
+    std::array<double, 6> out{};
+    const double dt_s = std::max(dt, 1e-4);
+    const double max_da = kMaxRatePerS * dt_s;
+    for (int i = 0; i < 5; ++i) {
+      const double r = raw[static_cast<size_t>(i)];
+      double tgt = 1.0 + (r >= 0.0 ? 2.0 * r : 0.65 * r);
+      tgt = std::clamp(tgt, kAlphaMin, kAlphaMax);
+      const double a = std::clamp(
+          std::clamp(tgt, last_alpha_[static_cast<size_t>(i)] - max_da, last_alpha_[static_cast<size_t>(i)] + max_da),
+          kAlphaMin, kAlphaMax);
+      last_alpha_[static_cast<size_t>(i)] = a;
+      out[static_cast<size_t>(i)] = a;
+    }
+    const double rb = raw[5];
+    const double b_tgt = std::clamp(1.0 + (rb >= 0.0 ? 0.35 * rb : 0.65 * rb), kBetaMin, kBetaMax);
+    const double max_db = 3.0 * dt_s;
+    last_beta_ = std::clamp(b_tgt, last_beta_ - max_db, last_beta_ + max_db);
+    out[5] = last_beta_;
+    return out;
+  }
+
+ private:
+  std::array<double, kParamDim> weights_{};
+  std::array<double, 5> last_alpha_{1.0, 1.0, 1.0, 1.0, 1.0};
+  double last_beta_ = 1.0;
+  bool loaded_ = false;
 };
 
 // Unloaded KWR75 hand-guiding core (hard <=0.08 m/s cap, virtual walls, >1 Hz dead-man)

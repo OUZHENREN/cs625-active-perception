@@ -4,28 +4,26 @@
 > 本文把系统里所有会**拦截运动**的机制集中成一张表：各自是什么、值多少、在哪改、
 > 谁在用。**新增/修改任何一条，必须同时改本文与对应测试。**
 
-## 0. 总览：一条轨迹要过几道闸
+## 0. 总览：一条轨迹要过几道校验（2026-12-25 分层安全闭环版）
 
 ```text
 用户/脚本给目标位姿
    ↓
-① 工作空间分区 zones ──────────── plan_pose_ik：TCP 必须落在某个 zone 内
+① 启动前状态核查 ──────────────── 四方负载对账 + 60 s 急停冷却 + 安全文件脏工作树提示
    ↓
-② 绝对关节区间 ────────────────── plan_pose_ik + execute：六轴必须在安全角内
+② 工作空间分区 zones ──────────── plan_pose_ik：TCP 必须落在合法 zone 内
    ↓
-③ 腕部限制 ────────────────────── plan_pose_ik：J4/J5/J6 相对变化 ≤45°
+③ 分层关节区间 ────────────────── loaded（带载/常规）vs unloaded_observe（空载观测）
    ↓
-④ 碰撞校验 ────────────────────── 轨迹抽样逐点查接触
+④ 三重碰撞与自间隙校验 ────────── MoveIt SRDF（无 tool0↔wrist 盲区）+ MuJoCo + C++17 20点 FK (≥20 mm) + 静态工件盒
    ↓
-⑤ 速度治理 resolve_speed_cap ──── 默认 0.10 rad/s；白名单阶段最多 0.20
+⑤ 单条多段速度治理 ────────────── 带件 ≤0.20 / 空载白名单 ≤0.30 / 预抓取单条 [0.28, 0.10, 0.045] rad/s
    ↓
-⑥ 25° 行程闸 split_plan ───────── 单段超 25° 自动分段；白名单阶段不分
+⑥ 夹爪物理防掉件硬锁 ──────────── safety_guards.py：带载/KWR75>110 N/开度≥35 mm/运动中一律拒闭爪与归零
    ↓
-⑦ 力矩看门狗 ──────────────────── 执行中 Σ|τ| 超限立即取消
+⑦ 125 Hz 力矩与六维力看门狗 ───── EFFORT_DEAD / FIRST_POINT_FAR / DROP_DETECTED / 50 ms 抢占式零速刹停
    ↓
-⑧ 四项门 + robot_task_running ─── 下发前与执行中轮询
-   ↓
-⑨ 停止后恢复 ──────────────────── 急停/保护停止后必须走 recover_control
+⑧ 停止后恢复 ──────────────────── 60 s 冷却 + 禁自动重试 + recover_control / rehang_after_manual
 ```
 
 ---
@@ -91,32 +89,38 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 
 ---
 
-## ③ 绝对关节区间（执行器与规划器必须一致）
+## ③ 分层绝对关节区间与双引擎自间隙（2026-12-25 更新）
 
-| 关节 | 下限 | 上限 | 说明 |
+| 关节 | `loaded`（带载/常规） | `unloaded_observe`（空载观测） | 说明 |
 |---|---:|---:|---|
-| shoulder_pan | −110° | +110° | 与 `execute_assembly_chunks.SAFE_JOINT_LIMITS` / `plan_pose_ik.ABSOLUTE_LIMITS` 一致 |
-| shoulder_lift | **−135°** | **+15°** | 2026-12-18 重标定（旧 −130/+10 作废） |
-| elbow | **−160°** | **−45°** | 2026-12-18 上限 −60→−45（转运 IK 解到 −59.3°） |
-| wrist_1 | −160° | +160° | |
-| wrist_2 | −160° | +160° | |
-| wrist_3 | −160° | +160° | |
+| shoulder_pan | −110° … +110° | −115° … +115° | 严守 J1–J3 防止换构型摆臂 |
+| shoulder_lift | **−135° … +15°** | **−135° … +15°** | 防止横伸压桌 |
+| elbow | **−160° … −45°** | **−160° … −45°** | 防止过度折叠或奇异 |
+| wrist_1 | −120° … +120°（硬限 ±160°） | −155° … +155° | 受 20 mm 实体自间隙与防绞线约束 |
+| wrist_2 | **−120° … +120°** | **−135° … +135°** | 2026-12-25 移除 SRDF `tool0↔wrist_1/2` 盲区 |
+| wrist_3 | −160° … +160° | −165° … +165° | `|J6| > 170°` 禁止翻转 |
+| **工具—臂体最小自间隙** | **≥ 20.0 mm** | **≥ 20.0 mm** | `common.yaml:safety_limits.min_self_clearance_mm`；C++17 20 点 FK（`<3 µs`）与 MuJoCo 共同把关 |
 
-**两处定义已收口至单一权威**：`config/tasks/common.yaml:safety_limits`（由 `scripts/safety_limits.py` 统一加载至 `execute_assembly_chunks.py`、`plan_pose_ik.py`、`force_admittance_stream.py`、`goto_park_pose.py`、`record_insert_poses.py`、`plan_pose_once.py`）。
+**单一权威**：`config/tasks/common.yaml:safety_limits`，由 `scripts/safety_limits.py`（`profile="loaded"|"unloaded_observe"`）与 `admittance_math.hpp`（`SafetyProfile`）统一读取。
 
 ---
 
-## ④ 速度上限体系（四档）
+## ④ 速度上限体系（2026-12-25 效率与分级减速口径）
 
-| 场景 | 关节速度上限 | 依据 |
+| 场景 | 速度上限 | 依据 |
 |---|---:|---|
-| **默认**（任何阶段） | **0.10 rad/s**（5.7°/s） | 2026-11-20 所有者批准（0.05 落在伺服死区会抖动） |
-| **安全换位白名单** | 最多 **0.20 rad/s**（硬顶） | 调用方请求，且阶段在白名单 |
-| **接近类动作**（接近工件/接近插槽） | **0.02 rad/s**（1.1°/s） | 所有者 2026-11-26："都应该是尽量慢速的" |
-| **槽内动作**（insert/straighten） | 0.005 m/s（笛卡尔） | 紧间隙 |
+| **带件常规搬运** | **0.20 rad/s**（11.5°/s） | `MAX_JOINT_SPEED_RAD_S = 0.20`，两锚点直飞经 C++17 C2 弧长平滑 |
+| **空载安全换位白名单** | **0.30 rad/s**（17.2°/s） | `HARD_MAX_JOINT_SPEED_RAD_S = 0.30` |
+| **预抓取高位单条三级减速** | **0.28 → 0.10 → 0.045 rad/s** | `approach_motion.graded_speed_caps_rad_s`，高位入口 `Z ≥ 0.625 m` 且提前注入 `real_cell_workpiece_static` |
+| **125 Hz 柔顺插装** | 28 / 18 / 6.0 mm/s（遇阻连续衰减） | 连续滞后预算 `lag_allow = 2.5 + 1.15·v·0.22`，避免槽内误停与硬顶 |
 
-⚠ **`--time-scale` 自 2026-11-20 起不叠加**，想要更慢必须用 `--max-joint-speed`。
-⚠ 超过 0.20 的请求不是"放行"，而是**夹到 0.20 并打印**。
+⚠ **`--time-scale` 自 2026-11-20 起不叠加**；超过档位上限的请求一律夹断并打印。
+
+## ④.5 物理防掉件硬锁、四方对账与 50 ms 抢占急停（2026-12-25 新增）
+
+- **物理防掉件硬锁（`scripts/pipeline/safety_guards.py`）**：覆盖 `run_pick_and_place.py`、`gripper_delayed_close.py` 与 `cs625_hmi` 全入口；以下四条任一命中即拒绝对夹爪执行 `close` / `init` / `grip(0)`：① 逻辑持件态 `carrying`；② KWR75 实测载荷 `|F| > 110 N`；③ 夹爪张开度 `≥ 35 mm`；④ 机械臂关节运动中（`|qd| > 0.015 rad/s`）。放件必须走 `safe_release_workpiece_verified()` 四重闭环。
+- **四方负载启动对账**：启动静止时联合核对「控制器 payload 档 / KWR75 实测受力 / 夹爪开度 / 顶置 USB 状态」，仅在物理无冲突的静止态自动纠偏残留负载档；运行中或物理矛盾时立即拦停。
+- **50 ms 抢占急停与 60 s 冷却**：`persistent_planner_executor.cpp` 收到取消或触发 `EFFORT_DEAD` / `FIRST_POINT_FAR` / `DROP_DETECTED` 时 50 ms 内锁死当前实测关节角（零回摆），写入 `/tmp/teaching_estop_marker.json` 强制 60 s 冷却并禁止一切自动重试。
 
 ---
 
@@ -199,6 +203,7 @@ TCP [0.7906, −0.2442, 0.0761]（旧 353 mm TCP 口径），y 为负、z 很低
 
 | 名称 | 配置键 / 来源 | 运行口径 |
 |---|---|---|
+| **常驻双桌待机位** `standby_dual_table` | `common.yaml:observe.standby_dual_table` | 关节真值 `[40, -65, -145, 10, 92, 85]°`（实测自间隙 94.7 mm），不遮挡顶置视野、到工件桌/插槽桌综合行程最短 |
 | **停车位** `j4_park_pose` | `common.yaml:j4_park_pose` | 关节真值 `[34.29, −69.94, −148.29, −80.53, 104.75, 78.41]°`；J4 重力中性 |
 | **末端工具安装位** `tool_install_pose` | `common.yaml:tool_install_pose` | 关节模式（`tool_install` 分区），法兰 Z 竖直向下 |
 | **易拆装位** `tool_change_pose` | `common.yaml:tool_change_pose` | 关节真值 `[−2.69, −101.78, −120.65, −43.84, 90.00, 140.70]°` |

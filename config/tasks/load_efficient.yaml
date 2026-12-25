@@ -19,49 +19,47 @@ phases:
 - release
 - withdraw
 - baseline
-velocity_scale: 0.05
-assembly_velocity_scale: 0.02
+velocity_scale: 0.35
+assembly_velocity_scale: 0.045
 time_scale: 1.0
 dwell_sec: 0.0
 max_chunks: 1
 phase_speeds:
-  # 2026-11-24 所有者批准：绝对安全的换位段按 0.20 rad/s（11.5°/s）跑。
-  # 白名单在执行器里（execute_assembly_chunks.SAFE_TRANSIT_PHASES），这里是请求值；
-  # 不在白名单的阶段即使写了也不会生效。pre_grasp 只提速它的"关节到高位"那一段，
-  # 最后 200 mm 由 move_tcp_linear.py 执行，仍是 0.10。
-  # chunks: 1 —— 执行器自己会按 25° 自动分段并逐段复核，外层再切成 3 段
-  # 只是多起两个子进程（每段 4.2 s 启动 + 1.1 s 同步 + 力矩探针），实测白等十几秒。
   workpiece_coarse_efficient:
-    joint_speed: 0.20
+    velocity: 0.35
+    joint_speed: 0.30
     chunks: 1
   slot_coarse:
-    joint_speed: 0.20
+    velocity: 0.35
+    joint_speed: 0.30
     chunks: 1
   slot_fine:
-    joint_speed: 0.20
+    velocity: 0.35
+    joint_speed: 0.30
     chunks: 1
   baseline:
-    joint_speed: 0.20
+    velocity: 0.35
+    joint_speed: 0.30
     chunks: 1
   pre_grasp:
-    velocity: 0.04
+    velocity: 0.06
     time_scale: 1.0
     chunks: 1
-    joint_speed: 0.15
+    joint_speed: 0.30
   grasp:
-    velocity: 0.03
+    velocity: 0.045
     time_scale: 1.0
     chunks: 1
   lift:
-    velocity: 0.03
+    velocity: 0.06
     time_scale: 1.0
     chunks: 1
   transit:
-    velocity: 0.12
+    velocity: 0.20
     time_scale: 1.0
     chunks: 1
   staging:
-    velocity: 0.12
+    velocity: 0.20
     time_scale: 1.0
     chunks: 1
   pre_insert:
@@ -99,9 +97,9 @@ observe_checks:
     --groups 2 --frames 2 --early-stop --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json
     --prior auto --auto-release --prior-max-age-min 0
   workpiece_coarse_efficient: python3 scripts/measure_object.py --preset workpiece
-    --stage coarse --groups 2 --frames 2 --early-stop --cluster-tol-mm 15
+    --stage coarse --groups 2 --frames 1 --early-stop --cluster-tol-mm 15
     --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release --prior-max-age-min 0
-observe_settle_sec: 3.0
+observe_settle_sec: 1.8
 process_images: false
 environment_gate: measurement
 # 2026-12-19 所有者：效率模式默认跳过"环境模型重建(model:* 重测台面)"——桌子碰撞体固定、不每次重测。

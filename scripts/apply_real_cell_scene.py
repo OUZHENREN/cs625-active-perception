@@ -100,7 +100,10 @@ def mesh_path(model_uri: str) -> pathlib.Path:
     meshes = sorted(model_dir.glob("meshes/*.stl")) or sorted(model_dir.glob("meshes/*.dae"))
     if not meshes:
         raise SystemExit(f"no mesh found under {model_dir}/meshes")
-    # the collision mesh is the decimated one when both exist
+    # Prefer lightweight decimated collision mesh (~5k tris) to avoid 3 MB FastDDS round-trip timeouts
+    for candidate in meshes:
+        if "collision_fast" in candidate.name:
+            return candidate
     for candidate in meshes:
         if "collision" in candidate.name:
             return candidate
@@ -220,10 +223,8 @@ def scene_object_ids(node, timeout_sec: float = 10.0) -> set[str] | None:
         node.get_logger().error(f"{QUERY_SERVICE} is not available")
         return None
     request = GetPlanningScene.Request()
-    request.components.components = (
-        PlanningSceneComponents.WORLD_OBJECT_NAMES
-        | PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
-    )
+    # Query WORLD_OBJECT_NAMES ONLY (never WORLD_OBJECT_GEOMETRY which echoes MBs of mesh triangles back over DDS!)
+    request.components.components = PlanningSceneComponents.WORLD_OBJECT_NAMES
     future = client.call_async(request)
     import rclpy
     rclpy.spin_until_future_complete(node, future, timeout_sec=timeout_sec)
@@ -234,7 +235,7 @@ def scene_object_ids(node, timeout_sec: float = 10.0) -> set[str] | None:
     return {obj.id for obj in result.scene.world.collision_objects}
 
 
-def publish(specs: list[dict], remove: bool = False) -> int:
+def publish(specs: list[dict], remove: bool = False, wait_timeout: float = 25.0) -> int:
     """Apply the diff through /apply_planning_scene and verify it landed."""
     import rclpy
     from moveit_msgs.srv import ApplyPlanningScene
@@ -244,7 +245,7 @@ def publish(specs: list[dict], remove: bool = False) -> int:
     node = Node("apply_real_cell_scene")
     try:
         client = node.create_client(ApplyPlanningScene, APPLY_SERVICE)
-        if not client.wait_for_service(timeout_sec=10.0):
+        if not client.wait_for_service(timeout_sec=wait_timeout):
             node.get_logger().error(
                 f"{APPLY_SERVICE} is not available -- is move_group running? "
                 "Nothing was applied (the old topic publish would have printed "
@@ -314,6 +315,8 @@ def main() -> int:
     parser.add_argument("--table-margin-mm", type=float, default=0.0,
                         help="lower table top_z by this many mm (bottom stays fixed) "
                              "to prevent false grasp-height rejections")
+    parser.add_argument("--wait-timeout", type=float, default=25.0,
+                        help="seconds to wait for /apply_planning_scene service readiness")
     args = parser.parse_args()
 
     scene = load_scene(pathlib.Path(args.config))
@@ -334,7 +337,7 @@ def main() -> int:
     if args.dry_run:
         print("dry run: nothing published")
         return 0
-    return publish(specs, remove=args.remove)
+    return publish(specs, remove=args.remove, wait_timeout=args.wait_timeout)
 
 
 if __name__ == "__main__":

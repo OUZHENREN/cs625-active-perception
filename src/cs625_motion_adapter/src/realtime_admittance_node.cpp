@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -37,6 +38,11 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
  public:
   RealtimeAdmittanceNode() : Node("cs625_realtime_admittance_node") {
     declare_parameter<std::string>("mode", "hand_guide");  // "hand_guide" | "insert"
+    declare_parameter<std::string>("controller_mode", "B");  // "B" | "C_RL"
+    declare_parameter<std::string>("policy_json_path", "");
+    declare_parameter<std::string>("trace_jsonl_path", "");
+    declare_parameter<double>("lag_feedforward_tau_s", 0.22);
+    declare_parameter<double>("lag_base_margin_mm", 2.5);
     declare_parameter<double>("control_rate_hz", 125.0);
     declare_parameter<bool>("execute", false);             // SAFE DEFAULT: never command live arm implicitly
     declare_parameter<bool>("carrying_workpiece", false);
@@ -51,10 +57,29 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
     declare_parameter<std::string>("status_topic", "/cs625/admittance/status");
 
     mode_ = get_parameter("mode").as_string();
+    controller_mode_ = get_parameter("controller_mode").as_string();
+    policy_json_path_ = get_parameter("policy_json_path").as_string();
+    trace_jsonl_path_ = get_parameter("trace_jsonl_path").as_string();
+    lag_tau_s_ = std::max(0.0, get_parameter("lag_feedforward_tau_s").as_double());
+    lag_base_margin_mm_ = std::max(0.5, get_parameter("lag_base_margin_mm").as_double());
     rate_hz_ = std::clamp(get_parameter("control_rate_hz").as_double(), 20.0, 1000.0);
     execute_ = get_parameter("execute").as_bool();
     carrying_ = get_parameter("carrying_workpiece").as_bool();
     sum_tau_limit_ = get_parameter("sum_tau_limit_nm").as_double();
+
+    if (controller_mode_ == "C_RL" && !policy_json_path_.empty()) {
+      std::string perr;
+      if (rl_policy_.load_json_file(policy_json_path_, &perr)) {
+        RCLCPP_INFO(get_logger(), "Loaded C++17 PassiveMlpPolicy (406 params) from %s", policy_json_path_.c_str());
+      } else {
+        RCLCPP_WARN(get_logger(), "Failed to load C_RL JSON (%s): %s — falling back to analytical B",
+                    policy_json_path_.c_str(), perr.c_str());
+        controller_mode_ = "B";
+      }
+    }
+    if (!trace_jsonl_path_.empty()) {
+      trace_ofs_.open(trace_jsonl_path_, std::ios::out | std::ios::trunc);
+    }
 
     // Nominal fallback straightened slot reference (immediately overridden when /perception/slot_pose arrives)
     Mat3 str_rot;
@@ -174,6 +199,15 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
     for (int i = 0; i < 6; ++i) sum_tau += eff_live_[i];
     const bool effort_ok = (sum_tau < sum_tau_limit_);
 
+    // 3-frame KWR75 hard moment/force guard (|M_raw|<=22 Nm, |dM|<=10 Nm, |dF|<=38 N)
+    std::string ft_guard_reason;
+    if (has_wrench_ && !limits_.check_ft_hard_guard(latest_wrench_, tared_ ? &tare_offset_ : nullptr, carrying_, &ft_guard_reason)) {
+      ++ft_hard_breach_;
+    } else {
+      ft_hard_breach_ = 0;
+    }
+    const bool ft_hard_ok = (ft_hard_breach_ < 3);
+
     Vec3 out_pos = fk.T_tcp.block<3, 1>(0, 3);
     Mat3 out_rot = fk.T_tcp.block<3, 3>(0, 0);
     std::string hmi_state = "APPROACH";
@@ -181,12 +215,44 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
     double tilt_deg = 0.0;
     double off_x_mm = 0.0;
     double off_y_mm = 0.0;
+    double lag_mm = 0.0;
     bool motion_active = false;
-    bool safety_rejected = !effort_ok;
-    std::string reject_reason = effort_ok ? "" : "sum_tau_exceeded";
+    bool safety_rejected = (!effort_ok) || (!ft_hard_ok);
+    std::string reject_reason = !effort_ok ? "sum_tau_exceeded" : (!ft_hard_ok ? ft_guard_reason : "");
 
     if (mode_ == "insert") {
-      auto step = pivot_ctrl_->step(ext, R_base_ft, dt);
+      if (!q_cmd_init_ && has_js_) {
+        q_cmd_int_ = q_live_;
+        q_cmd_init_ = true;
+      }
+      const Cs625FkResult fk_cmd = cs625_fk(q_cmd_int_);
+      lag_mm = (fk_cmd.T_tcp.block<3, 1>(0, 3) - fk.T_tcp.block<3, 1>(0, 3)).norm() * 1000.0;
+      const double depth_m_now = pivot_ctrl_->depth_m();
+      const bool in_impact_zone = (depth_m_now < 0.095) || (depth_m_now >= 0.390);
+      const bool in_contact = in_impact_zone || (ext.head<3>().norm() >= 3.0) || (ext.tail<3>().norm() >= 0.9);
+      double feed_throttle = 1.0;
+      if (in_contact) {
+        const double lag_allow_mm = 2.6;
+        feed_throttle = std::clamp(1.0 - std::max(0.0, lag_mm - lag_allow_mm) / 1.5, 0.0, 1.0);
+        if (lag_mm > 2.8) feed_throttle = 0.0;
+      } else {
+        const double v_cmd_mm_s = std::max(pivot_ctrl_->smooth_base_feed_m_s() * 1000.0, 2.0);
+        const double lag_allow_mm = std::min(lag_base_margin_mm_ + 0.90 * v_cmd_mm_s * lag_tau_s_, 4.8);
+        feed_throttle = std::clamp(1.0 - std::max(0.0, lag_mm - lag_allow_mm) / 2.2, 0.0, 1.0);
+        if (lag_mm > lag_allow_mm + 2.2) feed_throttle = 0.0;
+      }
+
+      PivotAdmittanceOutput step;
+      if (controller_mode_ == "C_RL" && rl_policy_.is_loaded()) {
+        const auto obs22 = pivot_ctrl_->build_obs_22(ext, R_base_ft, last_alpha_mean_, 0.9);
+        const auto act6 = rl_policy_.step(obs22, dt);
+        last_alpha_mean_ = 0.2 * (act6[0] + act6[1] + act6[2] + act6[3] + act6[4]);
+        step = pivot_ctrl_->step_multi6(ext, R_base_ft, dt,
+                                        act6[0], act6[1], act6[2], act6[3], act6[4],
+                                        act6[5], feed_throttle);
+      } else {
+        step = pivot_ctrl_->step_multi6(ext, R_base_ft, dt, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, feed_throttle);
+      }
       out_pos = step.target_tcp_pos;
       out_rot = step.target_tcp_rot;
       hmi_state = hmi_force_state_name(step.state);
@@ -194,7 +260,7 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
       tilt_deg = step.tilt_deg;
       off_x_mm = step.corr_xyz_m.x() * 1000.0;
       off_y_mm = step.corr_xyz_m.y() * 1000.0;
-      motion_active = (!step.aborted && !step.done && effort_ok);
+      motion_active = (!step.aborted && !step.done && effort_ok && ft_hard_ok);
       if (step.aborted) {
         safety_rejected = true;
         reject_reason = step.reason;
@@ -228,9 +294,15 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
     // Compute Jacobian DLS joint command & publish ONLY if execute:=true + has_js + passes safety checks!
     if (execute_ && has_js_ && motion_active && !safety_rejected) {
       const double max_dq = limits_.default_joint_speed_rad_s * dt * 2.0;
-      auto q_cmd = cs625_dls_ik_step(q_live_, out_pos, out_rot, std::max(max_dq, 0.002), 0.04);
+      const auto q_base = q_cmd_init_ ? q_cmd_int_ : q_live_;
+      auto q_cmd = cs625_dls_ik_step(q_base, out_pos, out_rot, std::max(max_dq, 0.002), 0.04);
+      for (size_t i = 0; i < 6; ++i) {
+        q_cmd[i] = q_live_[i] + std::clamp(q_cmd[i] - q_live_[i], -0.025, 0.025);
+      }
       std::string lim_reason;
       if (limits_.check_transition(q_live_, q_cmd, false, &lim_reason)) {
+        q_cmd_int_ = q_cmd;
+        q_cmd_init_ = true;
         std_msgs::msg::Float64MultiArray cmd;
         cmd.data.assign(q_cmd.begin(), q_cmd.end());
         joint_cmd_pub_->publish(cmd);
@@ -239,6 +311,20 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
         reject_reason = lim_reason;
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Admittance joint command blocked: %s", lim_reason.c_str());
       }
+    }
+
+    // 20 Hz calibration trace JSONL logging when trace_jsonl_path is configured
+    const uint64_t trace_div = std::max<uint64_t>(1, static_cast<uint64_t>(std::round(rate_hz_ / 20.0)));
+    if (trace_ofs_.is_open() && (tick_count_ % trace_div == 0)) {
+      trace_ofs_ << "{\"t\":" << t_now << ",\"state\":\"" << hmi_state
+                 << "\",\"ctrl\":\"" << controller_mode_
+                 << "\",\"depth_mm\":" << depth_mm
+                 << ",\"lag_mm\":" << lag_mm
+                 << ",\"tilt_deg\":" << tilt_deg
+                 << ",\"off_x_mm\":" << off_x_mm
+                 << ",\"off_y_mm\":" << off_y_mm
+                 << ",\"F\":[" << ext[0] << "," << ext[1] << "," << ext[2]
+                 << "],\"M\":[" << ext[3] << "," << ext[4] << "," << ext[5] << "]}\n";
     }
 
     // Publish /force_control/state & /cs625/admittance/status at ~25 Hz
@@ -280,6 +366,17 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
 
   RealSafetyLimits limits_;
   std::string mode_;
+  std::string controller_mode_ = "B";
+  std::string policy_json_path_;
+  std::string trace_jsonl_path_;
+  std::ofstream trace_ofs_;
+  double lag_tau_s_ = 0.22;
+  double lag_base_margin_mm_ = 2.5;
+  double last_alpha_mean_ = 1.0;
+  int ft_hard_breach_ = 0;
+  bool q_cmd_init_ = false;
+  std::array<double, 6> q_cmd_int_{0.4363, -1.8326, -1.7453, -1.1345, 1.5708, 0.4363};
+  PassiveMlpPolicy rl_policy_;
   double rate_hz_ = 125.0;
   bool execute_ = false;
   bool carrying_ = false;

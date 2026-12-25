@@ -124,19 +124,26 @@ def grab_frames(count: int, timeout: float, *, _shared=None) -> dict:
     return state
 
 
-def _open_shared_capture():
+def _open_shared_capture(external_node=None):
     import rclpy
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CameraInfo, Image
 
+    owns_node = external_node is None
     owns_rclpy = False
-    if not rclpy.ok():
-        rclpy.init(args=None)
-        owns_rclpy = True
-    node = rclpy.create_node("vision_capture")
+    if owns_node:
+        if not rclpy.ok():
+            rclpy.init(args=None)
+            owns_rclpy = True
+        node = rclpy.create_node("vision_capture")
+    else:
+        node = external_node
     qos = QoSProfile(depth=3, history=HistoryPolicy.KEEP_LAST)
     qos.reliability = ReliabilityPolicy.RELIABLE
-    shared = {"node": node, "info": None, "seen": set(), "cur": None, "owns_rclpy": owns_rclpy}
+    shared = {
+        "node": node, "info": None, "seen": set(), "cur": None,
+        "owns_rclpy": owns_rclpy, "owns_node": owns_node, "subs": [],
+    }
 
     def on_info(message):
         if shared["info"] is None:
@@ -173,19 +180,26 @@ def _open_shared_capture():
         except ValueError:
             pass
 
-    node.create_subscription(Image, "/camera/depth/image_raw", on_depth, qos)
-    node.create_subscription(Image, "/camera/color/image_raw", on_colour, qos)
-    node.create_subscription(CameraInfo, "/camera/color/camera_info", on_info, qos)
+    shared["subs"].append(node.create_subscription(Image, "/camera/depth/image_raw", on_depth, qos))
+    shared["subs"].append(node.create_subscription(Image, "/camera/color/image_raw", on_colour, qos))
+    shared["subs"].append(node.create_subscription(CameraInfo, "/camera/color/camera_info", on_info, qos))
     return shared
 
 
 def _close_shared_capture(shared) -> None:
     import rclpy
-    try:
-        shared["node"].destroy_node()
-    finally:
-        if shared.get("owns_rclpy", True) and rclpy.ok():
-            rclpy.shutdown()
+    node = shared["node"]
+    for sub in shared.get("subs") or []:
+        try:
+            node.destroy_subscription(sub)
+        except Exception:  # noqa: BLE001
+            pass
+    if shared.get("owns_node", True):
+        try:
+            node.destroy_node()
+        finally:
+            if shared.get("owns_rclpy", True) and rclpy.ok():
+                rclpy.shutdown()
 
 
 def capture_single_group(

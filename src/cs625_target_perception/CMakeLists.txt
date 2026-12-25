@@ -58,6 +58,16 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(fast_cad_icp_capi OpenMP::OpenMP_CXX)
 endif()
 
+# C++17 24-core OpenMP station-free 6-DOF NBV solver (workpiece + dynamic slot_fine, <40 ms)
+add_library(nbv_fast_capi SHARED src/fast_nbv_capi.cpp)
+target_include_directories(nbv_fast_capi PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(nbv_fast_capi Eigen3::Eigen)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(nbv_fast_capi OpenMP::OpenMP_CXX)
+endif()
+
 install(TARGETS
   fast_cad_icp_node
   test_fast_cad_icp_cpp
@@ -66,6 +76,7 @@ install(TARGETS
 )
 install(TARGETS
   fast_cad_icp_capi
+  nbv_fast_capi
   LIBRARY DESTINATION lib
 )
 install(DIRECTORY include/ DESTINATION include)

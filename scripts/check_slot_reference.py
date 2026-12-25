@@ -88,24 +88,34 @@ def gap_mm_deg(a: tuple[np.ndarray, np.ndarray],
     return position_mm, np.degrees(angle)
 
 
-def check_slot_workspace_sanity(pose: tuple[np.ndarray, np.ndarray]) -> tuple[bool, str]:
-    """物理合理性硬栏：仅拦截明显野值（超出工作区边界或倾角 >15°），不阻断正常微调/重摆插槽。"""
+def check_slot_workspace_sanity(
+    pose: tuple[np.ndarray, np.ndarray],
+    *,
+    allow_large_tilt: bool = False,
+) -> tuple[bool, str]:
+    """物理合理性硬栏：拦截超出工作区或超出现硬件 KWR75 带件安全倾角（15°）的插槽位姿。
+
+    当使用轻量化模拟弹仓或仿真验证斜放/90°侧插时，可传 allow_large_tilt=True 放宽倾角上限。
+    """
     t, q = pose
     if not (np.all(np.isfinite(t)) and np.all(np.isfinite(q))):
         return False, "non-finite slot pose"
     if float(np.linalg.norm(q)) < 1e-6:
         return False, "zero-norm quaternion"
     x, y, z = float(t[0]), float(t[1]), float(t[2])
-    if not (SLOT_WS_X[0] <= x <= SLOT_WS_X[1]):
-        return False, f"slot X={x:.3f}m out of workspace [{SLOT_WS_X[0]}, {SLOT_WS_X[1]}]"
-    if not (SLOT_WS_Y[0] <= y <= SLOT_WS_Y[1]):
-        return False, f"slot Y={y:.3f}m out of workspace [{SLOT_WS_Y[0]}, {SLOT_WS_Y[1]}]"
-    if not (SLOT_WS_Z[0] <= z <= SLOT_WS_Z[1]):
-        return False, f"slot Z={z:.3f}m out of workspace [{SLOT_WS_Z[0]}, {SLOT_WS_Z[1]}]"
+    ws_x = (0.65, 1.55) if allow_large_tilt else SLOT_WS_X
+    ws_y = (-0.45, 0.65) if allow_large_tilt else SLOT_WS_Y
+    ws_z = (-0.15, 0.75) if allow_large_tilt else SLOT_WS_Z
+    if not (ws_x[0] <= x <= ws_x[1]):
+        return False, f"slot X={x:.3f}m out of workspace [{ws_x[0]}, {ws_x[1]}]"
+    if not (ws_y[0] <= y <= ws_y[1]):
+        return False, f"slot Y={y:.3f}m out of workspace [{ws_y[0]}, {ws_y[1]}]"
+    if not (ws_z[0] <= z <= ws_z[1]):
+        return False, f"slot Z={z:.3f}m out of workspace [{ws_z[0]}, {ws_z[1]}]"
     rot = R.from_quat(q).as_matrix()
     tilt_deg = float(np.degrees(np.arccos(np.clip(abs(float(rot[2, 2])), -1.0, 1.0))))
-    if tilt_deg > SLOT_MAX_TILT_DEG:
-        return False, f"slot tilt={tilt_deg:.1f}deg > {SLOT_MAX_TILT_DEG:.0f}deg"
+    if (not allow_large_tilt) and tilt_deg > SLOT_MAX_TILT_DEG:
+        return False, f"slot tilt={tilt_deg:.1f}deg > {SLOT_MAX_TILT_DEG:.0f}deg (KWR75 9.85kg 安全倾角上限)"
     return True, f"workspace_ok (xyz=[{x:.4f},{y:.4f},{z:.4f}], tilt={tilt_deg:.2f}deg)"
 
 
@@ -162,6 +172,8 @@ def main() -> int:
                         help="把当前测量存为基线（所有者确认插槽在标准位置后执行）")
     parser.add_argument("--rolling-log", action="store_true",
                         help="滚动留存模式：核验物理工作区合理性并写入 slot_pose_history.jsonl，不再因旧基线偏移停机")
+    parser.add_argument("--allow-large-tilt", action="store_true",
+                        help="允许 >15° 大倾角/90°侧放插槽（仅轻量化模拟件或仿真使用；9.85 kg 实件禁止）")
     parser.add_argument("--history-file", default=str(HISTORY_LOG))
     parser.add_argument("--tol-mm", type=float, default=15.0)
     parser.add_argument("--tol-deg", type=float, default=2.0)
@@ -190,19 +202,21 @@ def main() -> int:
         return 0
 
     if args.rolling_log:
-        ok_ws, ws_msg = check_slot_workspace_sanity(measurement)
+        ok_ws, ws_msg = check_slot_workspace_sanity(
+            measurement, allow_large_tilt=bool(args.allow_large_tilt),
+        )
         if not ok_ws:
-            print(f"REFUSE：插槽测量为物理野值（{ws_msg}），禁止用野值派生插入轨迹")
+            print(f"REFUSE：插槽测量未通过物理安全核查（{ws_msg}），禁止用野值或超载倾角派生插入轨迹")
             return 2
         rec = append_rolling_history(
             measurement, source=args.measurement, history_path=pathlib.Path(args.history_file)
         )
-        d_txt = (
-            f"vs 上次 {rec['delta_prev_mm']:.1f} mm / {rec['delta_prev_deg']:.2f}°"
-            if rec["delta_prev_mm"] is not None
-            else "首次留存"
-        )
-        print(f"PASS（滚动留存）：{ws_msg}，{d_txt} → {pathlib.Path(args.history_file).name}")
+        d_mm, d_deg = rec["delta_prev_mm"], rec["delta_prev_deg"]
+        d_txt = f"vs 上次 {d_mm:.1f} mm / {d_deg:.2f}°" if d_mm is not None else "首次留存"
+        warn_prefix = ""
+        if d_mm is not None and (d_mm > 15.0 or (d_deg is not None and d_deg > 5.0)):
+            warn_prefix = "WARN（插槽大幅移位/倾斜，已自动同步为本次 6-DOF 装配基准）| "
+        print(f"{warn_prefix}PASS（滚动留存）：{ws_msg}，{d_txt} → {pathlib.Path(args.history_file).name}")
         return 0
 
     baseline = read_pose(BASELINE)

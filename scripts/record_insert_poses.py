@@ -225,7 +225,9 @@ def cmd_derive(args) -> int:
     if not path.exists():
         print(f"插槽测量不存在：{path}")
         return 3
-    slot = json.loads(path.read_text(encoding="utf-8"))["per_group"][0]["pose_base"]
+    _slot_raw = json.loads(path.read_text(encoding="utf-8"))
+    _slot_tpl = _slot_raw.get("pose_base_template") or {}
+    slot = _slot_tpl if (_slot_tpl.get("translation") and _slot_tpl.get("quaternion")) else _slot_raw["per_group"][0]["pose_base"]
     T_slot = np.eye(4)
     T_slot[:3, :3] = R.from_quat(slot["quaternion"]).as_matrix()
     T_slot[:3, 3] = slot["translation"]

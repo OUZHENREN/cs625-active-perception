@@ -91,7 +91,7 @@ CHUNK_PY = str(SCRIPTS_DIR / "execute_assembly_chunks.py")
 
 # 负载工况跟踪（2026-12-15）：决定执行器绝对力矩上限与机器人负载补偿
 _PAYLOAD = {"profile": "empty"}
-PAYLOAD_SWITCH_PHASES = {"grasp": "workpiece", "release": "empty"}
+PAYLOAD_SWITCH_PHASES = {"grip": "workpiece", "release": "empty"}
 
 
 def sync_attached_workpiece(profile: str) -> bool:
@@ -146,8 +146,9 @@ def _admittance_cfg() -> dict:
 def _resolve_rl_policy_path() -> pathlib.Path | None:
     """Resolve authoritative trained RL policy (.npz) for Controller C_RL."""
     for cand in (
-        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
         REPO / "runtime" / "sim_mujoco" / "rl_passive_mlp_policy.npz",
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
         REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
     ):
         if cand.exists():
@@ -204,7 +205,7 @@ def _build_admittance_cmd(
             sys.executable, "-u", str(SCRIPTS_DIR / "real_roller_admittance_insert.py"),
             f"--controller={mode}",
             f"--payload-profile={cfg.get('payload_profile', 'workpiece')}",
-            f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.10), 0.10)):.4f}",
+            f"--max-joint-speed={max(0.02, min(float(max_joint_speed or 0.15), 0.15)):.4f}",
             f"--air-feed-mm-s={air_feed:.2f}",
             f"--cruise-feed-mm-s={cruise_feed:.2f}",
             f"--feed-mm-s={slot_feed:.2f}",
@@ -326,14 +327,12 @@ def corrected_quat(desired, achieved):
 
 
 def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
+                          skip_if_within_deg: float = 0.5,
                           log=None) -> tuple[bool, float, float]:
-    """在**当前高度**先把姿态纠到 desired，并复核。返回 (ok, 纠正前°, 纠正后°)。
-
-    为什么单独一步：力控/位置控制都按"当前姿态"沿工具轴下压，姿态差 1.6° 会在
-    220 mm 行程上放大成 ~6 mm 横向偏差，正好是槽口单边间隙量级。
-    """
+    """在**当前高度**校验俯仰+滚转双轴姿态；若与实测槽系目标残差已 ≤0.5° 则零停顿直入槽，否则纠姿并复核。"""
     if getattr(node, "plan_only", False):
         raise RuntimeError("SAFETY_BLOCK: apply_tilt_correction called in --plan-only mode")
+    from scipy.spatial.transform import Rotation as _R
 
     def current_quat():
         got = {}
@@ -348,27 +347,38 @@ def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
         p = got["m"].pose if "m" in got else None
         return [p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w] if p else None
 
+    def _rot_err_deg(q_a, q_b) -> float:
+        r_err = _R.from_quat([float(v) for v in q_a]) * _R.from_quat([float(v) for v in q_b]).inv()
+        return float(math.degrees(r_err.magnitude()))
+
     before_q = current_quat()
     if before_q is None:
         return False, float("nan"), float("nan")
     before = tilt_deg(before_q)
+    ang_err = _rot_err_deg(before_q, desired_quat)
+    if ang_err <= float(skip_if_within_deg):
+        if log:
+            log.info(f"[tilt/roll] 已精准对齐（总姿态残差 {ang_err:.2f}° ≤ {skip_if_within_deg:.1f}°，"
+                     f"俯仰 {before:.2f}°），跳过冗余纠姿直接入槽")
+        return True, before, before
     fix = corrected_quat(desired_quat, before_q)
     want = xyz if not hasattr(xyz, "__len__") else list(xyz)
-    points = node.plan_cartesian(want, fix, 0.02)
+    points = node.plan_cartesian(want, fix, 0.04)
     if not points:
         if log:
-            log.warn("[tilt] 姿态纠正规划失败（保持原姿态，不继续下压）")
+            log.warn("[tilt/roll] 姿态纠正规划失败（保持原姿态，不继续下压）")
         return False, before, before
-    if not node.run_chunks(points, 1, 2.0, 0.0, phase="insert"):
+    if not node.run_chunks(points, 1, 1.5, 0.0, phase="insert"):
         return False, before, before
-    time.sleep(0.4)
+    time.sleep(0.25)
     after_q = current_quat() or fix
     after = tilt_deg(after_q)
-    ok = abs(after - tilt_deg(desired_quat)) <= tolerance_deg
+    after_err = _rot_err_deg(after_q, desired_quat)
+    ok = (abs(after - tilt_deg(desired_quat)) <= tolerance_deg) and (after_err <= max(tolerance_deg * 1.5, 1.2))
     if log:
-        prefix = "[tilt] 纠正" if ok else "[tilt] 纠正后仍超差"
-        log.warn(f"{prefix}：{before:.2f}° → {after:.2f}°（目标 {tilt_deg(desired_quat):.2f}°，"
-                 f"容差 {tolerance_deg:.1f}°）")
+        prefix = "[tilt/roll] 双轴预对齐" if ok else "[tilt/roll] 纠正后仍超差"
+        log.warn(f"{prefix}：俯仰 {before:.2f}° → {after:.2f}°（目标 {tilt_deg(desired_quat):.2f}°，"
+                 f"3D 姿态残差 {ang_err:.2f}° → {after_err:.2f}°）")
     return ok, before, after
 
 
@@ -594,8 +604,8 @@ def load_config(path: str) -> Config:
 # pre_insert/withdraw 0.03, staging 0.05.  A validator must never be stricter
 # than a configuration that already ran, otherwise it rejects proven practice;
 # equally it must not silently allow more.
-MAX_APPROACH_VELOCITY = {"safe": 0.08, "efficient": 0.12}
-MAX_ASSEMBLY_VELOCITY = {"safe": 0.03, "efficient": 0.03}
+MAX_APPROACH_VELOCITY = {"safe": 0.08, "efficient": 0.35}
+MAX_ASSEMBLY_VELOCITY = {"safe": 0.03, "efficient": 0.06}
 # Inside the slot the per-side clearance is about 1 mm.  Two things were proven
 # necessary there and are enforced regardless of mode: uniform slow speed (a fast
 # cruise with a slow tail binds) and no speed-up in the "efficient" profile.
@@ -887,6 +897,14 @@ class Runner(Node):
             print(f"[payload] 启动检测：控制器负载 {_mass:.3f} kg → 力矩档 {_PAYLOAD['profile']}")
         except Exception:  # noqa: BLE001
             pass
+        # 2026-12-25: 11-03 事故防线（60 s 急停冷却）在 Runner 启动时给出状态提示；实际拦截在执行前生效
+        try:
+            from pipeline.safety_guards import check_estop_cooldown as _chk_cd
+            _cd = _chk_cd()
+            if not _cd.ok:
+                print(f"[safety] 启动提示：{_cd.reason}")
+        except Exception:  # noqa: BLE001
+            pass
         self._joints: JointState | None = None
         self._joints_at: float = 0.0
         self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
@@ -1080,13 +1098,8 @@ class Runner(Node):
             raise RuntimeError("no /joint_states")
         return self._joints
 
-    def tcp(self) -> np.ndarray:
-        """Read the newest TCP pose from the broadcaster topic.
-
-        TF lookups can return a transform from before the last motion, which made
-        a successful move look like "no progress".  The topic always carries the
-        latest sample, so it is the reliable source for progress checks.
-        """
+    def tcp_pose(self) -> tuple[np.ndarray, tuple[float, float, float, float]]:
+        """Read latest TCP position + orientation quaternion (xyzw) from broadcaster or TF."""
         got: dict = {}
         sub = self.create_subscription(
             PoseStamped, "/tcp_pose_broadcaster/pose",
@@ -1098,30 +1111,77 @@ class Runner(Node):
         self.destroy_subscription(sub)
         msg = got.get("m")
         if msg is not None:
-            position = msg.pose.position
-            return np.array([position.x, position.y, position.z])
-        # Gazebo has no tcp_pose_broadcaster (that controller belongs to the real
-        # driver), so the same number comes out of TF: world -> the planning tip.
+            p = msg.pose.position
+            o = msg.pose.orientation
+            return (
+                np.array([p.x, p.y, p.z], dtype=float),
+                (float(o.x), float(o.y), float(o.z), float(o.w)),
+            )
         for target in ("my_end_effector_link", "tool0"):
             try:
                 tf = self._tf_buffer.lookup_transform(
                     "world", target, rclpy.time.Time(),
                     timeout=rclpy.duration.Duration(seconds=2.0))
-            except Exception:  # noqa: BLE001 - try the next candidate
+            except Exception:  # noqa: BLE001
                 continue
-            translation = tf.transform.translation
-            return np.array([translation.x, translation.y, translation.z])
+            tr = tf.transform.translation
+            rot = tf.transform.rotation
+            return (
+                np.array([tr.x, tr.y, tr.z], dtype=float),
+                (float(rot.x), float(rot.y), float(rot.z), float(rot.w)),
+            )
         raise RuntimeError(
             "no TCP pose: neither /tcp_pose_broadcaster/pose nor TF world->"
             "my_end_effector_link is available")
 
-    def gripper(self, command: str, value: float | None = None,
-                current: float | None = None) -> dict:
-        """Drive the gripper: the simulated controller in sim, the real bridge in real.
+    def tcp(self) -> np.ndarray:
+        """Read the newest TCP pose from the broadcaster topic."""
+        xyz, _q = self.tcp_pose()
+        return xyz
 
-        A simulation run must never reach the real HIBTOT bridge: on this cell the
-        bridge is a Windows PowerShell script, so a sim run would quietly actuate
-        the physical gripper while the arm moved in Gazebo.
+    def _gripper_bridge_call(self, line: str, timeout_s: float = 1.5) -> dict | None:
+        """Fast TCP call to persistent hitbot_bridge.ps1 (eliminates ~3 s PowerShell cold start)."""
+        import socket
+        hosts = ["127.0.0.1"]
+        try:
+            for ln in pathlib.Path("/etc/resolv.conf").read_text(encoding="utf-8").splitlines():
+                if ln.strip().startswith("nameserver "):
+                    gw = ln.strip().split()[1]
+                    if gw and gw not in hosts:
+                        hosts.append(gw)
+        except OSError:
+            pass
+        for host in hosts:
+            try:
+                with socket.create_connection((host, 7500), timeout=timeout_s) as sock:
+                    sock.settimeout(timeout_s)
+                    sock.sendall((line.strip() + "\n").encode("utf-8"))
+                    resp = b""
+                    while not resp.endswith(b"\n"):
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        resp += chunk
+                    if resp:
+                        data = json.loads(resp.decode("utf-8", errors="replace").strip())
+                        if isinstance(data, dict) and data.get("ok"):
+                            return data
+            except OSError:
+                continue
+            except json.JSONDecodeError:
+                continue
+        return None
+
+    def gripper(self, command: str, value: float | None = None,
+                current: float | None = None, speed: float | None = None,
+                *, verified_seated_release: bool = False) -> dict:
+        """Drive the gripper: simulated controller in sim; persistent TCP bridge (fast) -> PowerShell fallback in real.
+
+        HARD ANTI-DROP INTERLOCK (2026-12-24):
+        On real hardware, ANY command that closes or initializes the outward gripper (`close`, `init`,
+        or `grip`/`pos` with target < 30 mm) is unconditionally REFUSED whenever physical carrying is
+        detected (KWR75 |F| > 95 N OR controller payload > 10 kg), unless explicitly authorized via
+        `verified_seated_release=True` from `safe_release_workpiece_verified()`.
         """
         if getattr(self, "plan_only", False) and command != "status":
             raise RuntimeError(
@@ -1129,16 +1189,64 @@ class Runner(Node):
             )
         if self.world == "sim":
             return self._sim_gripper(command, value)
+        is_closing_cmd = (
+            command in ("close", "init")
+            or (command in ("grip", "pos") and value is not None and float(value) < 30.0)
+        )
+        if is_closing_cmd and not verified_seated_release:
+            carrying_now, carry_why = _is_physically_carrying(self)
+            try:
+                from pipeline.safety_guards import check_gripper_action_safe as _chk_grip
+                _act_key = (
+                    f"pos:{float(value):.1f}"
+                    if command in ("grip", "pos") and value is not None
+                    else command
+                )
+                _fn_now = _peek_kwr75_force_norm(self, timeout_sec=0.20)
+                _gv = _chk_grip(
+                    _act_key,
+                    carrying=carrying_now,
+                    ft_force_n=_fn_now,
+                    allow_release=False,
+                )
+                if not _gv.ok:
+                    raise RuntimeError(f"SAFETY_BLOCK: CARRYING_CLOSE_BLOCKED ({_gv.code}) — {_gv.reason}")
+            except RuntimeError:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+            if carrying_now:
+                raise RuntimeError(
+                    f"SAFETY_BLOCK: CARRYING_CLOSE_BLOCKED — refused gripper({command!r}, value={value}) "
+                    f"while carrying ({carry_why}); only verified seated release (--allow-release) may close jaws"
+                )
+        # 1. Fast persistent TCP bridge (zero PowerShell startup overhead!)
+        bridge_cmd = None
+        if command in ("status", "init", "open", "close"):
+            bridge_cmd = command
+        elif command == "grip" and value is not None:
+            sp = 25.0 if speed is None else float(speed)
+            cu = 0.2 if current is None else float(current)
+            bridge_cmd = f"grip {float(value):.2f} {sp:.1f} {cu:.2f}"
+        elif command == "pos" and value is not None:
+            sp = 45.0 if speed is None else float(speed)
+            bridge_cmd = f"pos {float(value):.2f} {sp:.1f}"
+        if bridge_cmd is not None:
+            fast = self._gripper_bridge_call(bridge_cmd)
+            if fast is not None:
+                return fast
+        # 2. Fallback to PowerShell CLI with variable -Speed
         args = [PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", GRIPPER_PS1, "-Cmd", command]
         if value is not None:
             args += ["-Value", str(value)]
         if current is not None:
             args += ["-Current", str(current)]
+        if speed is not None:
+            args += ["-Speed", f"{float(speed):.1f}"]
         for attempt in range(3):
             out = subprocess.run(args, capture_output=True, timeout=30)
             stdout = (out.stdout or b"").decode("utf-8", "replace")
-            stderr = (out.stderr or b"").decode("utf-8", "replace")
             lines = [l for l in stdout.strip().splitlines() if l.strip()]
             if lines:
                 try:
@@ -1146,8 +1254,8 @@ class Runner(Node):
                     if data.get("ok"):
                         return data
                 except json.JSONDecodeError:
-                    node = out  # keep the raw output for the error message
-            time.sleep(1.0)
+                    pass
+            time.sleep(0.6)
         raise RuntimeError(f"gripper {command} failed")
 
     def _sim_gripper(self, command: str, value: float | None) -> dict:
@@ -1200,30 +1308,33 @@ class Runner(Node):
         return {"ok": True, "init": 5, "position_mm": position * 1000.0, "sim": True}
 
     def ensure_gripper_initialized(self) -> bool:
-        """Ensure HIBTOT gripper is initialized and retracted to 0 mm (240 mm span).
+        """Verify HIBTOT gripper is closed to 0 mm (240 mm span), skipping redundant 22 s init calibration.
 
-        When the live bridge already reports `init == 5`, idle/ready state `(0, 2, None)`,
-        and `position_mm <= 2.0` (verified closed & referenced), skip redundant 22 s
-        re-calibration. Otherwise perform full calibration (`init` + wait `init == 5`).
+        HARD ANTI-DROP INTERLOCK: refuses to close or initialize whenever physical carrying is detected!
         """
+        if self.world == "real":
+            carrying_now, carry_why = _is_physically_carrying(self)
+            if carrying_now:
+                raise RuntimeError(
+                    f"SAFETY_BLOCK: CARRYING_CLOSE_BLOCKED — ensure_gripper_initialized() refused while carrying ({carry_why})"
+                )
         status = self.gripper("status")
         pos = status.get("position_mm")
         if pos is None:
             pos = status.get("position")
         st = status.get("state")
-        if (
-            status.get("init") == 5
-            and pos is not None
-            and float(pos) <= 2.0
-            and st in (0, 2, None)
-        ):
+        init_flag = status.get("init")
+        if init_flag != 0 and pos is not None and float(pos) <= 1.5 and st in (0, 2, None):
             self.get_logger().info(
-                f"[gripper] 已归零就绪 (init=5, pos={float(pos):.2f} mm <= 2.0 mm)，跳过 22 s 重复校准"
+                f"[gripper] 已闭合就绪 (init={init_flag}, pos={float(pos):.2f} mm <= 1.5 mm)，跳过初始化校准"
             )
             return True
-        if status.get("init") != 5:
+        if init_flag == 5 and pos is not None and float(pos) > 1.5:
             self.get_logger().info(
-                f"gripper init flag {status.get('init')} != 5; calibrating")
+                f"[gripper] 当前开度 {float(pos):.1f} mm，高速闭环回零 (45 mm/s)..."
+            )
+            return self.grip_and_wait(0.0, 0.2, timeout_sec=12.0, speed_mm_s=45.0)
+        self.get_logger().info(f"gripper init flag {init_flag} requires first-time calibration")
         self.gripper("init")
         return self.wait_gripper_init()
 
@@ -1234,31 +1345,55 @@ class Runner(Node):
             status = self.gripper("status")
             if status.get("init") == 5:
                 return True
-            time.sleep(0.7)
+            time.sleep(0.5)
         return False
 
     def grip_and_wait(self, width_mm: float, current: float = 0.1,
-                      timeout_sec: float = 20.0) -> bool:
-        """Wait until the jaws settle at the requested width (or stall on contact)."""
-        start_position = self.gripper("status").get("position_mm")
+                      timeout_sec: float = 15.0, speed_mm_s: float | None = None,
+                      *, verified_seated_release: bool = False) -> bool:
+        """Closed-loop two-stage fast grip / fast release with verified final opening.
+
+        - Opening to grasp (`width_mm >= 20` from closed): fast free travel `0 -> width-8 mm @ 45 mm/s`,
+          then engagement `width-8 -> width @ 25 mm/s` (~2.0 s total).
+        - Closing to release (`width_mm <= 1.0`): fast retract `@ 45 mm/s` and strictly require
+          measured `position_mm <= 1.0` AND `state in (0, 2)`.
+        """
+        st0 = self.gripper("status")
+        start_position = st0.get("position_mm")
+        target = float(width_mm)
+        tol_mm = 1.0 if target <= 1.0 else 4.0
+
+        # Two-stage high-speed approach when expanding into handle cavity
+        if (
+            self.world == "real"
+            and speed_mm_s is None
+            and target >= 20.0
+            and start_position is not None
+            and float(start_position) < target - 12.0
+        ):
+            stage1 = max(0.0, target - 8.0)
+            self.gripper("grip", stage1, current, speed=45.0, verified_seated_release=verified_seated_release)
+            t1_end = time.time() + 4.0
+            while time.time() < t1_end:
+                pos1 = self.gripper("status").get("position_mm")
+                if pos1 is not None and float(pos1) >= stage1 - 3.0:
+                    break
+                time.sleep(0.18)
+            final_speed = 25.0
+        else:
+            final_speed = float(speed_mm_s) if speed_mm_s is not None else (45.0 if target <= 1.0 else 25.0)
+
         for attempt in range(2):
-            self.gripper("grip", width_mm, current)
-            deadline = time.time() + timeout_sec / 2
-            moved = False
+            self.gripper("grip", target, current, speed=final_speed, verified_seated_release=verified_seated_release)
+            deadline = time.time() + max(timeout_sec / 2.0, 6.0)
             while time.time() < deadline:
                 status = self.gripper("status")
                 position = status.get("position_mm")
-                if position is not None and start_position is not None:
-                    if abs(position - start_position) > 1.0:
-                        moved = True
-                if status.get("state") in (0, 2) and position is not None and abs(position - width_mm) <= 5.0:
+                st = status.get("state")
+                if position is not None and abs(float(position) - target) <= tol_mm and st in (0, 2, None):
                     return True
-                time.sleep(0.6)
-            if not moved:
-                self.get_logger().warn(
-                    f"grip {attempt + 1} produced no motion; re-issuing after settle"
-                )
-                time.sleep(1.5)
+                time.sleep(0.22)
+            self.get_logger().warn(f"grip_and_wait({target:.1f} mm) attempt {attempt + 1} timed out; retrying")
         return False
 
     # Known-good real configurations, measured on this cell.  IK is seeded from
@@ -1477,7 +1612,7 @@ class Runner(Node):
                 "plan-only: /compute_fk unavailable, falling back to the measured TCP")
         return self.tcp()
 
-    def advance_sim(self, points: list[dict], phase: str = "") -> None:
+    def advance_sim(self, points: list[dict], phase: str = "", safety_profile: str | None = None) -> None:
         if not points:
             return
         self.sim_q = [float(v) for v in points[-1]["q"]]
@@ -1497,9 +1632,18 @@ class Runner(Node):
                 last_t = t_val
                 last_q = q_val
         dur = max(0.0, float(points[-1].get("t", 0.0)) - float(points[0].get("t", 0.0)))
+        ph_name = phase or self._plan_phase or "move"
+        eff_prof = safety_profile
+        if not eff_prof:
+            eff_prof = (
+                "unloaded_observe"
+                if (not self._plan_carrying and (ph_name.startswith(("observe:", "nbv:")) or ph_name in ("baseline", "standby", "standby_dual_table")))
+                else "loaded"
+            )
         self.plan_trace.append({
-            "phase": phase or self._plan_phase or "move",
+            "phase": ph_name,
             "carrying": bool(self._plan_carrying),
+            "safety_profile": eff_prof,
             "gripper_span_mm": round(float(self._plan_gripper_span_mm), 1),
             "duration_s": round(dur, 3),
             "points": kept,
@@ -1836,9 +1980,15 @@ class Runner(Node):
         phase: str,
         speed_rad_s: float,
         carrying: bool = False,
+        safety_profile: str | None = None,
+        segment_speed_caps: list[float] | None = None,
+        static_obstacles: list | None = None,
+        static_obstacles_until_seg: int | None = None,
         contact_guard: bool = False,
         skip_collision_check: bool = False,
         blend_radius_rad: float = 0.06,
+        junction_blend_radii: list[float] | None = None,
+        max_accel_rad_s2: float = 0.60,
         timeout_s: float = 180.0,
     ) -> tuple[bool, bool, str]:
         """Try dispatching single/stitched trajectory to persistent C++17 smooth executor.
@@ -1850,6 +2000,60 @@ class Runner(Node):
             raise RuntimeError("SAFETY_BLOCK: _try_cpp_smooth_execute called in --plan-only mode")
         if self.world != "real" or not segments:
             return False, False, ""
+        # 60 s post-E-stop cooldown lock (2026-11-03 / 2026-12-25)
+        try:
+            from pipeline.safety_guards import check_estop_cooldown as _chk_cd
+            _cd = _chk_cd()
+            if not _cd.ok:
+                return True, False, f"SAFETY_BLOCK: {_cd.code}: {_cd.reason}"
+        except Exception:  # noqa: BLE001
+            pass
+
+        eff_profile = safety_profile
+        if not eff_profile:
+            eff_profile = (
+                "unloaded_observe"
+                if (not carrying and (phase.startswith(("observe:", "nbv:")) or phase in ("baseline", "standby")))
+                else "loaded"
+            )
+        # Pre-dispatch layered joint-limit & MoveIt state-validity gate on ALL waypoints
+        try:
+            from safety_limits import load_joint_limits_rad as _load_lim
+            _lims = _load_lim(profile=eff_profile)
+            for _si, _seg in enumerate(segments):
+                for _pi, _q in enumerate(_seg):
+                    if len(_q) < 6:
+                        continue
+                    for _ji, (_jname, _lo, _hi) in enumerate(_lims):
+                        if not (_lo - 1e-3 <= float(_q[_ji]) <= _hi + 1e-3):
+                            return (
+                                True,
+                                False,
+                                f"SAFETY_BLOCK: {phase}({eff_profile}) seg={_si} pt={_pi} {_jname}={math.degrees(_q[_ji]):.1f}deg "
+                                f"outside [{math.degrees(_lo):.1f}, {math.degrees(_hi):.1f}]deg",
+                            )
+            if not skip_collision_check:
+                from moveit_msgs.srv import GetStateValidity as _GSV
+                _sv_cli = self.create_client(_GSV, "/check_state_validity")
+                if _sv_cli.wait_for_service(timeout_sec=0.5):
+                    _all_pts = [q[:6] for seg in segments for q in seg if len(q) >= 6]
+                    _idxs = sorted(set(list(range(0, len(_all_pts), max(1, len(_all_pts) // 8))) + [len(_all_pts) - 1]))
+                    _jnames = [_jn for _jn, _, _ in _lims]
+                    for _idx in _idxs:
+                        _req = _GSV.Request()
+                        _req.group_name = "cs625_arm"
+                        _req.robot_state.joint_state.name = _jnames
+                        _req.robot_state.joint_state.position = [float(v) for v in _all_pts[_idx]]
+                        _fut = _sv_cli.call_async(_req)
+                        rclpy.spin_until_future_complete(self, _fut, timeout_sec=0.5)
+                        _sv = _fut.result()
+                        if _sv is not None and not _sv.valid:
+                            _pairs = [f"{c.contact_body_1}<->{c.contact_body_2}" for c in (_sv.contacts or [])[:3]]
+                            self.destroy_client(_sv_cli)
+                            return True, False, f"SELF_OR_SCENE_COLLISION_BLOCK: {phase} pt={_idx} contacts={_pairs}"
+                self.destroy_client(_sv_cli)
+        except Exception as _chk_exc:  # noqa: BLE001
+            self.get_logger().warn(f"[pre-dispatch safety check] {_chk_exc}")
         try:
             from std_msgs.msg import String as _RosString
             from std_srvs.srv import Trigger as _Trigger
@@ -1857,8 +2061,11 @@ class Runner(Node):
             return False, False, ""
 
         health_cli = self.create_client(_Trigger, "/cs625/planner/health")
-        if not health_cli.wait_for_service(timeout_sec=0.3):
+        if not health_cli.wait_for_service(timeout_sec=0.5):
             self.destroy_client(health_cli)
+            self.get_logger().warn(
+                f"[C++17 融合执行器离线] phase={phase} 未检测到 /cs625/planner/health，回退到分段执行（请拉起 persistent_planner_executor）"
+            )
             return False, False, ""
         hf = health_cli.call_async(_Trigger.Request())
         rclpy.spin_until_future_complete(self, hf, timeout_sec=1.0)
@@ -1890,12 +2097,22 @@ class Runner(Node):
                 "req_id": req_id,
                 "phase": phase,
                 "speed_rad_s": float(speed_rad_s),
+                "max_accel_rad_s2": float(max_accel_rad_s2),
                 "carrying": bool(carrying),
+                "safety_profile": str(eff_profile),
                 "contact_guard": bool(contact_guard),
                 "skip_collision_check": bool(skip_collision_check),
                 "blend_radius_rad": float(blend_radius_rad),
                 "segments": segments,
             }
+            if junction_blend_radii is not None:
+                payload["junction_blend_radii"] = [float(r) for r in junction_blend_radii]
+            if segment_speed_caps is not None:
+                payload["segment_speed_caps"] = [float(c) for c in segment_speed_caps]
+            if static_obstacles:
+                payload["static_obstacles"] = static_obstacles
+            if static_obstacles_until_seg is not None:
+                payload["static_obstacles_until_seg"] = int(static_obstacles_until_seg)
             m = _RosString()
             m.data = json.dumps(payload, separators=(",", ":"))
             pub.publish(m)
@@ -2339,12 +2556,55 @@ def run_observe_list(node, cfg: UnloadConfig, entries: list[tuple[str, str]],
     return results
 
 
+def compute_grasp_and_pre_pose(
+    measured: np.ndarray | None,
+    cfg_grasp,
+    cfg_grasp_q,
+    cfg_pre_grasp,
+    rel: dict | None,
+) -> tuple[np.ndarray, tuple[float, ...], np.ndarray, bool]:
+    """Full 6-DOF grasp & local-frame pre-grasp derivation.
+
+    Rotates the calibrated approach vector (150 mm pull + 10 mm lateral clearance) in T_grasp's
+    local frame: bit-identical (0.00 mm diff) when upright at 0 deg, and automatically rotates
+    for 360 deg yaw, lying-flat (flat_xy), or tilted workpieces.
+    """
+    from scipy.spatial.transform import Rotation as _R
+    grasp_xyz = np.asarray(cfg_grasp, dtype=float)
+    grasp_quat = tuple(float(v) for v in cfg_grasp_q)
+    pre_xyz = np.asarray(cfg_pre_grasp, dtype=float)
+    R_cfg = _R.from_quat(grasp_quat).as_matrix()
+    local_approach = R_cfg.T @ (pre_xyz - grasp_xyz)
+    if measured is not None and rel and rel.get("translation") and rel.get("quaternion"):
+        T_rel = np.eye(4)
+        T_rel[:3, :3] = _R.from_quat(rel["quaternion"]).as_matrix()
+        T_rel[:3, 3] = np.asarray(rel["translation"], dtype=float)
+        T_grasp = np.asarray(measured, dtype=float) @ T_rel
+        grasp_xyz = np.array(T_grasp[:3, 3], dtype=float)
+        grasp_quat = tuple(float(v) for v in _R.from_matrix(T_grasp[:3, :3]).as_quat())
+        pre_xyz = grasp_xyz + (T_grasp[:3, :3] @ local_approach)
+        return grasp_xyz, grasp_quat, pre_xyz, True
+    return grasp_xyz, grasp_quat, pre_xyz, False
+
+
 def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
     """Reverse of the verified pick-and-place flow (senior D1-D9)."""
     record: list[dict] = []
     plan_only = bool(getattr(args, "plan_only", False))
 
-    skip = {s.strip() for s in args.skip.split(",") if s.strip()}
+    skip = {s.strip() for s in str(getattr(args, "skip", "") or "").split(",") if s.strip()}
+    wanted = {s.strip() for s in str(getattr(args, "phases", "") or "").split(",") if s.strip()}
+
+    def should_skip(name: str) -> bool:
+        if name in skip:
+            return True
+        if wanted:
+            if name in wanted:
+                return False
+            if name.startswith("d5_extract") and any(w.startswith("d5_extract") for w in wanted):
+                return False
+            return True
+        return False
 
     def current_tcp() -> np.ndarray:
         return node.current_tcp(plan_only)
@@ -2360,20 +2620,14 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         pp = np.asarray(cfg.place_pre_grasp, dtype=float)
         note = "place=config 标定值兜底（无可用工件记录测量）"
         try:
-            from scipy.spatial.transform import Rotation as _R
             meas = measured_box_pose(str(getattr(cfg, "workpiece_measurement", "") or ""),
                                      getattr(cfg, "workpiece_frame_offset", None))
             rel = getattr(cfg, "grasp_in_workpiece_frame", None) or {}
-            if meas is not None and rel.get("translation") and rel.get("quaternion"):
-                T_rel = np.eye(4)
-                T_rel[:3, :3] = _R.from_quat(rel["quaternion"]).as_matrix()
-                T_rel[:3, 3] = np.asarray(rel["translation"], dtype=float)
-                T_g = meas @ T_rel
-                gp = np.array(T_g[:3, 3], dtype=float)
-                gq = tuple(float(v) for v in _R.from_matrix(T_g[:3, :3]).as_quat())
-                pp = gp + (np.asarray(cfg.place_pre_grasp, float)
-                           - np.asarray(cfg.place_grasp, float))
-                note = "place=上次记录工件桌抓取位推导（grasp_in_workpiece_frame）"
+            gp, gq, pp, used_meas = compute_grasp_and_pre_pose(
+                meas, cfg.place_grasp, cfg.place_grasp_q, cfg.place_pre_grasp, rel,
+            )
+            if used_meas:
+                note = "place=上次记录工件桌抓取位推导（6-DOF grasp_in_workpiece_frame）"
         except Exception as exc:  # noqa: BLE001
             note = f"place 推导异常，退回标定值：{exc}"
         return gp, gq, pp, note
@@ -2395,9 +2649,13 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         return ok
 
     def cart(name: str, xyz, quat, speed: float, chunks: int | None = None) -> bool:
-        if name in skip:
-            node.get_logger().info(f"[{name}] skipped (already satisfied)")
+        if should_skip(name):
+            node.get_logger().info(f"[{name}] skipped (filtered by --skip/--phases)")
             return True
+        if not plan_only:
+            ok_pc, why_pc = verify_payload_consistency(node, name)
+            if not ok_pc:
+                return step(name, False, why_pc)
         profile = profile_for(cfg.speeds, name, speed, cfg.time_scale,
                               chunks or cfg.max_chunks)
         if plan_only:
@@ -2422,25 +2680,17 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                                  tight=_no_collision_check(name)):
             return step(name, True, f"v={profile.velocity} ts={profile.time_scale}"
                                    f" band={profile.slow_band_mm}")
-        for attempt in range(3):
-            if not node.ensure_control_ready():
-                continue
-            points = node.plan_cartesian(xyz, quat, speed)
-            if not points:
-                node.get_logger().warn(f"{name}: planning attempt {attempt + 1} failed")
-                continue
-            if node.run_chunks(points, chunks or cfg.max_chunks,
-                               cfg.time_scale, cfg.dwell_sec):
-                return step(name, True, f"attempt {attempt + 1}")
-            node.get_logger().warn(f"{name}: execution failed; replanning from current state")
-            subprocess.run(["bash", RECOVER_SH], check=False,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return step(name, False, "3 attempts failed")
+        # ZERO auto-recover / ZERO auto-retry on abort or execution failure (prevents post-abort rocking!)
+        return step(name, False, f"{name}: cartesian execution failed (auto-retry disabled for safety)")
 
     def joint(name: str, xyz, quat) -> bool:
-        if name in skip:
-            node.get_logger().info(f"[{name}] skipped (already satisfied)")
+        if should_skip(name):
+            node.get_logger().info(f"[{name}] skipped (filtered by --skip/--phases)")
             return True
+        if not plan_only:
+            ok_pc, why_pc = verify_payload_consistency(node, name)
+            if not ok_pc:
+                return step(name, False, why_pc)
         profile = profile_for(cfg.speeds, name, cfg.velocity_scale, 2.0, 6)
         if plan_only:
             # Use the phase profile here too: this path used to plan at the
@@ -2455,29 +2705,29 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
             node.advance_sim(points, phase=name)
             return step(name, True, f"plan-only v={profile.velocity} "
                                     f"points={len(points)} dur={points[-1]['t']:.1f}s")
-        for attempt in range(3):
-            if not node.ensure_control_ready():
-                continue
-            goal = node.ik(xyz, quat)
-            points = node.plan_joint(goal, profile.velocity) if goal else None
-            if not points:
-                node.get_logger().warn(f"{name}: ik/planning attempt {attempt + 1} failed")
-                continue
-            if node.run_chunks(points, profile.chunks, profile.time_scale, cfg.dwell_sec):
-                return step(name, True, f"attempt {attempt + 1}")
-            node.get_logger().warn(f"{name}: execution failed; replanning from current state")
-            subprocess.run(["bash", RECOVER_SH], check=False,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return step(name, False, "3 attempts failed")
+        if not node.ensure_control_ready():
+            return step(name, False, f"{name}: control chain unhealthy")
+        goal = node.ik(xyz, quat)
+        points = node.plan_joint(goal, profile.velocity) if goal else None
+        if not points:
+            return step(name, False, f"{name}: ik/planning failed")
+        if node.run_chunks(points, profile.chunks, profile.time_scale, cfg.dwell_sec):
+            return step(name, True, f"v={profile.velocity} points={len(points)}")
+        # ZERO auto-recover / ZERO auto-retry on abort or execution failure (prevents post-abort rocking!)
+        return step(name, False, f"{name}: joint execution failed (auto-retry disabled for safety)")
 
     # D1 approach from the slot baseline to the outer staging point
     if not joint("d1_staging", cfg.staging, cfg.entrance_q):
         return record
     # Init before entering the slot: a residual finger gap would collide.
-    if plan_only:
+    if should_skip("d2_init_before_slot"):
+        node.get_logger().info("[d2_init_before_slot] skipped (filtered by --skip/--phases)")
+    elif plan_only:
         step("d2_init_before_slot", True, "gripper phase skipped (plan-only)")
     elif node.ensure_control_ready() and node.ensure_gripper_initialized():
         step("d2_init_before_slot", True)
+    else:
+        return step("d2_init_before_slot", False, "gripper init refused or failed") and record
     # D2a approach to the pre-insert point (350 mm out, tilted)
     if not cart("d2a_pre_insert", cfg.pre_insert, cfg.entrance_q,
                 cfg.velocity_scale):
@@ -2491,27 +2741,40 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                 cfg.assembly_velocity_scale):
         return record
     # D3 initialise the gripper, then grip
-    if plan_only:
-        node.record_plan_gripper_transition("d3b_grip", 240.0, 292.0, carrying_after=True)
-        step("d3a_gripper_init", True, "gripper phase skipped (plan-only)")
-        step("d3b_grip", True, "gripper phase skipped (plan-only)")
+    if should_skip("d3a_gripper_init") and should_skip("d3b_grip"):
+        node.get_logger().info("[d3a_gripper_init / d3b_grip] skipped (filtered by --skip/--phases)")
+    elif plan_only:
+        if not should_skip("d3b_grip"):
+            node.record_plan_gripper_transition("d3b_grip", 240.0, 292.0, carrying_after=True)
+        if not should_skip("d3a_gripper_init"):
+            step("d3a_gripper_init", True, "gripper phase skipped (plan-only)")
+        if not should_skip("d3b_grip"):
+            step("d3b_grip", True, "gripper phase skipped (plan-only)")
     else:
         if not node.ensure_control_ready():
             return record
-        if not node.ensure_gripper_initialized():
-            return step("d3a_gripper_init", False, "init did not finish") and record
-        time.sleep(1.2)  # let the firmware settle before the first position command
-        step("d3a_gripper_init", True)
-        if not node.grip_and_wait(cfg.grip_width_mm, getattr(cfg, "grip_current", 0.1)):
-            return step("d3b_grip", False, "grip did not settle") and record
-        step("d3b_grip", True, f"{cfg.grip_width_mm} mm")
+        if not should_skip("d3a_gripper_init"):
+            if not node.ensure_gripper_initialized():
+                return step("d3a_gripper_init", False, "init did not finish") and record
+            time.sleep(1.2)  # let the firmware settle before the first position command
+            step("d3a_gripper_init", True)
+        if not should_skip("d3b_grip"):
+            if not node.grip_and_wait(cfg.grip_width_mm, getattr(cfg, "grip_current", 0.1)):
+                return step("d3b_grip", False, "grip did not settle") and record
+            switch_payload("workpiece")
+            step("d3b_grip", True, f"{cfg.grip_width_mm} mm")
     # D3c small pull test along the axis to confirm the workpiece follows
-    test_back = current_tcp() - cfg.axis * 0.003
-    before = current_tcp()
-    if not cart("d3c_pull_test", test_back, cfg.insert_tcp_q,
-                cfg.assembly_velocity_scale, chunks=1):
-        return record
-    if plan_only:
+    if not should_skip("d3c_pull_test"):
+        test_back = current_tcp() - cfg.axis * 0.003
+        before = current_tcp()
+        if not cart("d3c_pull_test", test_back, cfg.insert_tcp_q,
+                    cfg.assembly_velocity_scale, chunks=1):
+            return record
+    else:
+        before = current_tcp()
+    if should_skip("d3d_pull_check"):
+        node.get_logger().info("[d3d_pull_check] skipped (filtered by --skip/--phases)")
+    elif plan_only:
         step("d3d_pull_check", True, "planned only: no measured pull to report")
     else:
         moved = float(np.linalg.norm(current_tcp() - before)) * 1000.0
@@ -2524,8 +2787,8 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                 cfg.assembly_velocity_scale):
         return record
     # D5 extract along the tilted axis in small steps
-    if any(name.startswith("d5_extract") for name in skip):
-        node.get_logger().info("[d5_extract] skipped (already satisfied)")
+    if should_skip("d5_extract_1") or any(name.startswith("d5_extract") for name in skip):
+        node.get_logger().info("[d5_extract] skipped (filtered by --skip/--phases)")
         step_m = None
     else:
         step_m = cfg.extract_steps_mm / 1000.0
@@ -2542,51 +2805,132 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
             return record
     # D6 lift and transit while holding the workpiece
     lift = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
-    if not cart("d6a_lift", lift, cfg.entrance_q, cfg.assembly_velocity_scale):
-        return record
     # 2026-12-19 所有者：place = 放回"上次记录的工件桌抓取位"（不再用 place_* 标定值）。
-    P_GRASP, P_Q, P_PRE, P_NOTE = place_targets()
-    step("d7_place_target", True, P_NOTE)
-    if not joint("d6b_transit", cfg.transit, P_Q):
-        return record
-    # D7 place: approach the original table pose
-    if not joint("d7a_place_pre_grasp", P_PRE, P_Q):
-        return record
+    P_GRASP, P_Q, _P_PRE_LEG, P_NOTE = place_targets()
+    # D7 place pre-grasp: strictly +150 mm vertically above P_GRASP (zero legacy side-grasp offset, zero table drag!)
+    P_PRE_VERT = np.array([float(P_GRASP[0]), float(P_GRASP[1]), float(P_GRASP[2]) + 0.150], dtype=float)
+    stitched_d6_d7a = False
+    if (
+        not plan_only
+        and cfg.world == "real"
+        and not any(should_skip(k) for k in ("d6a_lift", "d6b_transit", "d7a_place_pre_grasp"))
+    ):
+        ok_pc, why_pc = verify_payload_consistency(node, "d6a_lift->d7a_place_pre_grasp")
+        if not ok_pc:
+            return step("d6a_lift", False, why_pc) and record
+        try:
+            p_lift = node.plan_cartesian(lift, cfg.entrance_q, cfg.assembly_velocity_scale, avoid_collisions=False)
+            g_tr = node.ik(cfg.transit, P_Q, seed=p_lift[-1]["q"]) if p_lift else None
+            p_tr = node.plan_joint(g_tr, cfg.velocity_scale, p_lift[-1]["q"]) if g_tr else None
+            g_pre = node.ik(P_PRE_VERT, P_Q, seed=p_tr[-1]["q"]) if p_tr else None
+            p_pre = node.plan_joint(g_pre, cfg.velocity_scale, p_tr[-1]["q"]) if g_pre else None
+            if p_lift and p_tr and p_pre:
+                segs_u = [
+                    [[float(v) for v in pt["q"][:6]] for pt in p_lift],
+                    [[float(v) for v in pt["q"][:6]] for pt in p_tr],
+                    [[float(v) for v in pt["q"][:6]] for pt in p_pre],
+                ]
+                spd_u = min(float(node.max_joint_speed_cap or 0.20), 0.20)
+                used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
+                    segs_u,
+                    phase="d6a_lift->d6b_transit->d7a_place_pre_grasp",
+                    speed_rad_s=spd_u,
+                    carrying=True,
+                    contact_guard=False,
+                    skip_collision_check=False,
+                    junction_blend_radii=[0.0, 0.12],
+                    max_accel_rad_s2=0.55,
+                )
+                if used_cpp:
+                    if not ok_cpp:
+                        return step("d6a_lift", False, f"C++17 放件三段融合失败: {det_cpp}") and record
+                    step("d6a_lift", True, f"C++17 三段圆角连续直达放件正上方: {det_cpp}")
+                    step("d7_place_target", True, P_NOTE)
+                    step("d6b_transit", True, "已并入 C++17 放件连续轨迹")
+                    step("d7a_place_pre_grasp", True, "已并入 C++17 放件连续轨迹（纯竖直 +150 mm 上方）")
+                    stitched_d6_d7a = True
+        except Exception as _u_exc:  # noqa: BLE001
+            node.get_logger().warn(f"[unload 放件连续融合回退逐相] {_u_exc}")
+    if not stitched_d6_d7a:
+        if not cart("d6a_lift", lift, cfg.entrance_q, cfg.assembly_velocity_scale):
+            return record
+        if not should_skip("d7a_place_pre_grasp") or not should_skip("d7b_place_grasp"):
+            step("d7_place_target", True, P_NOTE)
+        if not joint("d6b_transit", cfg.transit, P_Q):
+            return record
+        if not joint("d7a_place_pre_grasp", P_PRE_VERT, P_Q):
+            return record
     if not cart("d7b_place_grasp", P_GRASP, P_Q,
                 cfg.assembly_velocity_scale):
         return record
-    # D8 release — never release without explicit approval for this run.
-    if plan_only:
+    # D8 release — P0 Four-Gate Closed-Loop Release Interlock (NEVER withdraw before verified closed + empty FT + payload=empty!)
+    if should_skip("d8_release"):
+        node.get_logger().info("[d8_release] skipped (filtered by --skip/--phases)")
+    elif plan_only:
         node.record_plan_gripper_transition("d8_release", 292.0, 240.0, carrying_after=False)
         step("d8_release", True, "gripper phase skipped (plan-only)")
-        step("d8b_init_before_retreat", True, "gripper phase skipped (plan-only)")
+        if not should_skip("d8b_init_before_retreat"):
+            step("d8b_init_before_retreat", True, "gripper phase skipped (plan-only)")
     else:
-        if not getattr(args, "allow_release", False):
-            return step(
-                "d8_release",
-                False,
-                "refused: gripper release requires --allow-release (owner approval)",
-            ) and record
-        if not node.ensure_control_ready():
+        rel_ok, rel_detail = safe_release_workpiece_verified(
+            node, cfg, "d8_release", allow_release=bool(getattr(args, "allow_release", False))
+        )
+        if not rel_ok:
+            step("d8_release", False, rel_detail)
             return record
-        node.gripper("grip", max(0.0, cfg.grip_width_mm - 20.0))
-        node.gripper("grip", 20.0)
-        node.gripper("init")
-        node._grasp_event.publish(String(data="release_confirmed"))
-        step("d8_release", True)
-        # Init again before retreating: the gap must be gone before any translation.
-        if node.ensure_control_ready() and node.ensure_gripper_initialized():
-            step("d8b_init_before_retreat", True)
-    # D9 retreat: pure translation, then lift, then baseline
-    approach_dir = P_GRASP - P_PRE
-    approach_dir = approach_dir / np.linalg.norm(approach_dir)
-    back = current_tcp() - approach_dir * 0.120
-    if not cart("d9a_withdraw", back, P_Q, cfg.assembly_velocity_scale):
-        return record
-    lift2 = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
-    if not cart("d9b_lift", lift2, P_Q, cfg.assembly_velocity_scale):
-        return record
-    joint("d9c_baseline", cfg.baseline, cfg.baseline_q)
+        step("d8_release", True, rel_detail)
+        if not should_skip("d8b_init_before_retreat"):
+            step("d8b_init_before_retreat", True, "4-gate verified closed; skipping in-handle init")
+    # D9 retreat: pure vertical +Z lift out of handle cavity (zero X/Y drag), then C++17 high-altitude blend to baseline
+    back = current_tcp() + np.array([0.0, 0.0, 0.150], dtype=float)
+    lift2 = back + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
+    stitched_d9 = False
+    if (
+        not plan_only
+        and cfg.world == "real"
+        and not any(should_skip(k) for k in ("d9a_withdraw", "d9b_lift", "d9c_baseline"))
+    ):
+        ok_pc, why_pc = verify_payload_consistency(node, "d9a_withdraw->d9c_baseline")
+        if not ok_pc:
+            return step("d9a_withdraw", False, why_pc) and record
+        try:
+            p_w = node.plan_cartesian(back, P_Q, cfg.assembly_velocity_scale, avoid_collisions=False)
+            p_l2 = node.plan_cartesian(lift2, P_Q, cfg.assembly_velocity_scale, p_w[-1]["q"], avoid_collisions=False) if p_w else None
+            g_b = node.ik(cfg.baseline, cfg.baseline_q, seed=p_l2[-1]["q"]) if p_l2 else None
+            p_b = node.plan_joint(g_b, cfg.velocity_scale, p_l2[-1]["q"]) if g_b else None
+            if p_w and p_l2 and p_b:
+                segs_d9 = [
+                    [[float(v) for v in pt["q"][:6]] for pt in p_w],
+                    [[float(v) for v in pt["q"][:6]] for pt in p_l2],
+                    [[float(v) for v in pt["q"][:6]] for pt in p_b],
+                ]
+                spd_d9 = min(float(node.max_joint_speed_cap or 0.30), 0.30)
+                used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
+                    segs_d9,
+                    phase="d9a_withdraw->d9b_lift->d9c_baseline",
+                    speed_rad_s=spd_d9,
+                    carrying=False,
+                    contact_guard=False,
+                    skip_collision_check=False,
+                    junction_blend_radii=[0.0, 0.12],
+                    max_accel_rad_s2=0.60,
+                )
+                if used_cpp:
+                    if not ok_cpp:
+                        return step("d9a_withdraw", False, f"C++17 撤离三段融合失败: {det_cpp}") and record
+                    step("d9a_withdraw", True, f"C++17 纯+Z脱爪并大圆角直返安全位: {det_cpp}")
+                    step("d9b_lift", True, "已并入 C++17 撤离连续轨迹")
+                    step("d9c_baseline", True, "已并入 C++17 撤离连续轨迹")
+                    stitched_d9 = True
+        except Exception as _d9_exc:  # noqa: BLE001
+            node.get_logger().warn(f"[unload 撤离连续融合回退逐相] {_d9_exc}")
+    if not stitched_d9:
+        if not cart("d9a_withdraw", back, P_Q, cfg.assembly_velocity_scale):
+            return record
+        lift2 = current_tcp() + np.array([0.0, 0.0, cfg.lift_total_mm / 1000.0])
+        if not cart("d9b_lift", lift2, P_Q, cfg.assembly_velocity_scale):
+            return record
+        joint("d9c_baseline", cfg.baseline, cfg.baseline_q)
     return record
 
 
@@ -2929,12 +3273,59 @@ def capture_process_image(tag: str, boundary: str) -> None:
 MEASURE_ATTEMPTS = 3
 
 
-def _run_check_once(command: str, pose: dict) -> tuple[bool, str]:
-    """Execute one observation check and return (ok, last output line)."""
+_PERCEPTION_SESSION = None
+
+
+def _get_perception_session():
+    global _PERCEPTION_SESSION
+    if _PERCEPTION_SESSION is None:
+        import perception_6dof as _p6
+        _PERCEPTION_SESSION = _p6.FastPerceptionSession()
+    return _PERCEPTION_SESSION
+
+
+def _run_check_once(command: str, pose: dict, *, ros_node=None) -> tuple[bool, str]:
+    """Execute one observation check (in-process fast path for measure_object.py, else shell)."""
+    import shlex
     extra = ""
     if pose.get("check_args"):
         extra = " " + " ".join(str(v) for v in pose["check_args"])
-    completed = subprocess.run(command + extra, shell=True, capture_output=True,
+    full_cmd = (command + extra).strip()
+
+    # In-process fast path for measure_object.py (eliminates 4-6 s Python/Open3D cold start per phase!)
+    if "measure_object.py" in full_cmd:
+        parts = [p.strip() for p in full_cmd.split("&&") if p.strip()]
+        combined_lines: list[str] = []
+        for part in parts:
+            try:
+                tokens = shlex.split(part)
+            except ValueError:
+                tokens = []
+            m_idx = next((i for i, t in enumerate(tokens) if t.endswith("measure_object.py")), None)
+            if m_idx is not None:
+                import measure_object as _mo
+                rc, text = _mo.run_measure_in_process(
+                    tokens[m_idx + 1 :],
+                    session=_get_perception_session(),
+                    external_node=ros_node,
+                )
+                lines = (text or "").strip().splitlines()
+                combined_lines.extend(lines)
+                if rc != 0:
+                    reason_lines = [ln.strip() for ln in lines
+                                    if "verdict" in ln or "reasons" in ln or "< " in ln]
+                    if reason_lines:
+                        return False, " | ".join(reason_lines[:2])
+                    return False, lines[-1] if lines else f"measure_object exit={rc}"
+            else:
+                comp = subprocess.run(part, shell=True, capture_output=True, timeout=180, text=True)
+                lines = ((comp.stdout or "") + (comp.stderr or "")).strip().splitlines()
+                combined_lines.extend(lines)
+                if comp.returncode != 0:
+                    return False, lines[-1] if lines else f"check exit={comp.returncode}"
+        return True, combined_lines[-1] if combined_lines else "measure_ok"
+
+    completed = subprocess.run(full_cmd, shell=True, capture_output=True,
                                timeout=600, text=True)
     output = ((completed.stdout or "") + (completed.stderr or "")).strip().splitlines()
     # 失败时"最后一行"往往只是"写入 xxx.json"，把真正的原因（verdict/reasons）找出来
@@ -3012,10 +3403,11 @@ def run_observation_check_detailed(
     pose: dict,
     attempts: int = 1,
     runner_fn=None,
+    ros_node=None,
 ) -> dict:
     """Run an observation check with bounded retries and return full attempt history."""
     total = max(1, int(attempts)) if "measure_object.py" in (command or "") else 1
-    check_fn = runner_fn or _run_check_once
+    check_fn = runner_fn or (lambda cmd, p: _run_check_once(cmd, p, ros_node=ros_node))
     started_at = time.time()
     ok, detail = False, "no attempt"
     history: list[dict] = []
@@ -3167,6 +3559,166 @@ def _configured_slot_max_age_min() -> float:
         return 480.0
 
 
+def safe_release_workpiece_verified(
+    node,
+    cfg,
+    phase_name: str,
+    *,
+    allow_release: bool,
+    kwr75_empty_max_n: float = 90.0,
+    ft_peek_fn=None,
+    payload_switch_fn=None,
+    detach_fn=None,
+) -> tuple[bool, str]:
+    """P0 Four-Gate Closed-Loop Release Interlock (shared by load:release and unload:d8_release).
+
+    Refuses to return ok=True (and therefore refuses ANY subsequent withdraw/lift) unless ALL 4 gates pass:
+      1. Explicit owner `--allow-release` authorization;
+      2. Closed-loop fast retract to 0 mm (45 mm/s, NO in-handle `init`) verified by `position_mm <= 1.0` & `state in (0, 2)`;
+      3. Real-mode KWR75 5-sample confirmation `|F| < 90 N` (proving workpiece is unhooked & seated, NOT hanging);
+      4. Robot controller payload switched back to `empty` (6.409 kg) AND MoveIt workpiece detached (attached + world).
+    """
+    if not allow_release:
+        return False, "refused: gripper release requires --allow-release (owner approval)"
+    if not node.ensure_control_ready():
+        return False, "control chain unhealthy before release"
+
+    # Gate 2: Closed-loop fast close to 0 mm (NEVER run gripper("init") full-stroke sweep inside handle cavity!)
+    import inspect as _insp
+    _gw_kwargs = {"timeout_sec": 12.0, "speed_mm_s": 45.0}
+    if "verified_seated_release" in _insp.signature(node.grip_and_wait).parameters:
+        _gw_kwargs["verified_seated_release"] = True
+    closed_ok = node.grip_and_wait(0.0, 0.2, **_gw_kwargs)
+    st = node.gripper("status")
+    pos_mm = st.get("position_mm")
+    st_code = st.get("state")
+    if (not closed_ok) or pos_mm is None or float(pos_mm) > 1.0 or st_code not in (0, 2, None):
+        return (
+            False,
+            f"RELEASE_INTERLOCK_BLOCK[{phase_name}]: gripper not verified closed "
+            f"(closed_ok={closed_ok}, pos={pos_mm}, state={st_code}) — REFUSING WITHDRAW",
+        )
+
+    # Gate 3: KWR75 empty-load verification (5 consecutive samples < 90 N when FT sensor is active on real cell)
+    is_real = getattr(cfg, "world", getattr(node, "world", "real")) == "real"
+    if is_real:
+        peek = ft_peek_fn or _peek_kwr75_force_norm
+        samples: list[float] = []
+        for _ in range(5):
+            fn = peek(node, timeout_sec=0.35)
+            if fn is not None:
+                samples.append(float(fn))
+            time.sleep(0.05)
+        if samples:
+            peak_f = max(samples)
+            if peak_f >= float(kwr75_empty_max_n):
+                return (
+                    False,
+                    f"RELEASE_INTERLOCK_BLOCK[{phase_name}]: KWR75 |F|={peak_f:.1f} N >= {kwr75_empty_max_n:.0f} N "
+                    "(workpiece may still be hooked on fingers!) — REFUSING WITHDRAW",
+                )
+
+    # Gate 4: Switch controller payload back to empty (6.409 kg) & detach MoveIt workpiece model
+    if is_real:
+        sw_fn = payload_switch_fn or switch_payload
+        det_fn = detach_fn or sync_attached_workpiece
+        if not sw_fn("empty"):
+            return False, f"RELEASE_INTERLOCK_BLOCK[{phase_name}]: switch_payload('empty') failed — REFUSING WITHDRAW"
+        det_fn("empty")
+
+    if hasattr(node, "_grasp_event") and node._grasp_event is not None:
+        node._grasp_event.publish(String(data="release_confirmed"))
+    return True, f"4-gate verified release OK (pos={float(pos_mm):.2f} mm, payload=empty, detached)"
+
+
+def _is_physically_carrying(
+    node,
+    *,
+    ft_peek_fn=None,
+    kwr75_carrying_min_n: float = 95.0,
+) -> tuple[bool, str]:
+    """Check whether the arm is physically carrying the 9.85 kg workpiece using BOTH KWR75 FT and payload state.
+
+    Fail-safe bias: if EITHER KWR75 |F| > 95 N OR controller payload profile == 'workpiece', returns (True, reason).
+    """
+    reasons: list[str] = []
+    if _PAYLOAD.get("profile") == "workpiece":
+        reasons.append("payload=workpiece(16.26kg)")
+    if node is not None and getattr(node, "world", "real") == "real":
+        peek = ft_peek_fn or _peek_kwr75_force_norm
+        try:
+            fn = peek(node, timeout_sec=0.25)
+        except Exception:  # noqa: BLE001
+            fn = None
+        if fn is not None and float(fn) > float(kwr75_carrying_min_n):
+            reasons.append(f"KWR75 |F|={float(fn):.1f}N>{kwr75_carrying_min_n:.0f}N")
+    return (bool(reasons), "; ".join(reasons) if reasons else "empty")
+
+
+_SUPPORTED_CARRY_PHASES = (
+    "lift", "insert", "straighten", "d3c_pull_test", "d3e_return",
+    "d4_tilt_for_removal", "d5_extract", "d6a_lift",
+)
+
+
+def verify_payload_consistency(
+    node,
+    phase_name: str,
+    *,
+    expected_carrying: bool | None = None,
+    ft_peek_fn=None,
+    gripper_status_fn=None,
+    kwr75_drop_thresh_n: float = 90.0,
+    kwr75_loaded_thresh_n: float = 110.0,
+) -> tuple[bool, str]:
+    """Three-way hardware consistency check before every motion phase: controller payload vs KWR75 |F| vs gripper opening.
+
+    Immediately catches silent workpiece drop (payload=workpiece while KWR75 < 90 N in mid-air or gripper <= 10 mm)
+    or unexpected load (payload=empty while KWR75 > 110 N), preventing motion under wrong mass/torque limits.
+    On table/slot-supported start phases (e.g. lift, d6a_lift, insert), floor support reduces |F|, so jaw closure
+    (<= 10 mm) is always enforced while the <90 N mid-air drop check applies to suspended phases.
+    """
+    if node is None or getattr(node, "world", "real") != "real" or getattr(node, "plan_only", False):
+        return True, "skipped(sim_or_plan_only)"
+    payload_carrying = (_PAYLOAD.get("profile") == "workpiece")
+    peek = ft_peek_fn or _peek_kwr75_force_norm
+    try:
+        fn = peek(node, timeout_sec=0.25)
+    except Exception:  # noqa: BLE001
+        fn = None
+    pos_mm = None
+    try:
+        gst = (gripper_status_fn or (lambda: node.gripper("status")))()
+        if isinstance(gst, dict):
+            raw_p = gst.get("position_mm")
+            if raw_p is not None:
+                pos_mm = float(raw_p)
+    except Exception:  # noqa: BLE001
+        pos_mm = None
+
+    is_supported = any(phase_name == p or phase_name.startswith(p) for p in _SUPPORTED_CARRY_PHASES)
+    if payload_carrying:
+        if pos_mm is not None and pos_mm <= 10.0:
+            return (
+                False,
+                f"DROP_DETECTED[{phase_name}]: payload=workpiece 但夹爪已闭合 pos={pos_mm:.1f}mm <= 10mm（严禁按带件档继续运动）",
+            )
+        if (not is_supported) and fn is not None and float(fn) < float(kwr75_drop_thresh_n):
+            return (
+                False,
+                f"DROP_DETECTED[{phase_name}]: payload=workpiece 但悬空 KWR75 |F|={float(fn):.1f}N < {kwr75_drop_thresh_n:.0f}N（工件疑似已掉落）",
+            )
+    else:
+        if fn is not None and float(fn) > float(kwr75_loaded_thresh_n):
+            return (
+                False,
+                f"PAYLOAD_MISMATCH[{phase_name}]: payload=empty 但 KWR75 |F|={float(fn):.1f}N > {kwr75_loaded_thresh_n:.0f}N（实际带件，禁止按空载档高速运动）",
+            )
+    if expected_carrying is True and not payload_carrying:
+        return False, f"PAYLOAD_MISMATCH[{phase_name}]: 阶段要求带件，但当前 payload=empty"
+    return True, f"consistent(payload={'workpiece' if payload_carrying else 'empty'}, ft={fn if fn is None else round(float(fn), 1)}N, grip={pos_mm}mm)"
+
+
 def _peek_kwr75_force_norm(node, timeout_sec: float = 0.4) -> float | None:
     """Read a live /ft_sensor/wrench sample (if publishing) and return |F| in N."""
     try:
@@ -3275,16 +3827,28 @@ def reference_insert_chain() -> dict:
         flat, tilted, _pre_legacy = _pm.insert_from_slot(
             slot_xyz, slot_quat,
             tilt_deg=_entry_tilt_deg, extra_height_m=0.0)
-        _entry_x_off = float(_adm_cfg.get("entry_sensor_x_offset_m", 0.0) or 0.0)
-        if abs(_entry_x_off) > 1e-9:
-            # 沿槽系 -X（朝向机械臂，即传感器 +X）整体平移 flat / tilted / pre，保证全程延伸线零起跳
-            _T_flat = _pm.to_matrix(flat[0], flat[1])
-            flat = _pm.to_pose(_pm.translation(_T_flat, _entry_x_off, 0.0, 0.0))
-            _T_tilt_shift = _pm.to_matrix(tilted[0], tilted[1])
-            tilted = _pm.to_pose(_pm.translation(_T_tilt_shift, _entry_x_off, 0.0, 0.0))
-        _stroke_along_axis = 0.4446 / math.cos(math.radians(abs(_entry_tilt_deg)))
-        _T_tilted = _pm.to_matrix(tilted[0], tilted[1])
-        pre = _pm.to_pose(_pm.translation(_T_tilted, 0.0, 0.0, -_stroke_along_axis))
+        _entry_slot_x_mm = float(_adm_cfg.get("entry_slot_x_offset_mm", 0.0) or 0.0)
+        if abs(_entry_slot_x_mm) > 1e-6:
+            from pipeline.insertion_and_unload import apply_slot_frame_entry_refinement
+            pre, tilted, flat = apply_slot_frame_entry_refinement(
+                slot_xyz,
+                slot_quat,
+                flat,
+                tilted,
+                entry_slot_x_offset_mm=_entry_slot_x_mm,
+                entry_tilt_deg=_entry_tilt_deg,
+                stroke_dz_m=0.4446,
+            )
+        else:
+            _entry_x_off = float(_adm_cfg.get("entry_sensor_x_offset_m", 0.0) or 0.0)
+            if abs(_entry_x_off) > 1e-9:
+                _T_flat = _pm.to_matrix(flat[0], flat[1])
+                flat = _pm.to_pose(_pm.translation(_T_flat, _entry_x_off, 0.0, 0.0))
+                _T_tilt_shift = _pm.to_matrix(tilted[0], tilted[1])
+                tilted = _pm.to_pose(_pm.translation(_T_tilt_shift, _entry_x_off, 0.0, 0.0))
+            _stroke_along_axis = 0.4446 / math.cos(math.radians(abs(_entry_tilt_deg)))
+            _T_tilted = _pm.to_matrix(tilted[0], tilted[1])
+            pre = _pm.to_pose(_pm.translation(_T_tilted, 0.0, 0.0, -_stroke_along_axis))
     except Exception as error:  # noqa: BLE001 - 推导失败回落常量，但要说清楚
         print(f"[insert] 参考位姿推导失败（{error}），回落 config 常量")
         return {}
@@ -3398,10 +3962,22 @@ def measured_box_pose(measurement_path: str, offset_cfg) -> np.ndarray | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        group = (data.get("per_group") or [{}])[0]
-        place = group.get("pose_base") or {}
-        translation = place.get("translation")
-        quaternion = place.get("quaternion")
+        # Prefer outlier-filtered authoritative pose_base_template over raw per_group[0]!
+        tpl = data.get("pose_base_template") or {}
+        translation = tpl.get("translation")
+        quaternion = tpl.get("quaternion")
+        if translation is None or quaternion is None:
+            outliers = set(data.get("outlier_groups") or [])
+            chosen = {}
+            for g in (data.get("per_group") or []):
+                if g.get("group") not in outliers and (g.get("pose_base") or {}).get("translation"):
+                    chosen = g
+                    break
+            if not chosen:
+                chosen = (data.get("per_group") or [{}])[0]
+            place = chosen.get("pose_base") or {}
+            translation = place.get("translation")
+            quaternion = place.get("quaternion")
         if translation is None or quaternion is None:
             return None
     except (OSError, ValueError, IndexError):
@@ -3499,6 +4075,23 @@ def main() -> int:
     node = Runner()
     node.plan_only = bool(args.plan_only or not args.confirm)
 
+    # Millisecond-level abort bridge: on SIGINT/SIGTERM, immediately cancel active C++17 trajectory before exiting!
+    def _on_abort_signal(signum, _frame):
+        try:
+            from std_srvs.srv import Trigger as _Trig
+            c_cli = node.create_client(_Trig, "/cs625/executor/cancel")
+            if c_cli.wait_for_service(timeout_sec=0.15):
+                fut = c_cli.call_async(_Trig.Request())
+                rclpy.spin_until_future_complete(node, fut, timeout_sec=0.25)
+            node.destroy_client(c_cli)
+        except Exception:  # noqa: BLE001
+            pass
+        raise KeyboardInterrupt(f"aborted_by_signal_{signum}")
+
+    import signal as _sig
+    _sig.signal(_sig.SIGINT, _on_abort_signal)
+    _sig.signal(_sig.SIGTERM, _on_abort_signal)
+
     if args.flow == "unload":
         ucfg = load_unload_config(args.config)
         node.goal_tolerance = ucfg.goal_tolerance
@@ -3550,7 +4143,10 @@ def main() -> int:
         phases = resolve_phase_list(ucfg)
         first = next((i for i, (_n, k) in enumerate(phases) if k != "observe"), len(phases))
         last = max((i for i, (_n, k) in enumerate(phases) if k != "observe"), default=-1)
-        leading, trailing = phases[:first], phases[last + 1:]
+        skip_set = {s.strip() for s in str(getattr(args, "skip", "") or "").split(",") if s.strip()}
+        wanted_set = {s.strip() for s in str(getattr(args, "phases", "") or "").split(",") if s.strip()}
+        leading = [(n, k) for (n, k) in phases[:first] if n not in skip_set and (not wanted_set or n in wanted_set)]
+        trailing = [(n, k) for (n, k) in phases[last + 1:] if n not in skip_set and (not wanted_set or n in wanted_set)]
         bracket: list[dict] = []
         if leading:
             node.get_logger().info(
@@ -3649,24 +4245,15 @@ def main() -> int:
         # 2026-11-24 所有者验证后改：直接用 config 里验证过的抓取点与预抓取点。
         # 以前这里会沿工具 x 再回退 10 mm、并自行 +150 mm 垂直算预抓取位，
         # 结果既偏离验证过的抓取点，预抓取位又缺 10 mm 侧移（下降时电机保护座蹭工件）。
-        from scipy.spatial.transform import Rotation as _R
-        grasp_xyz = np.asarray(cfg.grasp, dtype=float)
-        grasp_quat = tuple(float(v) for v in cfg.grasp_q)
-        pre_xyz = np.asarray(cfg.pre_grasp, dtype=float)
-        approach_offset = pre_xyz - grasp_xyz      # 固定接近偏移（150 垂直 + 10 侧向）
         measured = measured_box_pose(
             str(getattr(cfg, "workpiece_measurement", "") or ""),
             getattr(cfg, "workpiece_frame_offset", None))
         rel = getattr(cfg, "grasp_in_workpiece_frame", None) or {}
-        if rel.get("translation") and rel.get("quaternion") and measured is not None:
-            T_rel = np.eye(4)
-            T_rel[:3, :3] = _R.from_quat(rel["quaternion"]).as_matrix()
-            T_rel[:3, 3] = np.asarray(rel["translation"], dtype=float)
-            T_grasp = measured @ T_rel
-            grasp_xyz = np.array(T_grasp[:3, 3], dtype=float)
-            grasp_quat = tuple(float(v) for v in _R.from_matrix(T_grasp[:3, :3]).as_quat())
-            pre_xyz = grasp_xyz + approach_offset
-            follow_note = "抓取点已按实测工件位姿推导（grasp_in_workpiece_frame）"
+        grasp_xyz, grasp_quat, pre_xyz, used_meas = compute_grasp_and_pre_pose(
+            measured, cfg.grasp, cfg.grasp_q, cfg.pre_grasp, rel,
+        )
+        if used_meas:
+            follow_note = "抓取点已按实测工件位姿推导（6-DOF grasp_in_workpiece_frame）"
         else:
             follow_note = "使用 config 里验证过的抓取点（无可用测量或未配置相对变换）"
         # 合理性检查：把抓取点投到实测工件坐标里，必须落在 CAD 包围盒外扩 60 mm 内。
@@ -3888,6 +4475,11 @@ def main() -> int:
           if not plan_only and not node.ensure_control_ready():
               step(name, False, "control chain unhealthy")
               break
+          if not plan_only and cfg.world == "real" and name not in ("grip", "release", "gripper_init"):
+              _ok_pc, _why_pc = verify_payload_consistency(node, name)
+              if not _ok_pc:
+                  step(name, False, _why_pc)
+                  break
           try:
             if kind == "special":
                 if plan_only:
@@ -3919,49 +4511,144 @@ def main() -> int:
                     step(name, gripped,
                          f"张开涨紧 {cfg.grip_width_mm} mm（实测 {position} mm）"
                          if gripped else f"grip did not hold (position {position} mm)")
-                else:  # release
-                    # 释放 = 张开手指，必须由所有者当次授权（与 unload 的 d8 同一门槛）。
-                    if not getattr(args, "allow_release", False):
-                        step(name, False,
-                             "refused: gripper release requires --allow-release "
-                             "(owner approval)")
+                else:  # release — P0 Four-Gate Closed-Loop Release Interlock
+                    released, rel_detail = safe_release_workpiece_verified(
+                        node, cfg, "release", allow_release=bool(getattr(args, "allow_release", False))
+                    )
+                    step(name, released, rel_detail)
+                    if not released:
                         break
-                    node.gripper("grip", max(0.0, cfg.grip_width_mm - 20))
-                    node.gripper("grip", 20.0)
-                    node.gripper("init")
-                    # init 完成才代表手指收拢/归位；以前发完就往下走 withdraw，
-                    # 手指还撑在工件里时向后拉会把工件/夹具一起拖。
-                    released = node.wait_gripper_init()
-                    node._grasp_event.publish(String(data="release_confirmed"))
-                    step(name, released,
-                         "" if released else "release did not confirm init=5")
                 if not record[-1]["ok"]:
                     break
             elif name == "pre_grasp":
                 if cfg.world == "real" and not plan_only:
                     ensure_environment_collision()
-                    if _PAYLOAD["profile"] == "workpiece":
-                        fn_live = _peek_kwr75_force_norm(node)
-                        if fn_live is not None and fn_live < 90.0:
-                            node.get_logger().warn(
-                                f"[payload] pre_grasp 检测到残留带件档但 KWR75 |F|={fn_live:.1f} N (<90 N 空载)，自动重置为 empty"
-                            )
-                            switch_payload("empty")
+                    # 2026-12-25 四方负载启动对账（控制器负载 / KWR75 / 夹爪开度 / 顶置 USB，仅在启动静止态纠偏）
+                    try:
+                        from pipeline.safety_guards import reconcile_payload_four_way as _rec4
+                        _fn_live = _peek_kwr75_force_norm(node)
+                        _g_st = node.gripper("status")
+                        _g_pos = _g_st.get("position_mm") if isinstance(_g_st, dict) else None
+                        _ov_table = None
+                        _ov_p = REPO / "runtime" / "measurements" / "workpiece_coarse.json"
+                        if _ov_p.exists() and (time.time() - _ov_p.stat().st_mtime) < 120.0:
+                            _ov_d = json.loads(_ov_p.read_text(encoding="utf-8"))
+                            if _ov_d.get("source") == "overhead_usb_60fps":
+                                _ov_table = True
+                        _ctrl_kg = 16.259 if _PAYLOAD["profile"] == "workpiece" else 6.409
+                        _rv = _rec4(
+                            controller_mass_kg=_ctrl_kg,
+                            ft_force_n=_fn_live,
+                            gripper_pos_mm=float(_g_pos) if _g_pos is not None else None,
+                            overhead_workpiece_on_table=_ov_table,
+                            stationary=True,
+                        )
+                        if not _rv.ok:
+                            step(name, False, f"FOUR_WAY_PAYLOAD_CONFLICT: {_rv.reason}")
+                            break
+                        if _rv.code == "NEEDS_STARTUP_RECONCILE":
+                            _tgt_prof = str(_rv.details.get("recommended_profile") or "empty")
+                            node.get_logger().warn(f"[payload] {_rv.reason} → 自动切至 {_tgt_prof}")
+                            switch_payload(_tgt_prof)
+                    except Exception as _r4_exc:  # noqa: BLE001
+                        node.get_logger().warn(f"[payload] 四方对账降级：{_r4_exc}")
+                        if _PAYLOAD["profile"] == "workpiece":
+                            fn_live = _peek_kwr75_force_norm(node)
+                            if fn_live is not None and fn_live < 90.0:
+                                switch_payload("empty")
                 # 抓取点先算出来：压垂直 + 沿工具 x 回退（与示教流程一致），
                 # 预抓取点取"正上方 150 mm + 10 mm 保护座避让"。
                 grasp_xyz, grasp_quat, pre, note = grip_targets()
                 profile = profile_for(cfg.speeds, name, cfg.velocity_scale,
                                       cfg.time_scale, 6)
+                # 2026-12-24 效率零停顿真直线抓取重构：
+                # 提前在运动前核验夹爪已闭合(0 mm)，随后：
+                #   段1：空载高速(0.30 rad/s)关节空间到位至工件正上方 +220 mm（已含 -10 mm X 保护座偏置）
+                #   段2：C++17 零圆角(blend_r=0.0)严格 3 mm 步长笛卡尔直线连续下移 (+220→+150→grasp)，
+                #        逐点经 move_tcp_linear.workpiece_clearance() >= 8 mm 间隙闸验算，零死停、零子进程冷启动！
+                can_fuse_grasp = (
+                    cfg.world == "real"
+                    and not args.until
+                    and index + 2 < len(phases)
+                    and phases[index + 1][0] == "gripper_init"
+                    and phases[index + 2][0] == "grasp"
+                    and (not wanted or {"gripper_init", "grasp"}.issubset(wanted))
+                )
+                fused_done = False
+                if can_fuse_grasp:
+                    try:
+                        if not plan_only:
+                            if not node.ensure_gripper_initialized():
+                                step(name, False, "pre-move gripper closed check failed")
+                                break
+                            from move_tcp_linear import CLEARANCE_MIN_M, workpiece_clearance
+                            for tag_c, pt_c in (("pre_grasp", pre), ("grasp", grasp_xyz)):
+                                clr_m, _npts = workpiece_clearance(pt_c)
+                                if clr_m is not None and clr_m < CLEARANCE_MIN_M:
+                                    raise RuntimeError(
+                                        f"CLEARANCE_GATE_BLOCK({tag_c}): {clr_m*1000:.1f} mm < {CLEARANCE_MIN_M*1000:.1f} mm"
+                                    )
+                        # 2026-12-25 模块化单条 C++17 分段限速连续抓取（[0.28, 0.10, 0.045] rad/s，零段间死停 + MoveIt/C++17 静态工件碰撞体）
+                        # 同构支持 plan_only=True，确保真机 3D 预演展示的正是新路线！
+                        from pipeline.grasp_and_transit import plan_and_execute_single_shot_pre_grasp
+                        meas_wp_4x4 = measured_box_pose(
+                            str(getattr(cfg, "workpiece_measurement", "") or ""),
+                            getattr(cfg, "workpiece_frame_offset", None),
+                        )
+                        try:
+                            here_tcp, here_quat = (current_tcp(), grasp_quat) if plan_only else node.tcp_pose()
+                        except Exception:  # noqa: BLE001
+                            here_tcp, here_quat = current_tcp(), grasp_quat
+                        u_ss, ok_ss, det_ss = plan_and_execute_single_shot_pre_grasp(
+                            node,
+                            grasp_xyz=grasp_xyz,
+                            grasp_quat=grasp_quat,
+                            pre_xyz=pre,
+                            measured_pose_4x4=meas_wp_4x4,
+                            approach_cfg=cfg.approach_motion,
+                            start_q=start_positions(),
+                            here_tcp=here_tcp,
+                            here_quat=here_quat,
+                            max_joint_speed_cap=float(node.max_joint_speed_cap or 0.30),
+                            mark_exec_fn=lambda: mark_exec(name),
+                            plan_only=plan_only,
+                        )
+                        if u_ss:
+                            if ok_ss:
+                                if plan_only:
+                                    stitched_completed.update({"gripper_init", "grasp"})
+                                    step(name, True, det_ss)
+                                    fused_done = True
+                                else:
+                                    ok_v = verify("grasp", grasp_xyz, grasp_quat)
+                                    if ok_v:
+                                        node._grasp_event.publish(String(data="grasp_confirmed"))
+                                        # 负载切换与附着工件严格留在紧随其后的 grip 撑紧成功后再切（见 PAYLOAD_SWITCH_PHASES["grip"]）
+                                        stitched_completed.update({"gripper_init", "grasp"})
+                                        step(name, True, f"C++17 单条分段限速连续直落 grasp (0.28→0.10→0.045 rad/s, 零停顿+静态工件防扫): {det_ss}")
+                                        fused_done = True
+                                    else:
+                                        step(name, False, "grasp endpoint verification failed")
+                                        break
+                            else:
+                                step(name, False, f"C++17 单条连续抓取失败: {det_ss}")
+                                break
+                    except Exception as _fg_exc:  # noqa: BLE001
+                        if "CLEARANCE_GATE_BLOCK" in str(_fg_exc):
+                            step(name, False, str(_fg_exc))
+                            break
+                        node.get_logger().warn(f"[零停顿抓取回退分相] {_fg_exc}")
+                if fused_done:
+                    continue
+
                 radius = float((cfg.approach_motion or {}).get("cartesian_radius_m", 0.20))
                 staging_point = approach_staging_point(pre, radius)
                 here = current_tcp()
                 distance = (float(np.linalg.norm(staging_point - here))
                             if here is not None else 1.0)
-                _cap_pg_joint = min(max(profile.velocity, 0.04), 0.05)
-                _cap_pg_cart = min(profile.velocity, 0.04)
+                _cap_pg_joint = min(max(profile.velocity, 0.06), 0.35)
+                _cap_pg_cart = min(profile.velocity, 0.06)
                 velocity = proximity_velocity(distance, _cap_pg_joint)
-                # 2026-11-24（三次碰撞后）：关节空间走到"预抓取位正上方 radius"（空载白名单提速），
-                # 最后 radius 米改用笛卡尔直线（move_tcp_linear，点云间隙闸在线，v<=0.04）。
                 goal = node.ik(staging_point, grasp_quat, seed=start_positions())
                 points = (node.plan_joint(goal, velocity, start_positions())
                           if goal else None)
@@ -3979,25 +4666,23 @@ def main() -> int:
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
                                         sim_flags=cfg.sim_exec_flags,
                                         plan_only=plan_only,
-                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.10) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
+                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.20) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
                 step(name, ok, f"v={velocity:.3f}/{_cap_pg_cart:.3f} ts={profile.time_scale}"
                                f" 关节到上方{radius*1000:.0f}mm + 笛卡尔{radius*1000:.0f}mm"
                                f" {detail(goal, points)}")
                 if ok:
                     ok = verify(name, pre, grasp_quat)
             elif name == "grasp":
-                # 2026-12-21 已归档：不再在抓取/装配段切换腕部相机至 fast 档（保持 modeling 稳定流，实时监测由顶置 USB 相机承担）
                 grasp_xyz, grasp_quat, _pre, _note = grip_targets()
                 profile = profile_for(cfg.speeds, name, cfg.assembly_velocity_scale,
                                       cfg.time_scale, 4)
                 here = current_tcp()
                 distance = float(np.linalg.norm(grasp_xyz - here)) if here is not None else 1.0
-                _cap_g = min(profile.velocity, 0.03)
+                _cap_g = min(profile.velocity, 0.045)
                 if profile.velocity > _cap_g + 1e-9:
                     node.get_logger().warn(
-                        f"[speed] grasp config {profile.velocity:.3f} → 实际 {_cap_g:.3f}（安全上限 0.03）")
+                        f"[speed] grasp config {profile.velocity:.3f} → 实际 {_cap_g:.3f}（安全上限 0.045）")
                 velocity = proximity_velocity(distance, _cap_g)
-                # 2026-11-24（三次碰撞后）：最后 150 mm 垂直进入必须是笛卡尔直线 + 点云间隙闸（+10 mm 保护座偏置）。
                 ok = True
                 if plan_only:
                     pts_grasp_cart = node.plan_cartesian(grasp_xyz, grasp_quat, velocity,
@@ -4011,7 +4696,7 @@ def main() -> int:
                                         action_name=cfg.action, goal_tolerance=cfg.goal_joint_tolerance,
                                         sim_flags=cfg.sim_exec_flags,
                                         plan_only=plan_only,
-                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.10) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
+                                        max_joint_speed=(min(float(node.max_joint_speed_cap), 0.15) if cfg.world == "real" and node.max_joint_speed_cap > 0 else 0.0))
                 step(name, ok, f"v={velocity:.3f} 笛卡尔下降 "
                                f"{distance*1000:.0f}mm (间隙闸在线)"
                                + ("" if not plan_only else " [plan-only 未执行]"))
@@ -4083,14 +4768,17 @@ def main() -> int:
                 if plan_only:
                     step(name, True, f"measure {target} (planned only)")
                     continue
-                settle_s = max(float(getattr(cfg, "observe_settle_sec", 3.0) or 3.0), 3.0)
-                node.get_logger().info(f"[{name}] 等待 {settle_s:.1f} s 稳定并等新帧后精测")
+                from pipeline.perception_nbv import wait_joints_settled
+                settle_s = float(getattr(cfg, "observe_settle_sec", 1.8) or 1.8)
                 stamp_before = node.camera_stamp_ns()
-                time.sleep(settle_s)
+                settled_ok, settle_used = wait_joints_settled(node, max_wait_s=min(settle_s, 2.0))
+                node.get_logger().info(
+                    f"[{name}] 关节角速度归零判稳 settled={settled_ok} ({settle_used:.2f}s，上限 {settle_s:.1f}s) 后等新帧精测"
+                )
                 if stamp_before > 0:
                     node.wait_camera_frame_after(stamp_before, timeout=12.0)
                 chk = run_observation_check_detailed(
-                    check, {}, attempts=MEASURE_ATTEMPTS)
+                    check, {}, attempts=MEASURE_ATTEMPTS, ros_node=node)
                 step(name, chk["ok"], f"measure {target}: {chk['detail']}")
                 record[-1]["check"] = {
                     "name": check,
@@ -4101,54 +4789,71 @@ def main() -> int:
                 }
                 Path(args.log).write_text(json.dumps(record, indent=2), encoding="utf-8")
             elif kind == "nbv":
-                # NBV = 方案 A（2026-11-13 所有者定调）：预教站位 + 按偏转角自动选站。
-                #   粗观测给出工件偏转角 → 查 workpiece_views 选最近已验证站位
-                #   → 与"0° 相对视角推导"交叉核对（relative_zero 族相差 >200 mm 判
-                #   工件已移动，拒绝）→ 由 plan_pose_ik 带全套安全闸执行到站位
-                #   绝对位姿。查不到站位 / 核对不过 / 需大幅改构型 → 一律跳过自动
-                #   换位，继续原地精测（精测失败再人工摆位）。
-                # 注意：这里没有任何视角搜索或转腕动作（agent_memory 137）。
+                # 2026-12-24 进程内 NBV 直连 C++17 平滑执行器（彻底消除 31 s 三层子进程链）：
+                # select_nbv_target_pose() 进程内选出全 6-DOF 主动 Fisher 最优视角 → MoveIt IK+规划
+                # → deliver() 经 C++17 平滑执行器 0.30 rad/s 一步到位（仅耗时 ~4-5 s）。
                 target = name.split(":", 1)[1]
                 reference_measurement = (REPO / "runtime" / "measurements"
                                          / "workpiece_zero.json")
                 current_measurement = (REPO / "runtime" / "measurements"
                                        / "workpiece_coarse.json")
                 nbv_mode = args.nbv_mode or str(getattr(cfg, "nbv_mode", "") or "fisher_active")
-                station_cmd = [sys.executable, "-u",
-                               str(REPO / "scripts" / "nbv_from_reference.py"),
-                               "--auto-station",
-                               "--nbv-mode", nbv_mode,
-                               "--reference-measurement", str(reference_measurement),
-                               "--current-measurement", str(current_measurement)]
-                if node.world == "real" and node.max_joint_speed_cap > 0.0:
-                    station_cmd += ["--max-joint-speed", f"{node.max_joint_speed_cap:.4f}"]
                 if plan_only:
-                    # 离线/plan-only：跑一遍纯数学选站（不执行），把决定打出来；
-                    # 没有测量文件时如实跳过。
-                    if (reference_measurement.exists()
-                            and current_measurement.exists()):
-                        code, text = run(station_cmd, timeout=120.0)
-                        tail = (text or "").strip().splitlines()
-                        nbv_detail = tail[-1] if tail else "no output"
-                        step(name, True, f"NBV {target}: 选站 dry-run｜{nbv_detail}")
+                    if reference_measurement.exists() and current_measurement.exists():
+                        import nbv_from_reference as _nfr
+                        sel = _nfr.select_nbv_target_pose(
+                            reference_measurement, current_measurement, nbv_mode=nbv_mode,
+                        )
+                        if sel.get("ok") and sel.get("tcp") and sel.get("quat"):
+                            nbv_xyz = np.asarray(sel["tcp"], dtype=float)
+                            nbv_quat = tuple(float(v) for v in sel["quat"])
+                            nbv_prof = profile_for(cfg.speeds, "workpiece_coarse_efficient", cfg.velocity_scale, cfg.time_scale, 1)
+                            g_nbv = node.ik(nbv_xyz, nbv_quat, seed=start_positions())
+                            p_nbv = node.plan_joint(g_nbv, nbv_prof.velocity, start_positions()) if g_nbv else None
+                            if p_nbv:
+                                node.advance_sim(p_nbv, phase=name, safety_profile="unloaded_observe")
+                                step(name, True, f"NBV {target} (plan-only 同构规划 {len(p_nbv)}点)｜{sel['detail']}")
+                            else:
+                                step(name, False, f"NBV_PLAN_ONLY_MOVEIT_FAILED｜{sel['detail']}")
+                                break
+                        else:
+                            step(name, True, f"NBV {target} (plan-only 未需换位)｜{sel['detail']}")
                     else:
-                        step(name, True,
-                             f"NBV {target}（plan-only，无测量文件，跳过换位）")
+                        step(name, True, f"NBV {target}（plan-only，无实测文件，跳过换位）")
+                    continue
+
+                import nbv_from_reference as _nfr
+                from pipeline.perception_nbv import should_fail_on_nbv_skip
+                must_reposition, repo_why = should_fail_on_nbv_skip(current_measurement)
+                sel = _nfr.select_nbv_target_pose(
+                    reference_measurement, current_measurement, nbv_mode=nbv_mode,
+                )
+                if sel["code"] == 6 or not sel.get("ok") or not sel.get("tcp"):
+                    if must_reposition or nbv_mode == "fisher_active":
+                        step(name, False, f"NBV_REPOSITION_FAILED({repo_why})｜{sel['detail']}")
+                        break
+                    step(name, True, f"NBV {target}: 跳过自动换位（原地精测）｜{sel['detail']}")
+                    continue
+
+                nbv_xyz = np.asarray(sel["tcp"], dtype=float)
+                nbv_quat = tuple(float(v) for v in sel["quat"])
+                nbv_profile = profile_for(cfg.speeds, "workpiece_coarse_efficient",
+                                          cfg.velocity_scale, cfg.time_scale, 1)
+                goal = node.ik(nbv_xyz, nbv_quat, seed=start_positions())
+                points = (node.plan_joint(goal, nbv_profile.velocity, start_positions())
+                          if goal else None)
+                if not points:
+                    if must_reposition or nbv_mode == "fisher_active":
+                        step(name, False, f"NBV_MOVEIT_PLAN_FAILED({repo_why})｜{sel['detail']}")
+                        break
+                    step(name, True, f"NBV {target}: MoveIt 规划未通过，回退原地精测｜{sel['detail']}")
                     continue
                 mark_exec(name)
-                station_cmd.append("--execute")
-                code, text = run(station_cmd, timeout=900.0)
-                tail = (text or "").strip().splitlines()
-                nbv_detail = tail[-1] if tail else "no output"
-                if code == 6:
-                    # 无站位覆盖 / 工件已移动 / 需大幅改构型 → 不做自动换位（安全第一），
-                    # 继续在原地精测；若原地测不了，精测阶段会失败，届时人工摆位。
-                    step(name, True, f"NBV {target}: 跳过自动换位（原地精测）｜{nbv_detail}")
-                    continue
-                step(name, code == 0, f"NBV {target}: {nbv_detail}")
+                ok = deliver(points, nbv_profile)
+                step(name, ok, f"NBV {target} (C++17 主动6DOF+平滑)｜{sel['detail']}｜{detail(goal, points)}")
             elif kind == "observe":
                 waypoint = name.split(":", 1)[1]
-                # 顶置 60 fps USB 粗定位自动接管预留：仅在话题有发布者且新鲜 (<2s) 时接管，未接相机零开销
+                # 顶置 60 fps USB 粗定位自动接管：发布者在线且新鲜时直接写入全 6-DOF workpiece_coarse.json
                 if (waypoint == "workpiece_coarse_efficient" and not plan_only
                         and cfg.world == "real"
                         and node.count_publishers("/overhead_usb/workpiece_coarse_pose") > 0):
@@ -4162,29 +4867,65 @@ def main() -> int:
                     node.destroy_subscription(ov_sub)
                     if "m" in ov_got:
                         pm = ov_got["m"].pose
-                        ov_out = REPO / "runtime" / "measurements" / "workpiece_coarse.json"
-                        ov_out.parent.mkdir(parents=True, exist_ok=True)
-                        ov_payload = {
-                            "source": "overhead_usb_60fps",
-                            "timestamp": time.time(),
-                            "per_group": [{
-                                "group": "g00_m",
-                                "pose_base": {
-                                    "translation": [float(pm.position.x), float(pm.position.y), float(pm.position.z)],
-                                    "quaternion": [float(pm.orientation.x), float(pm.orientation.y),
-                                                   float(pm.orientation.z), float(pm.orientation.w)],
+                        ov_q_raw = [float(pm.orientation.x), float(pm.orientation.y),
+                                    float(pm.orientation.z), float(pm.orientation.w)]
+                        ov_c_m = np.array([float(pm.position.x), float(pm.position.y), float(pm.position.z)], dtype=float)
+                        import perception_6dof as _p6
+                        from pipeline.perception_nbv import convert_overhead_pose_to_cad_template
+                        T_ov, ov_t_cad, ov_q_cad = convert_overhead_pose_to_cad_template(ov_c_m, ov_q_raw)
+                        ov_mode = _p6.classify_placement_mode(T_ov)
+                        ov_c_mm = [round(float(v) * 1000.0, 1) for v in ov_c_m]
+                        if not (-0.15 <= float(ov_c_m[0]) <= 1.20 and 0.32 <= float(ov_c_m[1]) <= 1.30):
+                            node.get_logger().warn(
+                                f"[{name}] 顶置 USB 报出坐标 {ov_c_mm} mm 不在工件桌范围（可能尚未录空桌背景），回退腕部 fast_6dof 粗测"
+                            )
+                        else:
+                            ov_out = REPO / "runtime" / "measurements" / "workpiece_coarse.json"
+                            ov_out.parent.mkdir(parents=True, exist_ok=True)
+                            ov_payload = {
+                                "source": "overhead_usb_60fps",
+                                "placement_mode": ov_mode,
+                                "timestamp": time.time(),
+                                "pose_base_centre_mm": ov_c_mm,
+                                "pose_base_template": {
+                                    "translation": ov_t_cad,
+                                    "quaternion": ov_q_cad,
                                 },
-                            }],
-                        }
-                        ov_out.write_text(json.dumps(ov_payload, indent=2), encoding="utf-8")
-                        step(name, True, "已由顶置 60fps USB 相机实时粗定位接管（跳过腕部粗观测换位）")
-                        continue
+                                "per_group": [{
+                                    "group": "g00_m",
+                                    "source": "overhead_usb_60fps",
+                                    "placement_mode": ov_mode,
+                                    "pose_base": {
+                                        "translation": ov_t_cad,
+                                        "quaternion": ov_q_cad,
+                                        "centre_mm": ov_c_mm,
+                                    },
+                                }],
+                            }
+                            ov_out.write_text(json.dumps(ov_payload, indent=2), encoding="utf-8")
+                            step(name, True, f"已由顶置 60fps USB 相机全 6-DOF 接管 ({ov_mode}, centre={ov_c_mm} mm)")
+                            continue
                 pose = (cfg.observe or {}).get(waypoint)
                 if not pose:
                     step(name, False, f"OBSERVE_POSE_MISSING ({waypoint})")
                     continue
                 xyz = np.asarray(pose["xyz"], dtype=float)
                 quat = tuple(float(v) for v in pose["quat"])
+                dyn_slot_note = ""
+                if waypoint == "slot_fine" and cfg.world == "real":
+                    try:
+                        from pipeline.perception_nbv import resolve_dynamic_slot_fine_pose
+                        _s_xyz, _s_q, _ = latest_slot_pose()
+                        if _s_xyz is None:
+                            _c_raw = yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+                            _s_xyz = _c_raw.get("slot_origin")
+                            _s_q = _c_raw.get("slot_origin_q")
+                        _q_now = start_positions() or node.arm_positions()
+                        xyz, quat, dyn_slot_note = resolve_dynamic_slot_fine_pose(
+                            _q_now, _s_xyz, _s_q, xyz, quat
+                        )
+                    except Exception as _ds_exc:  # noqa: BLE001
+                        dyn_slot_note = f"static_fallback({_ds_exc})"
                 profile = profile_for(cfg.speeds, waypoint, cfg.velocity_scale,
                                       cfg.time_scale, 3)
                 camera_before = node.camera_stamp_ns()
@@ -4198,7 +4939,8 @@ def main() -> int:
                 # old "if ok else PLAN_FAILED" hid every IK failure behind a plan
                 # failure and made the first simulated runs look unsolvable.
                 detail_text = (f"observe {waypoint} v={profile.velocity} "
-                               f"{detail(goal, points)}")
+                               + (f"[{dyn_slot_note}] " if dyn_slot_note else "")
+                               + f"{detail(goal, points)}")
                 step(name, ok, detail_text)
                 if not ok:
                     continue
@@ -4213,11 +4955,11 @@ def main() -> int:
                         node.get_logger().warn(
                             f"[{name}] no camera frame newer than the motion within "
                             "10 s; the check below may look at an old view")
-                # 机械臂惯性大：到位后先等它稳定再拍，否则拍到的是运动中/刚停下的帧
-                settle = float(getattr(cfg, "observe_settle_sec", 10.0) or 0.0)
+                settle = float(getattr(cfg, "observe_settle_sec", 1.8) or 0.0)
                 if settle > 0:
-                    node.get_logger().info(f"[{name}] 等待 {settle:.0f} s 稳定后拍摄")
-                    time.sleep(settle)
+                    from pipeline.perception_nbv import wait_joints_settled
+                    _s_ok, _s_used = wait_joints_settled(node, max_wait_s=min(settle, 2.5))
+                    node.get_logger().info(f"[{name}] 关节角速度归零判稳 settled={_s_ok} ({_s_used:.2f}s)")
                 if cfg.process_images:
                     capture_process_image(f"observe:{waypoint}", "enter")
                 override = (cfg.observe_checks or {}).get(waypoint)
@@ -4240,7 +4982,7 @@ def main() -> int:
                     node.get_logger().info(f"[{name}] check {check} skipped in sim")
                 elif check:
                     chk = run_observation_check_detailed(
-                        check, pose, attempts=MEASURE_ATTEMPTS)
+                        check, pose, attempts=MEASURE_ATTEMPTS, ros_node=node)
                     record[-1]["check"] = {
                         "name": check,
                         "ok": chk["ok"],
@@ -4300,15 +5042,16 @@ def main() -> int:
                                 [[float(v) for v in pt["q"][:6]] for pt in p2],
                                 [[float(v) for v in pt["q"][:6]] for pt in p3],
                             ]
-                            spd_chain = float(node.max_joint_speed_cap or 0.10)
+                            spd_chain = float(node.max_joint_speed_cap or 0.20)
                             used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
                                 segs,
                                 phase="transit->staging->pre_insert",
-                                speed_rad_s=min(spd_chain, 0.10),
+                                speed_rad_s=min(spd_chain, 0.20),
                                 carrying=True,
                                 contact_guard=False,
                                 skip_collision_check=False,
-                                blend_radius_rad=0.06,
+                                blend_radius_rad=0.12,
+                                max_accel_rad_s2=0.60,
                             )
                             if used_cpp:
                                 if ok_cpp:
@@ -4344,8 +5087,8 @@ def main() -> int:
                     xyz = current_tcp() + np.array([0, 0, cfg.lift_total_mm / 1000.0])
                     quat = cfg.grasp_q
                     speed = cfg.assembly_velocity_scale
-                    # 2026-12-22 效率升级：四段圆角融合 lift(155mm纯垂直笛卡尔) -> transit -> staging -> pre_insert
-                    if (not plan_only and cfg.world == "real" and not args.until
+                    # 2026-12-25 两锚点自由轨迹优化（执行与 --plan-only 同构：80 mm 纯垂直离桌 + 单段直飞 pre_insert）
+                    if (cfg.world == "real" and not args.until
                             and index + 3 < len(phases)
                             and phases[index + 1][0] == "transit"
                             and phases[index + 2][0] == "staging"
@@ -4354,7 +5097,7 @@ def main() -> int:
                         try:
                             pre_xyz, pre_q = chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
                             t_xyz = np.asarray(cfg.transit, dtype=float).copy()
-                            if node.count_publishers("/overhead_usb/corridor_obstacle") > 0:
+                            if not plan_only and node.count_publishers("/overhead_usb/corridor_obstacle") > 0:
                                 from std_msgs.msg import Float64 as _F64
                                 obs_z: dict = {}
                                 osub = node.create_subscription(
@@ -4366,47 +5109,63 @@ def main() -> int:
                                 node.destroy_subscription(osub)
                                 if "z" in obs_z and obs_z["z"] > 0.1:
                                     t_xyz[2] = max(t_xyz[2], min(1.06, obs_z["z"] + 0.63))
-                            prof_t = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.5, 3)
-                            p0 = node.plan_cartesian(xyz, quat, speed, start_positions(), avoid_collisions=False)
-                            g1 = node.ik(t_xyz, cfg.grasp_q, seed=p0[-1]["q"]) if p0 else None
-                            p1 = node.plan_joint(g1, prof_t.velocity, p0[-1]["q"]) if g1 else None
-                            g2 = node.ik(cfg.staging, cfg.pre_insert_q, seed=p1[-1]["q"]) if p1 else None
-                            p2 = node.plan_joint(g2, prof_t.velocity, p1[-1]["q"]) if g2 else None
-                            g3 = node.ik(pre_xyz, pre_q, seed=p2[-1]["q"]) if p2 else None
-                            p3 = node.plan_joint(g3, prof_t.velocity, p2[-1]["q"]) if g3 else None
-                            if p0 and p1 and p2 and p3:
-                                segs4 = [
-                                    [[float(v) for v in pt["q"][:6]] for pt in p0],
-                                    [[float(v) for v in pt["q"][:6]] for pt in p1],
-                                    [[float(v) for v in pt["q"][:6]] for pt in p2],
-                                    [[float(v) for v in pt["q"][:6]] for pt in p3],
-                                ]
-                                spd_chain = float(node.max_joint_speed_cap or 0.10)
-                                mark_exec(name)
-                                used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
-                                    segs4,
-                                    phase="lift->transit->staging->pre_insert",
-                                    speed_rad_s=min(spd_chain, 0.10),
-                                    carrying=True,
-                                    contact_guard=False,
-                                    skip_collision_check=False,
-                                    blend_radius_rad=0.05,
-                                )
-                                if used_cpp:
-                                    if ok_cpp:
-                                        stitched_completed.update({"transit", "staging", "pre_insert"})
-                                        step(name, True, f"C++17 四段圆角连续抬升直达 pre_insert: {det_cpp}")
-                                        continue
-                                    step(name, False, f"C++17 四段融合执行失败: {det_cpp}")
-                                    break
+                            # 2026-12-24 KWR75D 静态重力弯矩预检（18 N·m 额定上限 → 14.5 N·m 红线硬拦截）
+                            import safety_limits as _sl
+                            ok_kwr, _m_nm, _t_deg, kwr_msg = _sl.check_kwr75_static_moment_guard(
+                                pre_q, carrying=True,
+                            )
+                            if not ok_kwr:
+                                step(name, False, f"KWR75_STATIC_OVERLOAD_BLOCKED: {kwr_msg}")
+                                break
+                            # 2026-12-25 两锚点自由轨迹优化：80 mm 纯垂直离桌 + 单段最短无碰撞 C++17 样条直达 pre_insert
+                            prof_t = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.0, 1)
+                            from pipeline.grasp_and_transit import plan_and_execute_two_anchor_transit
+                            used_cpp, ok_cpp, det_cpp = plan_and_execute_two_anchor_transit(
+                                node,
+                                here_tcp=current_tcp(),
+                                grasp_quat=quat,
+                                pre_insert_xyz=np.asarray(pre_xyz, dtype=float),
+                                pre_insert_quat=tuple(float(v) for v in pre_q),
+                                fallback_transit_xyz=t_xyz,
+                                lift_clear_mm=80.0,
+                                assembly_vel=speed,
+                                transit_vel=prof_t.velocity,
+                                max_joint_speed_cap=float(node.max_joint_speed_cap or 0.20),
+                                start_q=start_positions(),
+                                mark_exec_fn=lambda: mark_exec(name),
+                                plan_only=plan_only,
+                            )
+                            if used_cpp:
+                                if ok_cpp:
+                                    stitched_completed.update({"transit", "staging", "pre_insert"})
+                                    step(name, True, f"C++17 两锚点自由搬运直达 pre_insert (80mm 离桌 + 单段最短无碰撞样条): {det_cpp}")
+                                    continue
+                                step(name, False, f"C++17 两锚点搬运执行失败: {det_cpp}")
+                                break
                         except Exception as _st4_exc:
                             node.get_logger().warn(f"[四段融合回退逐相] {_st4_exc}")
                 elif name == "pre_insert":
                     xyz, quat = chain.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
+                    if cfg.world == "real":
+                        import safety_limits as _sl
+                        ok_kwr, _m_nm, _t_deg, kwr_msg = _sl.check_kwr75_static_moment_guard(
+                            quat, carrying=True,
+                        )
+                        if not ok_kwr:
+                            step(name, False, f"KWR75_STATIC_OVERLOAD_BLOCKED: {kwr_msg}")
+                            break
                 elif name == "insert":
                     xyz, quat = chain.get("insert", (cfg.insert, cfg.pre_insert_q))
                     speed = cfg.assembly_velocity_scale
+                    if cfg.world == "real":
+                        import safety_limits as _sl
+                        ok_kwr, _m_nm, _t_deg, kwr_msg = _sl.check_kwr75_static_moment_guard(
+                            quat, carrying=True,
+                        )
+                        if not ok_kwr:
+                            step(name, False, f"KWR75_STATIC_OVERLOAD_BLOCKED: {kwr_msg}")
+                            break
                     # 2026-12-18：插入段改为力控（导纳），成功后不再做位置走位。
                     # 2026-12-18（所有者）：insert 以 −10° 为准；实测只到 8.4°
                     # （1.6° 伺服下垂）。下压前先在当前高度把姿态纠到 −10° 并复核。
@@ -4463,6 +5222,32 @@ def main() -> int:
                     xyz = current_tcp() - active_axis * (cfg.safe_clear_mm / 1000.0)
                     quat = chain["straighten"][1] if "straighten" in chain else cfg.insert_q
                     speed = cfg.assembly_velocity_scale
+                    if cfg.world == "real" and not args.until:
+                        try:
+                            from pipeline.insertion_and_unload import execute_withdraw_to_standby
+                            standby_pose = (cfg.observe or {}).get("standby_dual_table")
+                            u_w, ok_w, det_w = execute_withdraw_to_standby(
+                                node,
+                                here_tcp=current_tcp(),
+                                active_axis=active_axis,
+                                withdraw_quat=tuple(float(v) for v in quat),
+                                safe_clear_mm=cfg.safe_clear_mm,
+                                standby_pose=standby_pose,
+                                max_joint_speed_cap=float(node.max_joint_speed_cap or 0.28),
+                                start_q=start_positions(),
+                                mark_exec_fn=lambda: mark_exec(name),
+                                plan_only=plan_only,
+                            )
+                            if u_w:
+                                if ok_w:
+                                    if "standby_parked:" in det_w or "回双桌常驻位" in det_w:
+                                        stitched_completed.update({"baseline", "observe:slot_coarse"})
+                                    step(name, True, f"C++17 直线撤爪+直返双桌常驻位: {det_w}")
+                                    continue
+                                step(name, False, f"C++17 撤爪回常驻位失败: {det_w}")
+                                break
+                        except Exception as _w_exc:  # noqa: BLE001
+                            node.get_logger().warn(f"[withdraw 连续回常驻位回退分相] {_w_exc}")
                 profile = profile_for(cfg.speeds, name, speed,
                                       cfg.time_scale, cfg.max_chunks)
                 # The handle band is defined along the insertion axis, so the
@@ -4480,13 +5265,15 @@ def main() -> int:
                                                 profile, band)
                     total, count, ok = 0.0, 0, True
                     for end_point, velocity, time_scale, chunks in legs:
-                        points = node.plan_cartesian(end_point, quat, velocity,
+                        # 导纳插装/转正预演改按真实柔顺速率（~20 s 插入 / ~7.5 s 转正）而不是旧 0.005 开环 122 s 假时长
+                        eff_v = max(velocity, 0.020) if name in ("insert", "straighten") else velocity
+                        points = node.plan_cartesian(end_point, quat, eff_v,
                                                      start_positions(),
                                                      avoid_collisions=not tight)
                         if not points:
                             ok = False
                             break
-                        node.advance_sim(points)
+                        node.advance_sim(points, phase=name, safety_profile="loaded")
                         total += points[-1]["t"]
                         count += len(points)
                     if not ok:

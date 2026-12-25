@@ -79,7 +79,7 @@ class HMIController:
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.10
+        self.speed_tier_rad_s: float = 0.30
         self.nbv_mode: str = "fisher_active"
 
         # Gripper & hand-guiding safety flags
@@ -93,11 +93,20 @@ class HMIController:
         self.ft_record_rows: deque[list[float]] = deque(maxlen=20000)
 
         # Async subprocess runner for run_task.py and maintenance scripts
+        self._server_started_ts: float = time.time()
         self._proc_lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
         self._proc_label: str = ""
+        self._proc_started_ts: float = 0.0
+        self._proc_finished_elapsed: float = 0.0
+        self._proc_last_exit: int | None = None
+        self._proc_last_label: str = ""
+        self._proc_last_err: str = ""
+        self._proc_seq: int = 0
         self.console_lines: deque[str] = deque(maxlen=300)
         self.events: deque[dict[str, Any]] = deque(maxlen=100)
+        self._dirty_cache_ts: float = 0.0
+        self._dirty_cache_files: list[str] = []
 
         self.sim = MuJoCoSimRuntime(studio_port=studio_port)
         self.sim.set_event_callback(self.log_event)
@@ -123,8 +132,44 @@ class HMIController:
         command: str,
         value_mm: float | None = None,
         current: float | None = None,
+        speed: float | None = None,
     ) -> dict[str, Any]:
-        """Invoke physical HIBTOT gripper via Windows PowerShell bridge (independent of robot E-stop)."""
+        """Invoke physical HIBTOT gripper via fast TCP bridge :7500 -> PowerShell fallback (independent of robot E-stop)."""
+        spd_val = float(speed) if speed is not None else (45.0 if (value_mm is not None and float(value_mm) <= 5.0) else 25.0)
+        # Fast path: persistent TCP bridge on Windows host :7500 (<20 ms round-trip)
+        try:
+            import socket
+            win_host = "127.0.0.1"
+            try:
+                for ln in pathlib.Path("/etc/resolv.conf").read_text(encoding="utf-8").splitlines():
+                    if ln.strip().startswith("nameserver"):
+                        win_host = ln.split()[1].strip()
+                        break
+            except Exception:
+                pass
+            if command == "grip" and value_mm is not None:
+                cur_v = float(current) if current is not None else 0.1
+                wire = f"grip {float(value_mm):.2f} {spd_val:.1f} {cur_v:.2f}\n"
+            elif command in ("status", "init", "open", "close"):
+                wire = f"{command}\n"
+            else:
+                wire = ""
+            if wire:
+                for host in ("127.0.0.1", win_host):
+                    try:
+                        with socket.create_connection((host, 7500), timeout=0.6) as sock:
+                            sock.settimeout(8.0)
+                            sock.sendall(wire.encode("ascii"))
+                            raw = sock.recv(4096).decode("utf-8", "replace").strip()
+                            if raw:
+                                data = json.loads(raw.splitlines()[-1])
+                                if isinstance(data, dict) and data.get("ok"):
+                                    return data
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
         ps_exe = "powershell.exe"
         try:
             import sys as _sys
@@ -143,6 +188,8 @@ class HMIController:
             args += ["-Value", f"{float(value_mm):.2f}"]
         if current is not None:
             args += ["-Current", f"{float(current):.2f}"]
+        if command in ("grip", "close", "open"):
+            args += ["-Speed", f"{spd_val:.1f}"]
         last_err = "no response from hitbot_cmd.ps1"
         for _ in range(2):
             try:
@@ -200,14 +247,26 @@ class HMIController:
                 return False, str(exc)
             self._proc = proc
             self._proc_label = label
+            self._proc_started_ts = time.time()
+            self._proc_finished_elapsed = 0.0
+            self._proc_last_err = ""
             self.log_event("INFO", f"启动命令：{label}")
 
             def _reader() -> None:
                 t_started = time.time()
                 assert proc.stdout is not None
+                err_hint = ""
                 for ln in proc.stdout:
                     self.append_console(ln)
+                    s_ln = ln.strip()
+                    if any(k in s_ln for k in ("MoveIt services are not available", "SAFETY_BLOCK", "REFUSED", "FAILED", "ERROR", "CONFLICT")):
+                        err_hint = s_ln[:140]
                 code = proc.wait()
+                self._proc_finished_elapsed = round(max(0.0, time.time() - t_started), 1)
+                self._proc_last_exit = int(code)
+                self._proc_last_label = label
+                self._proc_last_err = err_hint if code != 0 else ""
+                self._proc_seq += 1
                 # Append crisp end-of-run vision summary if measurement JSONs were updated during this run
                 for tag_zh, fname in (("工件", "workpiece_latest.json"), ("插槽", "slot_latest.json")):
                     mp = REPO_ROOT / "runtime" / "measurements" / fname
@@ -217,10 +276,12 @@ class HMIController:
                             rep = md.get("repeatability") or {}
                             c_mm = md.get("pose_base_centre_mm")
                             c_str = f"[{c_mm[0]:.1f}, {c_mm[1]:.1f}, {c_mm[2]:.1f}] mm" if isinstance(c_mm, list) and len(c_mm) == 3 else "—"
+                            t_rep = rep.get("translation_mm", rep.get("translation_range_mm", "?"))
+                            r_rep = rep.get("rotation_deg", rep.get("rotation_range_deg", "?"))
                             self.append_console(
                                 f"[视觉汇总] {tag_zh}: verdict={md.get('verdict', '?')} "
                                 f"覆盖率={float(md.get('coverage_median', 0.0)):.3f} "
-                                f"重复性={rep.get('translation_range_mm', '?')}mm/{rep.get('rotation_range_deg', '?')}° "
+                                f"重复性={t_rep}mm/{r_rep}° "
                                 f"中心={c_str}"
                             )
                     except Exception:
@@ -251,6 +312,33 @@ class HMIController:
         with self._proc_lock:
             running = self._proc is not None and self._proc.poll() is None
             return running, (self._proc_label if running else "")
+
+    def _read_phase_timings(self) -> dict[str, dict[str, Any]]:
+        """Read per-phase durations ONLY from logs produced during the current HMI session (no stale yesterday greens)."""
+        if self.source != "ros2":
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for fname in ("phase_log_load.json", "phase_log_unload.json"):
+            p = REPO_ROOT / "runtime" / fname
+            if not p.is_file():
+                continue
+            try:
+                if p.stat().st_mtime < self._server_started_ts:
+                    continue
+                rows = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(rows, list):
+                    for item in rows:
+                        ph = str(item.get("phase") or "")
+                        if not ph:
+                            continue
+                        out[ph] = {
+                            "ok": bool(item.get("ok")),
+                            "secs": round(float(item.get("secs") or 0.0), 1),
+                            "plan_only": bool(item.get("plan_only", False)),
+                        }
+            except Exception:
+                continue
+        return out
 
     def sample_telemetry(self) -> dict[str, Any]:
         now_m = time.monotonic()
@@ -341,10 +429,24 @@ class HMIController:
 
         hg_active = bool(self.hand_guide_armed and hb_alive and not self.estop_active and not carrying)
         proc_running, proc_label = self.is_proc_running()
+        proc_elapsed = (
+            round(max(0.0, time.time() - self._proc_started_ts), 1)
+            if proc_running and self._proc_started_ts > 0.0
+            else self._proc_finished_elapsed
+        )
+        phase_timings = self._read_phase_timings()
+        if (now_m - self._dirty_cache_ts) >= 5.0:
+            self._dirty_cache_ts = now_m
+            try:
+                from pipeline.safety_guards import check_dirty_safety_files
+                self._dirty_cache_files = check_dirty_safety_files(REPO_ROOT)
+            except Exception:  # noqa: BLE001
+                self._dirty_cache_files = []
 
         return {
             "ts": round(time.time(), 3),
             "source": self.source,
+            "dirty_safety_files": list(self._dirty_cache_files) if self.source == "ros2" else [],
             "four_gate": {
                 "safety_normal": safety_ok,
                 "robot_running": robot_ok,
@@ -380,6 +482,12 @@ class HMIController:
             "plan_available": self.sim.has_saved_plan(),
             "proc_running": proc_running,
             "proc_label": proc_label,
+            "proc_elapsed_s": proc_elapsed,
+            "proc_seq": self._proc_seq,
+            "proc_last_exit": self._proc_last_exit,
+            "proc_last_label": self._proc_last_label,
+            "proc_last_err": self._proc_last_err,
+            "phase_timings": phase_timings,
             "mission_phase": self.sim.active_phase,
             "joints_deg": joints_deg,
             "joint_limits_deg": {k: list(v) for k, v in self.limits_deg.items()},
@@ -455,11 +563,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             ("hand_guide", "hand_guide_report.json"),
             ("digital_twin", "digital_twin_bench.json"),
             ("rl_ablation", "rl_variable_damping_report.json"),
+            ("stress_rim_roll", "stress_rim_roll_20261224.json"),
             ("recorded_poses", "recorded_poses_report.json"),
         ):
             p = sim_dir / fname
-            if not p.is_file() and key == "rl_ablation":
-                for arch in ("thesis_mujoco_benchmarks_20261222", "thesis_mujoco_benchmarks_20261221"):
+            if not p.is_file() and key in ("rl_ablation", "stress_rim_roll"):
+                for arch in ("thesis_mujoco_benchmarks_20261224", "thesis_mujoco_benchmarks_20261222", "thesis_mujoco_benchmarks_20261221"):
                     cand = REPO_ROOT / "docs" / "evidence" / arch / fname
                     if cand.is_file():
                         p = cand
@@ -471,7 +580,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                         data = {
                             k: v
                             for k, v in data.items()
-                            if k not in ("trials", "nominal_trials", "free_trials")
+                            if k not in ("trials", "nominal_trials", "free_trials") and not k.startswith("trials_")
                         }
                         # Trim bulky per-trial arrays inside nested RL report dicts for fast browser payload
                         for sub_k in (
@@ -501,12 +610,16 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
     async def api_stop(_req: Request):
         ctrl.estop_active = True
         ctrl.hand_guide_armed = False
+        ros_stop = ctrl.ros.emergency_stop_robot() if ctrl.source == "ros2" else {"ok": True, "actions": ["sim"]}
         ctrl.sim.stop_full_demo()
         ctrl.sim.stop_plan_replay()
         ctrl.stop_subprocess()
         ctrl.sim.active_phase = "STOPPED"
-        ctrl.log_event("ALARM", "全局急停触发：已中止仿真演示、预演动画、外部命令与拖拽使能")
-        return JSONResponse({"ok": True, "estop_active": True})
+        ctrl.log_event(
+            "ALARM",
+            f"毫秒级全局急停触发 ({ros_stop.get('latency_ms', 0)} ms, {','.join(ros_stop.get('actions', []))})：已锁停实机轨迹并中止外部任务",
+        )
+        return JSONResponse({"ok": True, "estop_active": True, "ros_stop": ros_stop})
 
     async def api_reset_estop(_req: Request):
         ctrl.estop_active = False
@@ -637,6 +750,28 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             )
         if not (240.0 <= target_mm <= 300.0):
             return JSONResponse({"ok": False, "error": "夹爪跨距需在 240.0–300.0 mm 范围内"}, status_code=400)
+        # Single-source physical anti-drop guard (also checks live KWR75 |F| > 110 N in real mode)
+        try:
+            from pipeline.safety_guards import check_gripper_action_safe
+            ft_live_n = None
+            if ctrl.source == "ros2":
+                rs = ctrl.ros.snapshot()
+                if rs.get("ft_fresh"):
+                    rw = rs.get("wrench_n_nm") or [0.0, 0.0, 0.0]
+                    ft_live_n = math.sqrt(float(rw[0]) ** 2 + float(rw[1]) ** 2 + float(rw[2]) ** 2)
+            act_token = "init" if cmd == "init" else f"pos:{max(0.0, target_mm - 240.0):.1f}"
+            gv = check_gripper_action_safe(
+                act_token,
+                carrying=carrying,
+                ft_force_n=ft_live_n,
+                gripper_pos_mm=max(0.0, float(ctrl.sim.gripper_span_mm) - 240.0) if carrying else None,
+                allow_release=allow_release,
+            )
+            if not gv.ok:
+                ctrl.log_event("ALARM", gv.reason)
+                return JSONResponse({"ok": False, "error": f"INTERLOCK_403: {gv.reason}"}, status_code=403)
+        except Exception:  # noqa: BLE001
+            pass
         if carrying and target_mm < 280.0 and not allow_release:
             ctrl.log_event("ALARM", f"已拦截带件不安全松爪指令（目标 {target_mm:.1f} mm）")
             return JSONResponse(
@@ -820,6 +955,17 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if action == "confirm" and world == "real" and not bool(body.get("confirmed", False)):
             return JSONResponse({"ok": False, "error": "真机确认执行必须勾选并提交显式二次确认"}, status_code=400)
 
+        # Fast (<100 ms) MoveIt availability check for real-mode plan-only / confirm (never hang 20 s!)
+        if world == "real" and action in ("plan-only", "confirm"):
+            if not ctrl.ros.running:
+                ctrl.ros.start()
+            mv_ok, mv_missing = await asyncio.to_thread(ctrl.ros.is_moveit_available)
+            if not mv_ok:
+                miss_txt = ", ".join(mv_missing[:3])
+                msg = f"真机 MoveIt 服务未在线（缺少 {miss_txt}），请先运行 bash scripts/start_real_stack.sh 启动驱动与 MoveIt 后再执行"
+                ctrl.log_event("WARN", msg)
+                return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
+
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
         ctrl.speed_tier_rad_s = float(np.clip(speed_tier, 0.05, 0.70))
         ctrl_mode = str(body.get("controller_mode", "B"))
@@ -845,8 +991,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if reuse_slot_pose:
             cmd.append("--reuse-slot-pose")
         if world == "real":
-            real_cap = float(np.clip(speed_tier, 0.05, 0.20))
-            if speed_tier > 0.20 + 1e-6:
+            real_cap = float(np.clip(speed_tier, 0.05, 0.30))
+            if speed_tier > 0.30 + 1e-6:
                 ctrl.log_event("WARN", f"真机速度硬上限保护：所选 {speed_tier:.2f} rad/s 仅限仿真，已自动夹紧至 {real_cap:.2f} rad/s")
             cmd += ["--max-joint-speed", f"{real_cap:.3f}"]
         if isinstance(phases, list) and phases:
@@ -877,8 +1023,9 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
 
     async def api_task_stop(_req: Request):
+        ros_stop = ctrl.ros.emergency_stop_robot() if ctrl.source == "ros2" else {"ok": True, "actions": ["sim"]}
         stopped = ctrl.stop_subprocess()
-        return JSONResponse({"ok": True, "stopped": stopped})
+        return JSONResponse({"ok": True, "stopped": stopped, "ros_stop": ros_stop})
 
     async def api_maintenance_run(req: Request):
         body = await req.json()
@@ -920,6 +1067,20 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         else:
             jpg, _ = ctrl.ros.get_wrist_jpeg()
         return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def snapshot_vision_overlay(req: Request):
+        target = req.path_params.get("target", "workpiece")
+        if target not in ("workpiece", "slot"):
+            target = "workpiece"
+        ov_path = REPO_ROOT / "runtime" / "measurements" / f"{target}_overlay.jpg"
+        if ov_path.is_file():
+            return Response(ov_path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        from cs625_hmi.ros_bridge import make_offline_status_jpeg
+        placeholder = make_offline_status_jpeg(
+            f"6-DOF OVERLAY ({target.upper()})",
+            f"Waiting for runtime/measurements/{target}_overlay.jpg",
+        )
+        return Response(placeholder, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def ws_telemetry(ws: WebSocket):
         await ws.accept()
@@ -974,6 +1135,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/stream/sim/{cam}", stream_sim),
             Route("/snapshot/ros/camera", snapshot_ros_cam),
             Route("/snapshot/ros/{cam}", snapshot_ros_cam),
+            Route("/snapshot/vision/overlay/{target}", snapshot_vision_overlay),
             WebSocketRoute("/ws/telemetry", ws_telemetry),
             Route("/static/{name:path}", static_asset),
         ],

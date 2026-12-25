@@ -166,13 +166,13 @@ class PivotAdmittanceParams:
     straighten_duration_s: float = 2.20   # sim default 2.2 s; real hardware overrides to >= 12.0 s (0.83 deg/s)
     # 6-DOF admittance parameters (24-core real-lag optimized B; K_z = 0 strictly preserved!)
     M_xyz: tuple[float, float, float] = (8.0, 8.0, 10.0)
-    B_xyz: tuple[float, float, float] = (663.9, 494.5, 726.9)
+    B_xyz: tuple[float, float, float] = (820.0, 1250.0, 726.9)
     K_xyz: tuple[float, float, float] = (19.5, 19.5, 0.0)     # K_z = 0!
     k_lat_zero: bool = False              # Ablation switch: set K_x = K_y = 0
     M_rx: float = 3.0
-    B_rx: float = 165.0
-    K_rx: float = 3.0
-    max_corr_rx_deg: float = 2.0          # +-2.0 deg low-stiffness roll leveling (keeps bottom roller axle horizontal!)
+    B_rx: float = 200.0
+    K_rx: float = 1.5
+    max_corr_rx_deg: float = 3.5          # +-3.5 deg overdamped roll leveling (lag-stable at 220ms + 32Hz, absorbs +-2.5 deg skew!)
     M_ry: float = 0.45
     B_ry: float = 34.9
     K_ry: float = 7.2
@@ -185,21 +185,24 @@ class PivotAdmittanceParams:
     deadband_m_nm: float = 0.25
     max_corr_x_m: float = 0.0140          # +14.0 mm max +X compliance (absorbs +-5.5 mm + slot pitch bottom shift!)
     max_corr_x_neg_m: float = 0.0180      # -18.0 mm max -X away from vertical back wall during tilted descent
-    max_corr_y_m: float = 0.0140          # +-14.0 mm passive Y compliance (absorbs +-7 mm rim offset + +-1.5 deg roll shift!)
+    max_corr_y_m: float = 0.0260          # +-26.0 mm passive Y compliance (absorbs +-8 mm rim offset + 445*sin(2.5 deg)=19.4 mm roll shift!)
     max_corr_ry_deg: float = 5.0          # +-5.0 deg angular compliance around progressive schedule
     max_corr_rz_deg: float = 1.8          # +-1.8 deg critically-damped yaw alignment so dual rollers stay symmetric!
-    # Entry top-rim collision avoidance & lateral search (RIM_SEARCH; reproduces 182245 top-rim impact recovery!)
+    # Entry top-rim collision avoidance & lateral search (RIM_SEARCH; dual-channel Fz + Fy/Mx early warning!)
     rim_search_enabled: bool = True
-    rim_search_max_depth_m: float = 0.145  # covers Y rim impacts (25-75 mm) and X front/back rim impacts (120-145 mm)
-    rim_search_fz_trigger_n: float = 10.0  # 2 consecutive cycles > 10 N triggers immediate 4 mm lift-off & lateral shift
-    rim_search_lift_m: float = 0.0040      # 4 mm upward unload
-    rim_search_step_m: float = 0.0020      # 2 mm lateral search step per attempt
+    rim_search_max_depth_m: float = 0.185  # covers top-rim Y impacts (25-75 mm) and upper-roller entry (120-185 mm)
+    rim_search_fz_trigger_n: float = 8.5   # 2 consecutive cycles > 8.5 N triggers immediate lift-off & lateral shift
+    rim_search_fy_trigger_n: float = 9.0   # coupled lateral rim-wedge early trigger (with |Mx| > rim_search_mx_trigger_nm)
+    rim_search_mx_trigger_nm: float = 2.2
+    rim_search_min_depth_m: float = 0.020  # ignore <20 mm mid-air startup acceleration inertia (2026-12-24 real fix)
+    rim_search_lift_m: float = 0.0050      # 5 mm upward unload (roll frozen)
+    rim_search_step_m: float = 0.0025      # 2.5 mm lateral search step per attempt
     rim_search_max_x_m: float = 0.0100     # +-10 mm cumulative X rim search cap
-    rim_search_max_y_m: float = 0.0080     # +-8 mm cumulative Y rim search cap
-    rim_search_max_attempts: int = 4       # max 4 search retries before safe JAM_ABORT
-    # Anti-single-corner bottom leveling gate (holds STRAIGHTEN while one roller hits floor early with |Mx| > 3.5 Nm)
-    bottom_level_mx_threshold_nm: float = 3.5
-    bottom_level_mx_release_nm: float = 3.0
+    rim_search_max_y_m: float = 0.0100     # +-10 mm cumulative Y rim search cap (absorbs +-8 mm vision Y error!)
+    rim_search_max_attempts: int = 5       # max 5 search retries before safe JAM_ABORT
+    # Anti-single-corner bottom leveling gate (holds STRAIGHTEN while one roller hits floor early with |Mx| > 2.5 Nm)
+    bottom_level_mx_threshold_nm: float = 2.5
+    bottom_level_mx_release_nm: float = 2.0
     bottom_level_max_s: float = 2.0
     bottom_search_feed_m_s: float = 0.0055  # gentle tactile floor search speed (>= 425 mm, lag-safe on rigid Al!)
     # Calibrated KWR75D soft relief thresholds (below 18 N·m linear rating / 22 N·m hard guard):
@@ -207,12 +210,12 @@ class PivotAdmittanceParams:
     soft_relief_dm_nm: float = 6.5        # pause entry feed when |dM_ext| > 6.5 N·m
     soft_relief_m_raw_nm: float = 17.5    # pause entry feed when |M_raw| > 17.5 N·m
     # Force thresholds & safety guards
-    bottom_fz_trigger_n: float = 13.0     # upward floor reaction threshold (signed +Fz in slot frame)
-    bottom_depth_min_m: float = 0.432     # excludes mid-channel wall friction (~407 mm) while covering +6 mm raised floor
+    bottom_fz_trigger_n: float = 15.5     # upward floor reaction threshold (signed +Fz in slot frame; rejects mid-channel friction)
+    bottom_depth_min_m: float = 0.438     # within 6.6 mm of 444.6 mm physical floor (rejects early 432-437 mm roller-pocket hits)
     max_search_depth_m: float = 0.4536    # allows autonomous tactile bottom search down to -5 mm deeper floor!
     fz_seat_target_n: float = 8.0         # gentle Z-axis seating preload maintained during BOTTOM/Y_RELIEF/STRAIGHTEN
     max_corr_z_up_m: float = 0.0080       # max upward Z relief (+8 mm) while rotating on rigid aluminum floor
-    max_corr_z_down_m: float = 0.0040     # max downward Z settle (-4 mm) to keep flat bottom seated
+    max_corr_z_down_m: float = 0.0080     # max downward Z settle (-8 mm) to tolerate +-4.7 mm slot_origin Z shift
     y_relief_trigger_fy_n: float = 6.0
     y_relief_step_m: float = 0.001        # owner rule #6: 1 mm/step, +-2 mm max
     y_relief_max_m: float = 0.002
@@ -417,6 +420,7 @@ class PivotAdmittanceController:
         vision_confidence: float = 0.9,
         raw_moment_norm_nm: float | None = None,
         pause_feed: bool = False,
+        feed_throttle: float = 1.0,
     ) -> AdmittanceStepOutput:
         """Advance piecewise admittance one control cycle."""
         # 1. Transform external contact force into slot frame & transport torque to pivot!
@@ -557,16 +561,16 @@ class PivotAdmittanceController:
         else:
             f_net_x = blend * fx - K_x * self.e_xyz[0]
             f_net_y = blend * fy - K_y * self.e_xyz[1]
-            # Deep roller-seat shelf escape (d in [360, bottom_depth_min_m)): if a tilted lower side rib lands flat on
-            # top of slot_groove_left/right_seat (z=-425.8 mm), Fy is near zero while Fz>9 N & |Mx|>1.2 N*m ->
-            # guide Y gently along -sign(Mx) off the flat shelf so the workpiece drops cleanly to the floor!
+            # Deep roller-seat shelf escape (d in [360, bottom_depth_min_m)): only nudge Y off a flat shelf
+            # when lateral wall force |Fy| is low (<12 N), so we never shove a rolled workpiece into the opposite wall!
             if (
                 self.p.rim_search_enabled
                 and 0.360 <= self.depth_m < self.p.bottom_depth_min_m
                 and float(f_slot[2]) > 9.0
-                and abs(float(m_slot[0])) > 1.2
+                and abs(float(m_slot[0])) > 1.8
+                and abs(float(f_slot[1])) < 12.0
             ):
-                f_net_y += -math.copysign(min(0.75 * float(f_slot[2]), 16.0), float(m_slot[0]))
+                f_net_y += -math.copysign(min(0.45 * float(f_slot[2]), 10.0), float(m_slot[0]))
             self.v_xyz[0] = (self.v_xyz[0] + (f_net_x / M_x) * dt) / (1.0 + (B_x / M_x) * dt)
             self.v_xyz[1] = (self.v_xyz[1] + (f_net_y / M_y) * dt) / (1.0 + (B_y / M_y) * dt)
             self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.05, 0.05))
@@ -576,21 +580,22 @@ class PivotAdmittanceController:
 
         # Full 3-axis rotational admittance around bottom dual-roller axle:
         #   - Rx (roll around slot X): independent alpha_rx low-stiffness leveling keeping dual-roller axle horizontal!
-        #     Frozen during RIM_SEARCH & any above-floor horizontal shelf impact (depth < bottom_depth_min_m & Fz > 6.5 N)
-        #     so flat top-rim or roller-seat shelf Mx never tips the workpiece sideways into the opposite wall!
+        #     Frozen ONLY during RIM_SEARCH & top-rim entry impacts (depth < rim_search_max_depth_m & Fz > 6.5 N)
+        #     so flat top-rim Mx never tips the workpiece crookedly into the mouth; once inside the slot
+        #     (depth >= rim_search_max_depth_m), Mx is a true restoring torque and MUST actively level roll!
         #   - Ry (pitch around roller axle): aligns workpiece tilt smoothly with side wedge groove slope!
         #   - Rz (yaw around vertical axis): independent alpha_rz heavy damping preventing deep-slot ping-pong!
         if self.state != ContactState.RIM_SEARCH:
-            above_floor_shelf_guard = (
+            top_rim_tip_guard = (
                 self.p.rim_search_enabled
-                and self.depth_m < self.p.bottom_depth_min_m
+                and self.depth_m < self.p.rim_search_max_depth_m
                 and float(f_slot[2]) > 6.5
             )
-            if above_floor_shelf_guard:
+            if top_rim_tip_guard:
                 self.v_rx = 0.0
             else:
                 rx_damp_mult = 1.6 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 1.0
-                rx_v_cap = 0.035 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 0.06
+                rx_v_cap = 0.030 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 0.045
                 B_rx = self.p.B_rx * a_rx * rx_damp_mult
                 m_net_rx = blend * mx - self.p.K_rx * self.e_rx
                 self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -rx_v_cap, rx_v_cap))
@@ -616,9 +621,12 @@ class PivotAdmittanceController:
         # Regulates upward floor reaction f_slot[2] smoothly around fz_seat_target_n (~8 N), so rotating -1.5 -> 0 deg
         # NEVER crushes an unknown-height rigid floor (zero overforce spikes!) AND settles flush onto the true floor!
         def _step_axial_floor_relief() -> None:
-            fz_err = self._deadband(float(f_slot[2]) - self.p.fz_seat_target_n, 2.5)
+            in_str = self.state in (ContactState.STRAIGHTEN, ContactState.SEATED)
+            db_z = 4.0 if in_str else 2.5
+            fz_err = self._deadband(float(f_slot[2]) - self.p.fz_seat_target_n, db_z)
             vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
-            self.v_xyz[2] = float(np.clip(vz_next, -0.008, 0.018))
+            lo_vz, hi_vz = (-0.002, 0.005) if in_str else (-0.004, 0.010)
+            self.v_xyz[2] = float(np.clip(vz_next, lo_vz, hi_vz))
             self.e_xyz[2] = float(
                 np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
             )
@@ -653,15 +661,21 @@ class PivotAdmittanceController:
             if self.depth_m < self.p.rim_search_max_depth_m and fz_up_signed < 4.5:
                 self._pre_rim_e_rx = self.e_rx
 
-            # Entry top-rim impact detection (reproduces 182245 top-rim hit at 64.5 mm & dy +-7 mm in MuJoCo!)
+            # Dual-channel entry top-rim impact & lateral wedging detection (covers +-8 mm vision Y error!)
             rim_triggered = False
+            rim_fz_hit = fz_up_signed > self.p.rim_search_fz_trigger_n
+            rim_lat_hit = (
+                abs(float(f_slot[1])) > self.p.rim_search_fy_trigger_n
+                and abs(float(m_slot[0])) > self.p.rim_search_mx_trigger_nm
+            )
             if (
                 self.p.rim_search_enabled
+                and self.depth_m >= self.p.rim_search_min_depth_m
                 and self.depth_m < self.p.rim_search_max_depth_m
-                and fz_up_signed > self.p.rim_search_fz_trigger_n
+                and (rim_fz_hit or rim_lat_hit)
             ):
-                self._rim_hit_hold += 1
-                if self._rim_hit_hold >= 2:
+                self._rim_hit_hold += 2 if rim_fz_hit else 1
+                if self._rim_hit_hold >= 3:
                     self._rim_hit_hold = 0
                     if self._rim_search_attempts >= self.p.rim_search_max_attempts:
                         self.state = ContactState.JAM_ABORT
@@ -726,15 +740,15 @@ class PivotAdmittanceController:
                 else:
                     self.state = ContactState.WEDGE_SLIDE
 
-                # Autonomous tactile bottom discovery (NO hardcoded nominal floor depth!):
+                # Autonomous tactile bottom discovery (sustained floor reaction + depth dual gate — never rotate in mid-air!):
                 tactile_floor_hit = self.depth_m >= self.p.bottom_depth_min_m and fz_up_signed >= self.p.bottom_fz_trigger_n
-                tactile_pocket_hit = self.depth_m >= (self.p.bottom_depth_min_m + 0.004) and fz_up_signed >= 10.5 and abs(float(f_slot[0])) >= 5.0
+                tactile_pocket_hit = self.depth_m >= (self.p.bottom_depth_min_m + 0.004) and fz_up_signed >= 12.5 and abs(float(f_slot[0])) >= 5.0
                 tactile_hit = tactile_floor_hit or tactile_pocket_hit
                 if tactile_hit or self.depth_m >= self.p.max_search_depth_m - 0.0005:
                     self._bottom_hold_steps += 1
                     if fz_up_signed > self.p.fz_seat_target_n + 4.0:
                         _step_axial_floor_relief()
-                    if self._bottom_hold_steps >= 3 or self.depth_m >= self.p.max_search_depth_m - 0.0005:
+                    if self._bottom_hold_steps >= 6 or self.depth_m >= self.p.max_search_depth_m - 0.0005:
                         self.state = ContactState.BOTTOM_CONTACT
                         self.discovered_bottom_depth_m = float(self.depth_m - self.e_xyz[2])
                         self._bottom_hold_steps = 0
@@ -745,22 +759,20 @@ class PivotAdmittanceController:
                     self._bottom_hold_steps = 0
                     f_res = max(0.0, fz_up_signed - self.p.desired_fz_n)
                     ext_m_mag = float(np.linalg.norm(ext_wrench_sensor[3:]))
-                    if (
-                        self.p.air_feed_m_s > 0.0
-                        and self.depth_m < self.p.air_lead_depth_m
-                        and f_mag < 4.0
-                        and ext_m_mag < self.p.contact_slow_moment_nm
-                    ):
-                        target_base_feed = self.p.air_feed_m_s * min(beta_feed, 1.0)
-                    elif (
-                        self.p.slot_cruise_feed_m_s > 0.0
-                        and self.depth_m < self.p.deep_slow_depth_m
-                        and f_mag < self.p.contact_slow_force_n
-                        and ext_m_mag < self.p.contact_slow_moment_nm
-                    ):
-                        target_base_feed = self.p.slot_cruise_feed_m_s * min(beta_feed, 1.15)
+                    # Smooth continuous force/moment-speed curve (zero cliff, decays cleanly to
+                    # nominal_feed by 5.0 N / 1.5 N*m so extreme roll/rim impacts never build momentum!)
+                    f_blend = float(np.clip(1.0 - max(0.0, f_mag - 2.0) / 3.0, 0.0, 1.0))
+                    m_blend = float(np.clip(1.0 - max(0.0, ext_m_mag - 0.5) / 1.0, 0.0, 1.0))
+                    free_blend = f_blend * m_blend
+                    nom_f = self.p.nominal_feed_m_s * beta_feed
+                    if self.p.air_feed_m_s > 0.0 and self.depth_m < self.p.air_lead_depth_m:
+                        hi_air = self.p.air_feed_m_s * min(beta_feed, 1.0)
+                        target_base_feed = nom_f + free_blend * max(0.0, hi_air - nom_f)
+                    elif self.p.slot_cruise_feed_m_s > 0.0 and self.depth_m < self.p.deep_slow_depth_m:
+                        hi_cruise = self.p.slot_cruise_feed_m_s * min(beta_feed, 1.15)
+                        target_base_feed = nom_f + free_blend * max(0.0, hi_cruise - nom_f)
                     else:
-                        target_base_feed = self.p.nominal_feed_m_s * beta_feed
+                        target_base_feed = nom_f
                     if self.p.air_feed_m_s > 0.0 or self.p.slot_cruise_feed_m_s > 0.0:
                         if target_base_feed < self._smooth_base_feed:
                             max_dec = max(0.06, 3.0 * self.p.max_feed_accel_m_s2) * dt
@@ -773,22 +785,28 @@ class PivotAdmittanceController:
                         base_feed = target_base_feed
                     if self.depth_m < self._rim_slow_until_depth:
                         base_feed = min(base_feed, 0.004)
-                    if self.depth_m >= self.p.bottom_depth_min_m - 0.007:
+                    if self.depth_m >= self.p.bottom_depth_min_m - 0.012:
                         base_feed = min(base_feed, float(self.p.bottom_search_feed_m_s) * min(beta_feed, 1.15))
-                    elif self.depth_m >= self.p.bottom_depth_min_m - 0.020:
+                    elif self.depth_m >= self.p.bottom_depth_min_m - 0.028:
                         base_feed = min(base_feed, max(0.010, 2.0 * float(self.p.bottom_search_feed_m_s)) * min(beta_feed, 1.15))
                     denom = max(12.0, 22.0 / max(a_z, 0.5))
-                    feed = 0.0 if pause_feed else base_feed * max(0.05, 1.0 - f_res / denom)
+                    eff_throttle = 0.0 if pause_feed else float(np.clip(feed_throttle, 0.0, 1.0))
+                    feed = eff_throttle * base_feed * max(0.05, 1.0 - f_res / denom)
                     raw_m_high = raw_moment_norm_nm is not None and float(raw_moment_norm_nm) > self.p.soft_relief_m_raw_nm
                     if self.depth_m < self.p.bottom_depth_min_m:
+                        f_lat = max(abs(float(f_slot[0])), abs(float(f_slot[1])))
                         if f_mag > 6.0:
                             feed *= max(0.22, 1.0 - (f_mag - 6.0) / 18.0)
-                        if abs(float(f_slot[0])) > 30.0 or ext_m_mag > self.p.soft_relief_dm_nm + 2.0 or (raw_m_high and ext_m_mag > 4.5):
+                        if f_lat > 30.0 or ext_m_mag > self.p.soft_relief_dm_nm + 2.0 or (raw_m_high and ext_m_mag > 4.5):
                             feed = -0.0025
-                        elif abs(float(f_slot[0])) > self.p.soft_relief_fx_n or ext_m_mag > self.p.soft_relief_dm_nm:
+                        elif f_lat > self.p.soft_relief_fx_n or ext_m_mag > self.p.soft_relief_dm_nm:
                             feed = 0.0
-                        elif abs(float(f_slot[0])) > 10.0:
-                            feed *= max(0.30, 1.0 - (abs(float(f_slot[0])) - 10.0) / 18.0)
+                        elif self.depth_m >= 0.360 and fz_up_signed > 12.0 and abs(float(m_slot[0])) > 2.5:
+                            # Single-corner early roller-seat/floor hit under heavy roll skew: pause feed while
+                            # overdamped e_rx smoothly levels the dual-roller axle horizontally!
+                            feed = -0.0015 if fz_up_signed > 18.0 else 0.0
+                        elif f_lat > 10.0:
+                            feed *= max(0.30, 1.0 - (f_lat - 10.0) / 18.0)
                     if fz_up_signed > 20.0 and self.depth_m < self.p.bottom_depth_min_m:
                         feed = -0.006
                     self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.max_search_depth_m))
@@ -823,7 +841,20 @@ class PivotAdmittanceController:
                 self._bottom_hold_steps = 0
                 self._bottom_settle_steps = 0
                 self.state = ContactState.WEDGE_SLIDE
-            elif self._bottom_settle_steps >= 3 and fz_up_signed < 24.0:
+            elif (
+                self._bottom_settle_steps >= 4
+                and fz_up_signed < 4.0
+                and self.depth_m < self.p.stroke_m - 0.0015
+            ):
+                # False mid-channel/roller bump (no sustained upward floor reaction yet) -> resume gentle floor search!
+                self._bottom_hold_steps = 0
+                self._bottom_settle_steps = 0
+                self.state = ContactState.WEDGE_SLIDE
+            elif (
+                self._bottom_settle_steps >= 8
+                and fz_up_signed < 24.0
+                and (fz_up_signed >= 5.0 or self.depth_m >= self.p.max_search_depth_m - 0.001)
+            ):
                 if abs(f_slot[1]) > self.p.y_relief_trigger_fy_n:
                     self.state = ContactState.Y_RELIEF
                     self._y_relief_dir = math.copysign(1.0, float(f_slot[1]))
@@ -832,7 +863,7 @@ class PivotAdmittanceController:
                     self.state = ContactState.STRAIGHTEN
                     self._straighten_progress = 0.0
                     self._tilt_at_straighten_start = self.tilt_deg
-            elif self._bottom_settle_steps >= 15 and (mx_abs <= self.p.bottom_level_mx_threshold_nm or self._bottom_level_elapsed_s >= self.p.bottom_level_max_s):
+            elif self._bottom_settle_steps >= 18 and (mx_abs <= self.p.bottom_level_mx_threshold_nm or self._bottom_level_elapsed_s >= self.p.bottom_level_max_s):
                 self.state = ContactState.STRAIGHTEN
                 self._straighten_progress = 0.0
                 self._tilt_at_straighten_start = self.tilt_deg
@@ -870,7 +901,13 @@ class PivotAdmittanceController:
             if self._straighten_progress < 1.0 and self._back_flush_steps < 4:
                 str_dur = max(1.0, float(self.p.straighten_duration_s))
                 rate = (1.0 / str_dur) * float(np.clip(beta_feed, 0.65, 1.25))
-                if abs(my) > 4.0 or abs(float(f_slot[0])) > 12.0 or fz_up_signed > 22.0:
+                if (
+                    abs(my) > 4.0
+                    or abs(float(m_slot[0])) > 4.5
+                    or abs(float(f_slot[0])) > 12.0
+                    or abs(float(f_slot[1])) > 12.0
+                    or fz_up_signed > 22.0
+                ):
                     rate *= 0.35
                 self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
                 s = self._straighten_progress

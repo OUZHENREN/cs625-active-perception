@@ -135,14 +135,36 @@ def row_passes_early_stop(row: dict, preset: str, coarse_stage: bool) -> tuple[b
     if preset == "workpiece":
         h_score = float(check.get("handle_score") or 0.0)
         h_margin = float(check.get("handle_margin") or 0.0)
-        if cov >= 0.95 and h_score >= 0.80 and h_margin >= 0.45:
-            return True, f"workpiece_high_conf(cov={cov:.3f},handle={h_score:.3f},margin={h_margin:.3f})"
-        return False, f"cov={cov:.3f},handle={h_score:.3f},margin={h_margin:.3f}"
+        rmse = row.get("pose_rmse_mm")
+        rmse_ok = (rmse is None) or (float(rmse) <= 4.2)
+        if row.get("source") == "fast_6dof":
+            pen_mm = float(row.get("penetration_mm") or 0.0)
+            if cov >= 0.95 and h_score >= 0.78 and h_margin >= 0.40 and rmse_ok and pen_mm <= 35.0:
+                return (
+                    True,
+                    f"fast_6dof_high_conf(mode={row.get('placement_mode')},cov={cov:.3f},"
+                    f"rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},edge={row.get('edge_residual_px')}px)",
+                )
+            return (
+                False,
+                f"fast_6dof(cov={cov:.3f},rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},pen={pen_mm})",
+            )
+        raw_planes = row.get("planes")
+        planes_ok = True if raw_planes is None else (int(raw_planes) >= 3)
+        # Calibrated to real PS800-E1 brushed-aluminum noise floor (3.4-3.9 mm on 4-plane 0.97+ cov);
+        # require >=3 planes (when reported by legacy 3-plane) + high coverage + clear handle margin to early-stop on group 1,
+        # otherwise automatically capture all 3 groups for median fusion.
+        if cov >= 0.96 and h_score >= 0.80 and h_margin >= 0.55 and planes_ok and rmse_ok:
+            return (
+                True,
+                f"workpiece_high_conf(cov={cov:.3f},planes={raw_planes},rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f})",
+            )
+        return False, f"cov={cov:.3f},planes={raw_planes},rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f}"
     # slot fine
     rmse = row.get("pose_rmse_mm")
-    rmse_ok = (rmse is None) or (float(rmse) <= 4.0)
+    rmse_ok = (rmse is None) or (float(rmse) <= 4.2)
     if cov >= 0.93 and rmse_ok:
-        return True, f"slot_high_conf(cov={cov:.3f},rmse={rmse})"
+        return True, f"slot_high_conf(cov={cov:.3f},rmse={rmse},mode={row.get('placement_mode')})"
     return False, f"slot_cov={cov:.3f},rmse={rmse}"
 
 
@@ -266,11 +288,13 @@ def write_env_metadata(dataset: pathlib.Path, base_cam) -> None:
           f"（T_base_tcp xyz={np.round(T_base_tcp[:3, 3], 4).tolist()}）")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, session=None, external_node=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--preset", choices=["workpiece", "slot"], default="workpiece",
                         help="workpiece=弹仓（用扶手判据）；slot=插槽夹具（用整体覆盖率判据）")
+    parser.add_argument("--solver", choices=["fast_6dof", "legacy_3plane"], default="fast_6dof",
+                        help="fast_6dof=全6-DOF C++17批量配准(默认)；legacy_3plane=保留旧三平面RANSAC供论文消融")
     parser.add_argument("--template", default=None)
     parser.add_argument("--no-refine", dest="refine", action="store_false",
                         help="fine 阶段不做 D3 细配准（默认做）")
@@ -310,8 +334,16 @@ def main() -> int:
     parser.add_argument("--offline-dataset", default=None,
                         help="离线复算已有 runtime/vision_dataset/<stamp> 目录（不连相机；配合 --T-base-cam 或元信息）")
     parser.add_argument("--out", default=None)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
+    _slot_body = (
+        REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture"
+        / "meshes/slot_body_only.stl"
+    )
+    _slot_full = (
+        REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture"
+        / "meshes/slot_fixture_collision.stl"
+    )
     presets = {
         "workpiece": {
             "template": str(pathlib.Path.home()
@@ -319,8 +351,8 @@ def main() -> int:
             "window": (0.41, 1.40),      # 2026-12-22 放宽至 1.40 m 覆盖 ±200 mm 大范围移远工件
         },
         "slot": {
-            "template": str(REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture"
-                            / "meshes/slot_fixture_collision.stl"),
+            # 2026-12-24 所有者：视觉定位模板只用中间纯插槽主体（去掉左右固定座、压块与联接螺栓）
+            "template": str(_slot_body if _slot_body.is_file() else _slot_full),
             "window": (0.48, 1.35),      # frame_check(slot_coarse) 建议值
         },
     }
@@ -346,10 +378,13 @@ def main() -> int:
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     template_path = pathlib.Path(template_arg).expanduser()
-    bbox = cp.load_template_bbox(template_path)
-    import open3d as o3d
-    mesh = o3d.io.read_triangle_mesh(str(template_path))
-    cad = cp.sample_mesh(mesh, args.cad_points, seed=7)
+    if session is not None:
+        bbox, cad = session.get_cad(template_path)
+    else:
+        bbox = cp.load_template_bbox(template_path)
+        import open3d as o3d
+        mesh = o3d.io.read_triangle_mesh(str(template_path))
+        cad = cp.sample_mesh(mesh, args.cad_points, seed=7)
 
     offline_dirs: list[pathlib.Path] | None = None
     base_cam = None
@@ -371,7 +406,7 @@ def main() -> int:
                 base_cam = None
     else:
         dataset = REPO / "runtime" / "vision_dataset" / f"measure_{stamp}"
-        base_cam = cp._read_base_camera()
+        base_cam = cp._read_base_camera(external_node=external_node)
     if base_cam is None:
         print("读不到 TCP，无法换算到 base 系", file=sys.stderr)
         return 2
@@ -400,8 +435,9 @@ def main() -> int:
             focus = (f_center, f_radius)
             print(f"工件球裁({args.stage})：中心 {np.round(focus[0], 3)}，半径 {focus[1]:.2f} m")
     if args.preset == "slot":
-        # 夹具比工件大得多，深度窗内的最大连通域往往是桌面/背景，必须按已知位置球裁。
-        # 夹具模型原点就是 config 的 slot_origin，姿态是 slot_origin_q。
+        # 2026-12-24 宽区裁剪 + 软先验种子（兼容标准装夹与后续斜放/短边朝下/移位）：
+        # 纯插槽主体模板不含两侧黑色固定座与压块，半径 0.55 m 覆盖整张插槽台面，
+        # 两侧固定座由 fast_6dof 的 20 mm 模型邻域自动剥离。
         import yaml
         from scipy.spatial.transform import Rotation as _Rotation
         config = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text())
@@ -410,10 +446,10 @@ def main() -> int:
         T_base_slot[:3, :3] = _Rotation.from_quat(config["slot_origin_q"]).as_matrix()
         T_base_slot[:3, 3] = config["slot_origin"]
         centre = T_base_slot[:3, :3] @ bbox_centre + T_base_slot[:3, 3]
-        radius = float(np.linalg.norm(bbox[1] - bbox[0]) / 2 + 0.06)
+        radius = max(0.55, float(np.linalg.norm(bbox[1] - bbox[0]) / 2 + 0.12))
         focus = (centre, radius)
-        prior_pose_base = T_base_slot.copy()      # 夹具位置已知 → 走先验引导配准
-        print(f"夹具先验：中心 {np.round(centre, 3)}，球裁半径 {radius:.2f} m")
+        prior_pose_base = T_base_slot.copy()      # 软先验种子（在 fast_6dof 中与全 6-DOF 候选同台竞争）
+        print(f"插槽主体宽区裁剪：中心 {np.round(centre, 3)}，球裁半径 {radius:.2f} m（软先验）")
     print(f"深度窗：{depth_window[0]:.2f}–{depth_window[1]:.2f} m")
     # 视觉流程进度：有 rclpy 就发 /vision_stage，没有就只打印
     coarse_stage = args.stage == "coarse"
@@ -451,20 +487,23 @@ def main() -> int:
                       f">{args.prior_tol_deg:.0f}° 的组会被剔除）")
         except Exception as _error:  # noqa: BLE001
             print(f"先验读取失败：{_error}")
-    stage_node = None
-    try:
-        import rclpy
-        from rclpy.node import Node
-        if not rclpy.ok():
-            rclpy.init()
-        stage_node = rclpy.create_node("measure_object_stages")
-    except Exception:  # noqa: BLE001
-        stage_node = None
+    stage_node = external_node
+    owns_stage_node = False
+    if stage_node is None and offline_dirs is None:
+        try:
+            import rclpy
+            if not rclpy.ok():
+                rclpy.init()
+            stage_node = rclpy.create_node("measure_object_stages")
+            owns_stage_node = True
+        except Exception:  # noqa: BLE001
+            stage_node = None
 
     def progress(stage: str, payload: dict) -> None:
         if stage_node is not None:
             publish_stage(stage_node, stage, payload)
 
+    overlay_path = REPO / "runtime" / "measurements" / f"{args.preset}_overlay.jpg"
     results = []
     table_heights: list[float] = []
     early_stopped = False
@@ -476,10 +515,13 @@ def main() -> int:
                                table_prior=prior,
                                focus=focus, use_feature=use_feature,
                                prior_pose_base=prior_pose_base,
-                               progress=progress)
+                               progress=progress,
+                               solver=args.solver,
+                               overlay_out=overlay_path)
         if base_cam is not None:
             row["T_base_cam"] = [[round(float(v), 6) for v in line] for line in base_cam]
-        if (not coarse_stage) and args.refine and "pose_base" in row:
+        # fast_6dof already polishes against 40k dense CAD @ 3.5 mm in C++17 Stage 2; skip redundant Open3D refine
+        if (not coarse_stage) and args.refine and "pose_base" in row and row.get("source") != "fast_6dof":
             row = refine_pose_base(row, directory, cad, bbox, base_cam,
                                    depth_window=depth_window)
         if prior_pose is not None and "pose_base" in row:
@@ -491,10 +533,11 @@ def main() -> int:
                 .magnitude()))
             row["prior_delta"] = {"mm": round(delta_mm, 1), "deg": round(delta_deg, 1)}
             if (not coarse_stage) and (delta_mm > args.prior_tol_mm or delta_deg > args.prior_tol_deg):
-                row["symmetry_check"] = dict(row.get("symmetry_check") or {},
-                                             valid=False, prior_rejected=True)
-                print(f"   [prior] {row['group']} 偏离先验 {delta_mm:.0f} mm / {delta_deg:.1f}° "
-                      f"→ 判为错误分支并剔除")
+                # 2026-12-24 修复：绝不再让远距弱粗测先验一票否决近距高置信精测解（16:01 真机事故根因），
+                # 仅记录偏离告警供溯源；最终可信性由精测自身覆盖率/扶手特征/边残差决定。
+                row["prior_warning"] = f"偏离弱先验 {delta_mm:.0f} mm / {delta_deg:.1f}°（已保留高置信精测解）"
+                print(f"   [prior] {row['group']} 偏离弱先验 {delta_mm:.0f} mm / {delta_deg:.1f}° "
+                      f"→ 仅记告警，不否决精测高置信解")
         height = cp.LAST_TABLE_HEIGHT[0]
         if height is not None:
             table_heights.append(float(height))
@@ -515,7 +558,7 @@ def main() -> int:
                     break
     elif args.early_stop:
         import vision_capture as vc
-        shared_cap = vc._open_shared_capture()
+        shared_cap = vc._open_shared_capture(external_node=external_node)
         try:
             for g_idx in range(max(1, int(args.groups))):
                 directory, cap_m = vc.capture_single_group(
@@ -535,7 +578,7 @@ def main() -> int:
                     print(f"[early-stop] 第 {len(results)}/{args.groups} 组已达高置信门槛 ({es_reason})，提前结束测量", flush=True)
                     break
                 if g_idx + 1 < int(args.groups):
-                    time.sleep(0.5)
+                    time.sleep(0.25)
         finally:
             vc._close_shared_capture(shared_cap)
         if not results:
@@ -703,10 +746,16 @@ def main() -> int:
             pass
 
     template_pose = aggregate_template_pose(credible_rows)
+    best_row0 = credible_rows[0]
 
     summary = {
         "stamp": stamp,
         "dataset": str(dataset),
+        "solver": args.solver,
+        "placement_mode": best_row0.get("placement_mode"),
+        "edge_residual_px": best_row0.get("edge_residual_px"),
+        "solve_ms": best_row0.get("solve_ms"),
+        "overlay_path": str(overlay_path) if overlay_path.is_file() else None,
         "groups": len(results),
         "groups_max": int(args.groups),
         "early_stopped": bool(early_stopped),
@@ -737,11 +786,14 @@ def main() -> int:
         "verdict": verdict,
         "reasons": reasons,
         "per_group": [{k: row.get(k) for k in
-                       ("group", "planes", "pose_fitness", "pose_rmse_mm", "pose_base", "symmetry_check")}
+                       ("group", "planes", "source", "placement_mode", "solve_ms",
+                        "edge_residual_px", "penetration_mm",
+                        "pose_fitness", "pose_rmse_mm", "pose_base", "symmetry_check", "prior_delta")}
                       for row in results],
     }
     print(json.dumps({k: summary[k] for k in
-                      ("pose_base_centre_mm", "repeatability", "coverage_median",
+                      ("solver", "placement_mode", "solve_ms", "edge_residual_px",
+                       "pose_base_centre_mm", "repeatability", "coverage_median",
                        "low_coverage", "flip_ambiguous_groups",
                        "degenerate_groups_dropped", "verdict", "reasons")},
                      ensure_ascii=False, indent=2))
@@ -756,7 +808,27 @@ def main() -> int:
         pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         pathlib.Path(args.out).write_text(json.dumps(summary, ensure_ascii=False, indent=2))
         print(f"写入 {args.out}")
+    if owns_stage_node and stage_node is not None:
+        try:
+            stage_node.destroy_node()
+        except Exception:  # noqa: BLE001
+            pass
     return 0 if verdict == "OK" else 2
+
+
+def run_measure_in_process(
+    argv: list[str],
+    *,
+    session=None,
+    external_node=None,
+) -> tuple[int, str]:
+    """In-process wrapper for run_pick_and_place.py: zero Python cold-start and reuses cached CAD + ROS node."""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        rc = main(argv, session=session, external_node=external_node)
+    return int(rc), buf.getvalue()
 
 
 if __name__ == "__main__":

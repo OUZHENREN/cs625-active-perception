@@ -40,9 +40,11 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import coarse_pose as cp                                          # noqa: E402
 
+_SLOT_BODY_ONLY = REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture/meshes/slot_body_only.stl"
+_SLOT_FULL_COLL = REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture/meshes/slot_fixture_collision.stl"
 TEMPLATES = {
     "workpiece": pathlib.Path.home() / "cs625_rvs_archive/models_20261023/弹仓_装配导出.STL",
-    "slot": REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture/meshes/slot_fixture_collision.stl",
+    "slot": _SLOT_BODY_ONLY if _SLOT_BODY_ONLY.is_file() else _SLOT_FULL_COLL,
 }
 K = [931.473, 648.695, 931.595, 449.319]
 WIDTH, HEIGHT = 1280, 960

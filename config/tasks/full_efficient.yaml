@@ -197,7 +197,6 @@ phases_unload:
 - d9a_withdraw
 - d9b_lift
 - d9c_baseline
-- observe:workpiece_coarse
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --stage fine
     --groups 3 --frames 2 --early-stop --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
@@ -212,10 +211,10 @@ observe_checks:
     --prior auto --auto-release --prior-max-age-min 0
   workpiece_coarse_efficient:
     python3 scripts/measure_object.py --preset workpiece --stage coarse --groups 2
-    --frames 2 --early-stop --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
+    --frames 1 --early-stop --cluster-tol-mm 15 --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release
     --prior-max-age-min 0
   tables: none
-observe_settle_sec: 3.0
+observe_settle_sec: 1.8
 process_images: false
 environment_gate: measurement
 measurement_targets:

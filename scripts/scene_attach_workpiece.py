@@ -167,6 +167,16 @@ def main() -> int:
             steps.append(("world_remove", PlanningScene(is_diff=True)))
             steps[-1][1].world.collision_objects = scene.world.collision_objects
         steps.append(("attach" if a.attach else "detach", scene))
+        if a.detach:
+            # MoveIt moves a detached AttachedCollisionObject back into world at the current tool pose!
+            # Remove it from world so it never floats on top of the gripper and blocks subsequent planning.
+            wr = CollisionObject()
+            wr.id = ID
+            wr.header.frame_id = "world"
+            wr.operation = CollisionObject.REMOVE
+            sc_rm = PlanningScene(is_diff=True)
+            sc_rm.world.collision_objects = [wr]
+            steps.append(("world_remove_after_detach", sc_rm))
         for label, sc in steps:
             req = ApplyPlanningScene.Request(); req.scene = sc
             fut = cli.call_async(req)

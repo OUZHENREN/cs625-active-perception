@@ -24,15 +24,14 @@ phases:
 - d9a_withdraw
 - d9b_lift
 - d9c_baseline
-- observe:workpiece_coarse
-velocity_scale: 0.05
-assembly_velocity_scale: 0.02
+velocity_scale: 0.25
+assembly_velocity_scale: 0.045
 time_scale: 1.0
 dwell_sec: 0.0
 max_chunks: 1
 phase_speeds:
   d1_staging:
-    velocity: 0.12
+    velocity: 0.20
     time_scale: 1.0
     chunks: 1
   d2a_pre_insert:
@@ -67,34 +66,34 @@ phase_speeds:
     time_scale: 1.0
     chunks: 1
   d6a_lift:
-    velocity: 0.03
+    velocity: 0.06
     time_scale: 1.0
     chunks: 1
   d6b_transit:
-    velocity: 0.12
+    velocity: 0.20
     time_scale: 1.0
     chunks: 1
   d7a_place_pre_grasp:
-    velocity: 0.05
+    velocity: 0.06
     time_scale: 1.0
     chunks: 1
   d7b_place_grasp:
-    velocity: 0.02
+    velocity: 0.045
     time_scale: 1.0
     chunks: 1
   d9a_withdraw:
-    velocity: 0.02
+    velocity: 0.045
     time_scale: 1.0
     chunks: 1
     slow_band_mm:
     - 0
     - 80
   d9b_lift:
-    velocity: 0.03
+    velocity: 0.06
     time_scale: 1.0
     chunks: 1
   d9c_baseline:
-    velocity: 0.12
+    velocity: 0.20
     time_scale: 1.0
     chunks: 1
 observe_checks:
@@ -106,7 +105,7 @@ observe_checks:
     --stage fine --groups 2 --frames 2 --early-stop --out runtime/measurements/slot_latest.json &&
     python3 scripts/check_slot_reference.py --measurement runtime/measurements/slot_latest.json --rolling-log
   tables: none
-observe_settle_sec: 3.0
+observe_settle_sec: 1.8
 environment_gate: measurement
 measurement_targets:
 - workpiece_fine

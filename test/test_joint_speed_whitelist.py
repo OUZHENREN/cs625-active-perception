@@ -63,7 +63,8 @@ def test_governor_halves_the_duration_when_the_cap_doubles():
     slow, _ = executor.govern_timestamps(plan(), 1.0, executor.MAX_JOINT_SPEED_RAD_S)
     fast, _ = executor.govern_timestamps(
         plan(), 1.0, executor.HARD_MAX_JOINT_SPEED_RAD_S)
-    assert fast[-1] < slow[-1] * 0.6, (slow[-1], fast[-1])
+    ratio = executor.MAX_JOINT_SPEED_RAD_S / executor.HARD_MAX_JOINT_SPEED_RAD_S
+    assert fast[-1] <= slow[-1] * (ratio + 0.05), (slow[-1], fast[-1])
 
 
 def test_the_two_efficiency_flows_ask_for_the_approved_speed_only_on_transit():

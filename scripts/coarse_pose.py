@@ -727,7 +727,9 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                   use_feature: bool = True,
                   feature_region=None,
                   prior_pose_base: np.ndarray | None = None,
-                  progress=None, table_prior: float | None = None) -> dict:
+                  progress=None, table_prior: float | None = None,
+                  solver: str = "fast_6dof",
+                  overlay_out: pathlib.Path | None = None) -> dict:
     o3d.utility.random.seed(7)          # RANSAC 可复现：不加这句同一组数据两次跑出不同结果
     depth, k = load_group(directory)
     expected = None
@@ -742,7 +744,8 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
     if T_base_cam is not None:
         LAST_TABLE_HEIGHT[0] = None
         points = remove_table(points, T_base_cam, height_prior=table_prior)
-        points = height_crop(points, T_base_cam)       # 再把"躺在桌面上的薄件"裁掉
+        points = height_crop(points, T_base_cam,
+                             clearance_m=0.02 if solver == "fast_6dof" else 0.03)
     if T_base_cam is not None and focus is not None:
         points = focus_crop(points, T_base_cam, focus[0], focus[1])
     if prior_pose_base is None and T_base_cam is not None:
@@ -754,6 +757,92 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                              "points": int(len(points)),
                              "extent_mm": [int(v) for v in
                                            (points.max(axis=0) - points.min(axis=0)) * 1000]})
+
+    # === 统一全 6-DOF C++17 批量配准主路径（不依赖三平面/不假设立放，兼容平放/斜置/360°）===
+    if solver == "fast_6dof" and cad_points is not None and template is not None:
+        import perception_6dof as _p6
+        if _p6.load_cpp_batch_lib() is not None:
+            bgr = None
+            for _cname in ("color.png", "rgb.png", "color.jpg"):
+                _cp = directory / _cname
+                if _cp.is_file():
+                    import cv2 as _cv2
+                    bgr = _cv2.imread(str(_cp))
+                    break
+            solved = _p6.solve_pose_6dof_fast(
+                points, cad_points, template[0], template[1],
+                T_base_cam=T_base_cam,
+                prior_pose_base=prior_pose_base,
+                table_height_m=LAST_TABLE_HEIGHT[0],
+                use_feature=use_feature,
+                feature_region=feature_region,
+                bgr_image=bgr,
+                camera_k=k,
+                overlay_out_path=overlay_out if bgr is not None else None,
+            )
+            if solved.get("matrix") is not None:
+                matrix = solved["matrix"]
+                result = {
+                    "group": directory.name,
+                    "planes": None,
+                    "source": "fast_6dof",
+                    "placement_mode": solved.get("placement_mode", "6dof"),
+                    "solve_ms": solved.get("solve_ms"),
+                    "edge_residual_px": solved.get("edge_residual_px"),
+                    "penetration_mm": solved.get("penetration_mm"),
+                    "points_kept": int(len(points)),
+                    **info,
+                }
+                result["pose"] = {
+                    "rotation": np.asarray(matrix[:3, :3]).round(6).tolist(),
+                    "translation": [round(float(v), 5) for v in matrix[:3, 3]],
+                    "source": "fast_6dof",
+                }
+                result["pose_fitness"] = round(float(solved["overall"]), 3)
+                result["pose_rmse_mm"] = round(float(solved["rmse_mm"]), 2)
+                result["pose_valid"] = bool(solved["valid"])
+                result["symmetry_check"] = {
+                    "chosen": solved["chosen"],
+                    "handle_score": solved["handle_score"],
+                    "handle_margin": solved["handle_margin"],
+                    "overall": solved["overall"],
+                    "valid": bool(solved["valid"]),
+                    "ambiguous": bool(solved["ambiguous"]),
+                    "attempts": solved.get("attempts", [])[:6],
+                }
+                result["view_quality"] = {
+                    "planes": None,
+                    "weakest_inliers": None,
+                    "unconstrained_axis": None,
+                    "verdict": "OK" if solved["valid"] else "NEED_ANOTHER_VIEW",
+                }
+                result["position_note"] = (
+                    f"全 6-DOF C++17 批量配准 ({solved.get('placement_mode')}, "
+                    f"{solved.get('solve_ms')} ms, cov={solved['overall']:.3f}, "
+                    f"rmse={solved['rmse_mm']:.2f} mm, feat={solved['handle_score']:.3f})"
+                )
+                if T_base_cam is not None:
+                    T_bo = T_base_cam @ matrix
+                    bbox_centre = (template[0] + template[1]) / 2
+                    result["pose_base"] = {
+                        "translation": [round(float(v), 5) for v in T_bo[:3, 3]],
+                        "quaternion": [round(float(v), 6) for v in _Rotation.from_matrix(
+                            np.array(T_bo[:3, :3])).as_quat()],
+                        "centre_mm": [round(float(v) * 1000, 1) for v in
+                                      (T_bo[:3, :3] @ bbox_centre + T_bo[:3, 3])],
+                    }
+                if progress:
+                    progress("planes", {"group": directory.name, "planes": 0,
+                                        "inliers": [], "orthogonal_triple": False,
+                                        "solver": "fast_6dof"})
+                    progress("register", {"group": directory.name,
+                                          "chosen": solved["chosen"],
+                                          "handle_score": solved["handle_score"],
+                                          "overall": solved["overall"],
+                                          "edge_residual_px": solved.get("edge_residual_px"),
+                                          "solve_ms": solved.get("solve_ms"),
+                                          "valid": bool(solved["valid"])})
+                return result
     if prior_pose_base is not None and T_base_cam is not None and cad_points is not None:
         # 先验引导路径：目标位置已知、但场景里有更大的干扰物（插槽夹具）
         solved = prior_register(points, cad_points,
@@ -1387,23 +1476,42 @@ def cad_register(cloud: np.ndarray, candidates: list[dict], cad_points: np.ndarr
     return best or {}
 
 
-def _read_base_camera() -> np.ndarray | None:
-    """从实时话题读 TCP，并用已验明的手眼链算出 T_base_cam。"""
+def _read_base_camera(external_node=None) -> np.ndarray | None:
+    """从实时话题读 TCP，并用已验明的手眼链算出 T_base_cam（支持复用外部 ROS 2 节点零启动开销）。"""
     try:
         import rclpy
         from geometry_msgs.msg import PoseStamped
-        from rclpy.node import Node
         from scipy.spatial.transform import Rotation as RotationTool
     except Exception:                              # noqa: BLE001
         return None
-    rclpy.init()
-    node = rclpy.create_node("coarse_pose_tcp")
+    owns_node = external_node is None
+    inited = False
+    if owns_node:
+        if not rclpy.ok():
+            rclpy.init()
+            inited = True
+        node = rclpy.create_node("coarse_pose_tcp")
+    else:
+        node = external_node
     holder: dict = {}
-    node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
-                             lambda msg: holder.__setitem__("tcp", msg), 10)
-    deadline = time.time() + 8.0
-    while time.time() < deadline and "tcp" not in holder:
-        rclpy.spin_once(node, timeout_sec=0.2)
+    sub = node.create_subscription(PoseStamped, "/tcp_pose_broadcaster/pose",
+                                   lambda msg: holder.__setitem__("tcp", msg), 10)
+    try:
+        deadline = time.time() + 8.0
+        while time.time() < deadline and "tcp" not in holder:
+            rclpy.spin_once(node, timeout_sec=0.1)
+    finally:
+        try:
+            node.destroy_subscription(sub)
+        except Exception:  # noqa: BLE001
+            pass
+        if owns_node:
+            try:
+                node.destroy_node()
+            except Exception:  # noqa: BLE001
+                pass
+            if inited and rclpy.ok():
+                rclpy.shutdown()
     if "tcp" not in holder:
         return None
     pose = holder["tcp"].pose

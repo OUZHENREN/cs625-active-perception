@@ -1650,12 +1650,25 @@ def cmd_stop(args) -> int:
         print(_tail(run_dir / "recorder.log"), file=sys.stderr)
         return EXIT_STOP_TIMEOUT
     code = int(exit_file.read_text().strip() or 0)
+    run_json_path = run_dir / "run.json"
     run_json = {}
     try:
-        run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        run_json = json.loads(run_json_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
+    if getattr(args, "result_code", None) is not None:
+        rc_val = int(args.result_code)
+        run_json["result_code"] = rc_val
+        run_json["status"] = "OK" if rc_val == 0 else "FAIL"
+        try:
+            run_json_path.write_text(
+                json.dumps(run_json, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
     print(f"[experiment_recorder] stopped id={run_dir.name} exit_code={code} "
+          f"result_code={run_json.get('result_code')} "
           f"rows={run_json.get('rows')} images={run_json.get('images')}")
     print(f"  run_dir={run_dir}")
     print(f"  summary={run_dir / 'summary.md'}")
@@ -1753,6 +1766,8 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("--run-dir", default=None,
                       help="run directory to stop (default: from state file)")
     stop.add_argument("--timeout", type=float, default=45.0)
+    stop.add_argument("--result-code", type=int, default=None,
+                      help="task runner exit code written to run.json so failures are never logged as OK")
     stop.set_defaults(func=cmd_stop)
 
     status = sub.add_parser("status", help="show the running recorder")

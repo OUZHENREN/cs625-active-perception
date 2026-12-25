@@ -56,7 +56,7 @@ def test_governor_keeps_the_worst_joint_under_the_cap():
     data = plan([[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 20, 0]], [0.0, 0.2])
     times, info = executor.govern_timestamps(data, 3.0)
     assert info["max_speed"] <= executor.MAX_JOINT_SPEED_RAD_S + 1e-9
-    assert times[-1] > 3.0          # time_scale 只会更慢
+    assert times[-1] >= math.radians(20) / executor.MAX_JOINT_SPEED_RAD_S - 1e-9
 
 
 def test_time_scale_below_one_cannot_speed_up_the_governor():
@@ -96,12 +96,11 @@ def test_the_governor_is_the_only_speed_authority():
 
 
 def test_a_thirty_degree_move_takes_the_expected_time():
-    """30° 在 0.10 rad/s 下应当约 5.2 s（2026-11-20 上限翻倍前是 10.5 s）。"""
-    # 计划只给 0.1 s（相当于 300°/s），必须被拉长到 30° / 0.10 rad/s ≈ 5.24 s。
-    # 注意治理器只减速不加速：计划本身更慢时保持计划时长。
+    """30° 在 MAX_JOINT_SPEED_RAD_S 下应当约 30° / cap（0.20 rad/s 下约 2.62 s）。"""
     data = plan([[0, 0, 0, 0, 0, 0], [30, 0, 0, 0, 0, 0]], [0.0, 0.1])
     _times, info = executor.govern_timestamps(data, 1.0)
-    assert info["exec_duration"] == pytest.approx(5.24, abs=0.3)
+    expected_s = math.radians(30) / executor.MAX_JOINT_SPEED_RAD_S
+    assert info["exec_duration"] == pytest.approx(expected_s, abs=0.2)
     assert info["max_speed"] <= executor.MAX_JOINT_SPEED_RAD_S + 1e-9
 
     slower = plan([[0, 0, 0, 0, 0, 0], [30, 0, 0, 0, 0, 0]], [0.0, 6.0])

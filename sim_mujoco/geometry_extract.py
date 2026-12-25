@@ -342,11 +342,11 @@ def add_workpiece_body(
     fric = (float(friction_mu), 0.003, 0.0005)
     roller_fric = (0.04, 0.002, 0.0005)  # rolling bearing contact on Ø26.2 mm bottom rollers
 
-    # (1) Inner optical core + bottom base strip
+    # (1) Inner optical core + bottom base strip (conaffinity=15: env(1), workpiece(2), fingers(4), arm(8))
     _add_box_geom(
         body, "mod_body_main",
         (-0.4060, 0.0330, -0.2400), (-0.0110, 0.1090, 0.2250),
-        contype=2, conaffinity=7, friction=fric,
+        contype=2, conaffinity=15, friction=fric,
     )
     # (2) Left & right full-width back datum rails & front guide ribs (preserving open Y [48, 96] mm side channel!)
     for side, x0, x1 in (("left", -0.4290, -0.4060), ("right", -0.0110, 0.0120)):
@@ -529,13 +529,13 @@ def add_gripper_chain(
     t0v.conaffinity = 0
     t0v.material = "tool_metal_mat"
 
-    # Compact collision hull for tool0 main housing + REAL motor guard (电机保护座, Z = 85..184.5 mm).
-    # contype=4, conaffinity=3 collides with BOTH static environment/slot (1) AND workpiece (2),
-    # while never self-colliding with fingers (contype=4).
+    # Compact collision hull for tool0 main housing + REAL motor guard + PS800-E1 wrist camera bracket.
+    # contype=4, conaffinity=11 (1|2|8) collides with static env/slot (1), workpiece (2), AND arm links (8)
+    # (wrist_1 / wrist_2 / forearm / upperarm / shoulder) so MuJoCo catches tool-arm self-collision!
     _add_box_geom(
         tool0, "tool0_housing_col",
         (-0.0495, -0.086, 0.000), (0.095, 0.086, 0.085),
-        contype=4, conaffinity=3, friction=(0.3, 0.005, 0.0005),
+        contype=4, conaffinity=11, friction=(0.3, 0.005, 0.0005),
         solref=(0.0015, 1.0), solimp=(0.97, 0.998, 0.0005, 0.5, 2.0),
     )
     # Motor guard lower frame (exact STL envelope: X [-50, +20] mm, Y [-86, +86] mm, Z [85.9, 184.5] mm;
@@ -543,7 +543,15 @@ def add_gripper_chain(
     _add_box_geom(
         tool0, "tool0_motor_guard_col",
         (-0.0500, -0.086, 0.0855), (0.0200, 0.086, 0.1845),
-        contype=4, conaffinity=3, friction=(0.3, 0.005, 0.0005),
+        contype=4, conaffinity=11, friction=(0.3, 0.005, 0.0005),
+        solref=(0.0015, 1.0), solimp=(0.97, 0.998, 0.0005, 0.5, 2.0),
+    )
+    # PS800-E1 wrist camera & mounting bracket protrusion (exact tool0_20261205_collision.stl envelope:
+    # X [+20, +127.1] mm, Y [-119.0, +60.0] mm, Z [0.0, +90.0] mm; prevents J5/J6 fold into forearm/wrist_1!).
+    _add_box_geom(
+        tool0, "tool0_camera_bracket_col",
+        (0.0200, -0.1190, 0.000), (0.1271, 0.0600, 0.0900),
+        contype=4, conaffinity=11, friction=(0.3, 0.005, 0.0005),
         solref=(0.0015, 1.0), solimp=(0.97, 0.998, 0.0005, 0.5, 2.0),
     )
 
@@ -656,11 +664,12 @@ def add_gripper_chain(
             return (y_lo, y_hi) if sign > 0 else (-y_hi, -y_lo)
 
         # (a) Slider linkage root: Y [0.000, 0.086], X [-0.039, +0.009], Z [0.0335, 0.0770]
+        #     conaffinity=11 (1|2|8) collides with env(1), workpiece(2), AND arm links(8)
         y0, y1 = _ybox(0.000, 0.086)
         _add_box_geom(
             fb, f"finger_{side}_slider",
             (-0.039, y0, 0.0335), (0.009, y1, 0.0770),
-            contype=4, conaffinity=3, friction=fric,
+            contype=4, conaffinity=11, friction=fric,
         )
         # (b) Stop flange: Y [0.086, 0.096], X [-0.049, +0.009], Z [-0.0185, 0.1275]
         #     Presses squarely against inner face of handle bar at X_mod = -86.5 / -330.5 mm!
@@ -668,7 +677,7 @@ def add_gripper_chain(
         _add_box_geom(
             fb, f"finger_{side}_stop_flange",
             (-0.049, y0, -0.0185), (0.009, y1, 0.1275),
-            contype=4, conaffinity=3, friction=fric,
+            contype=4, conaffinity=11, friction=fric,
         )
         # (c) 24 mm protruding insertion tongue (balanced match to real finger STL & D-handle eye:
         #     clears front handle bar & top/bottom arches cleanly up to +-2.5 mm NBV pose error at +1.5 mm grasp
@@ -677,7 +686,7 @@ def add_gripper_chain(
         _add_box_geom(
             fb, f"finger_{side}_tongue",
             (-0.049, y0, 0.0010), (-0.0162, y1, 0.1035),
-            contype=4, conaffinity=3, friction=fric,
+            contype=4, conaffinity=11, friction=fric,
         )
 
         # Position actuator on prismatic finger (real EFG80 force cap: +-250 N)
@@ -795,7 +804,10 @@ def add_cs625_arm(
         vg.conaffinity = 0
         vg.material = mat
 
-        # Collision geom (group 3, contype=8, conaffinity=1 -> collides with static cell env/tables/slot, not adjacent links)
+        # Collision geom (group 3, contype=8):
+        # Non-flange links (shoulder/upperarm/forearm/wrist_1/wrist_2) use conaffinity=7 (env(1) | workpiece(2) | tool0/fingers(4))
+        # so MuJoCo detects tool0/camera/motor-guard/workpiece self-collision against the arm!
+        # wrist_3_link is physically adjacent to upper_adapter/ft_sensor so it keeps conaffinity=1 (env only).
         cg = body.add_geom()
         cg.name = f"{bname}_col"
         cg.type = mujoco.mjtGeom.mjGEOM_MESH
@@ -803,7 +815,7 @@ def add_cs625_arm(
         cg.group = 3
         cg.mass = 0.0
         cg.contype = 8
-        cg.conaffinity = 1
+        cg.conaffinity = 1 if bname == "wrist_3_link" else 7
         cg.material = "collision_debug_mat"
 
         # High-stiffness industrial position servo (with real CS625 torque limits)
@@ -897,7 +909,12 @@ def add_cell_environment(
     s_xyz = slot_origin_xyz if slot_origin_xyz is not None else common["slot_origin"]
     s_xyzw = slot_origin_xyzw if slot_origin_xyzw is not None else common["slot_origin_q"]
 
-    _add_mesh_asset(spec, "slot_fixture_mesh", SLOT_MESH_DIR / "slot_fixture_collision.stl")
+    _slot_mesh_name = (
+        "slot_body_only.stl"
+        if bool(common.get("slot_collision_body_only", False)) and (SLOT_MESH_DIR / "slot_body_only.stl").is_file()
+        else "slot_fixture_collision.stl"
+    )
+    _add_mesh_asset(spec, "slot_fixture_mesh", SLOT_MESH_DIR / _slot_mesh_name)
 
     slot_body = spec.worldbody.add_body()
     slot_body.name = "slot_fixture"

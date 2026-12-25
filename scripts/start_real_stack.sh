@@ -162,6 +162,23 @@ python_capability_check() {
 # 先做解释器 capability 自检（函数刚定义，这里立即执行；失败即退出）
 python_capability_check || exit $?
 
+# 现场执行与离线重构隔离告警（AGENTS.md Rule 8）：检测关键安全/运动/C++/URDF/SRDF 是否有未提交热修
+check_dirty_safety_worktree() {
+  local dirty
+  dirty=$(git status --porcelain -- \
+    config/tasks/common.yaml scripts/safety_limits.py scripts/run_pick_and_place.py \
+    scripts/pipeline/ src/cs625_motion_adapter/ src/cs625_bringup/config/ \
+    src/cs625_ap_description/ 2>/dev/null || true)
+  if [ -n "$dirty" ]; then
+    echo "========================================================================" >&2
+    echo "[开工安全提醒] 检测到以下核心安全/运动/C++/URDF/SRDF 文件有未提交改动：" >&2
+    printf '%s\n' "$dirty" | sed 's/^/  /' >&2
+    echo "[开工安全提醒] 请确认已在离线主对话跑完 C++ 编译、pytest、SIL 与 MuJoCo 回归后再上真机！" >&2
+    echo "========================================================================" >&2
+  fi
+}
+check_dirty_safety_worktree
+
 start_driver() {
   if ping -c1 -W2 "$ROBOT_IP" >/dev/null 2>&1; then
     echo "[开工] 机器人 $ROBOT_IP 可达"
@@ -239,8 +256,42 @@ else
   start_driver || exit 1
 fi
 
+# 并行拉起 PS800-E1 腕部相机（2026-12-25 提速）：驱动栈等待约 45 s 期间同步拉起相机（约 25 s），
+# 避免串行干等浪费 25 s；失败结果在驱动栈就绪后统一收敛校验。
+CAM_BG_PID=""
+CAM_BG_LOG="runtime/logs/camera_parallel_boot.log"
+CAMERA_STATE="未检查"
+start_camera_parallel_if_needed() {
+  [ "$WITH_CAMERA" = "1" ] || { CAMERA_STATE="跳过(--no-camera)"; return 0; }
+  [ "$CHECK_ONLY" = "1" ] && return 0
+  if camera_ready; then
+    echo "[开工] 相机已就绪：modeling 1280x960（pid $(cat runtime/camera.pid 2>/dev/null || echo '?')）"
+    CAMERA_STATE="OK(modeling)"
+    return 0
+  fi
+  if [ "$CAMERA_POLICY" = "auto" ] && rvs_busy; then
+    echo "[开工] 相机跳过：Windows 侧 RVS_AI_Center 正在占用相机"
+    CAMERA_STATE="跳过(RVS 占用)"
+    return 0
+  fi
+  if [ -z "$CAMERA_IP" ]; then
+    echo "[开工] CS625_CAMERA_IP 未设置（写进 ~/.cs625_local.env）；无法启动相机"
+    return 5
+  fi
+  if ping -c1 -W2 "$CAMERA_IP" >/dev/null 2>&1; then
+    mkdir -p runtime/logs
+    echo "[开工] 并行后台拉起 PS800-E1 相机 modeling（与机械臂驱动 45 s 启动重叠）…"
+    timeout 150 python3 scripts/camera_mode.py modeling > "$CAM_BG_LOG" 2>&1 &
+    CAM_BG_PID=$!
+  else
+    echo "[开工] 提示：相机 $CAMERA_IP 首次 ping 未达，驱动就绪后将重试 3 次"
+  fi
+  return 0
+}
+
 if [ "$NEED_WAIT" = "1" ]; then
-  echo "[开工] 等待驱动栈起来（约 45 s）…"
+  start_camera_parallel_if_needed || exit $?
+  echo "[开工] 等待驱动栈起来（约 45 s，已并行拉起相机）…"
   sleep 45
 fi
 
@@ -253,10 +304,21 @@ python3 scripts/control_health.py --activate || {
   exit 3
 }
 
-# 2.5) 向 MoveIt 注入夹具与桌面碰撞体（桌面顶面下压 20 mm 余量防止抓取高度误报）
-python3 scripts/apply_real_cell_scene.py --include-tables --table-margin-mm 20 || {
-  echo "[开工] 警告：未能向 MoveIt 加载夹具与桌面碰撞体（请检查 move_group）"
-}
+# 2.5) 向 MoveIt 注入夹具与桌面碰撞体（硬门槛：轮询等待服务就绪并重试 3 次，失败直接中止开工）
+SCENE_OK=0
+echo "[开工] 等待 MoveIt /apply_planning_scene 就绪并加载夹具与桌面碰撞体…"
+for _sc_try in 1 2 3; do
+  if python3 scripts/apply_real_cell_scene.py --include-tables --table-margin-mm 20 --wait-timeout 25; then
+    SCENE_OK=1
+    break
+  fi
+  echo "[开工] 碰撞体加载第 ${_sc_try}/3 次未成功，3 s 后重试…"
+  sleep 3
+done
+if [ "$SCENE_OK" != "1" ]; then
+  echo "[开工] FAILED：3 次均未能向 MoveIt 加载夹具与桌面碰撞体（禁止空碰撞场景开工，请检查 move_group）"
+  exit 6
+fi
 
 # 3) 让机器人回到 RUNNING（safety 必须 NORMAL；--force 用于上一次运动被中止之后）
 echo "[开工] 重挂机器人（safety=NORMAL / robot_mode=RUNNING）…"
@@ -278,9 +340,24 @@ python3 scripts/preflight_motion.py || {
   exit 4
 }
 
-# 4) 相机：默认 auto。只有在 modeling 已就绪时复用，否则启动一次。
-CAMERA_STATE="未检查"
-if [ "$WITH_CAMERA" = "1" ]; then
+# 4) 相机：收敛并行后台拉起结果（或未并行启动时兜底同步启动）。
+if [ -n "${CAM_BG_PID:-}" ]; then
+  echo "[开工] 等待并行相机拉起收敛（pid $CAM_BG_PID）…"
+  if wait "$CAM_BG_PID" && camera_ready; then
+    echo "[开工] 相机并行拉起成功：modeling 1280x960（pid $(cat runtime/camera.pid 2>/dev/null || echo '?')）"
+    CAMERA_STATE="OK(modeling)"
+  else
+    echo "[开工] 并行相机拉起未就绪，日志尾部："
+    tail -n 15 "$CAM_BG_LOG" 2>/dev/null | sed 's/^/  /' || true
+    echo "[开工] 尝试兜底重试一次 camera_mode.py modeling…"
+    if timeout 150 python3 scripts/camera_mode.py modeling && camera_ready; then
+      CAMERA_STATE="OK(modeling)"
+    else
+      echo "[开工] 相机启动失败，请检查 runtime/camera.log 与 RVS_AI_Center 占用"
+      exit 5
+    fi
+  fi
+elif [ "$WITH_CAMERA" = "1" ] && [ "$CAMERA_STATE" = "未检查" ]; then
   camera_ready
   CAMERA_RC=$?
   if [ "$CAMERA_RC" = "0" ]; then
@@ -336,6 +413,11 @@ fi
 # 失败不中断开工——测量/观测不需要夹爪，示教/插取件才需要。
 bash scripts/gripper_link.sh --ensure || true
 
+# 顶置 USB 相机（LRCP 1080P-60fps）：唤醒启用（若收工时被禁用）；失败不中断开工。
+if [ -f scripts/overhead_usb_power.sh ]; then
+  bash scripts/overhead_usb_power.sh on || true
+fi
+
 
 # 六维力传感器（KWR75）：Windows COM7 → ft_sensor_node 发布 /ft_sensor/wrench（已扣零点）。
 # 设备挂在 Windows 侧时节点内部走 PowerShell 流式读取；失败不中断开工。
@@ -349,7 +431,7 @@ elif [ -f runtime/ft_sensor.pid ] && kill -0 "$(cat runtime/ft_sensor.pid 2>/dev
   echo "[开工] 力传感器：已在运行（pid $(cat runtime/ft_sensor.pid)）"
 else
   mkdir -p runtime/logs
-  nohup python3 scripts/ft_sensor_node.py --source auto > runtime/logs/ft_sensor.log 2>&1 &
+  setsid nohup python3 scripts/ft_sensor_node.py --source auto < /dev/null > runtime/logs/ft_sensor.log 2>&1 &
   echo $! > runtime/ft_sensor.pid
   sleep 6
   if kill -0 "$(cat runtime/ft_sensor.pid)" 2>/dev/null; then
@@ -367,26 +449,49 @@ else
   fi
 fi
 
-# 5) 常驻 C++17 平滑轨迹执行器与独立 125 Hz 安全看门狗（零冷启动、保形 C2 样条、多段连续拼接）
+# 5) 常驻 C++17 平滑轨迹执行器与独立 125 Hz 安全看门狗（零冷启动、保形 C2 样条、毫秒级急停、掉件检测）
 EXEC_STATE="未启动"
 if [ -f runtime/persistent_executor.pid ] && kill -0 "$(cat runtime/persistent_executor.pid 2>/dev/null)" 2>/dev/null; then
   EXEC_STATE="已在运行(pid $(cat runtime/persistent_executor.pid))"
 elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent_planner_executor ]; then
   mkdir -p runtime/logs
-  nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
+  setsid nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
     -p execute:=true \
     -p action_name:=/arm_controller/follow_joint_trajectory \
-    -p max_joint_speed_rad_s:=0.10 \
-    > runtime/logs/persistent_executor.log 2>&1 &
+    -p max_joint_speed_rad_s:=0.30 \
+    -p max_joint_accel_rad_s2:=0.60 \
+    < /dev/null > runtime/logs/persistent_executor.log 2>&1 &
   echo $! > runtime/persistent_executor.pid
   sleep 2
   if kill -0 "$(cat runtime/persistent_executor.pid)" 2>/dev/null; then
     EXEC_STATE="OK(pid $(cat runtime/persistent_executor.pid))"
-    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，125 Hz 独立看门狗就绪）"
+    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，vmax=0.30 / accel=0.60 / 125 Hz 看门狗）"
   else
     EXEC_STATE="启动失败"
-    echo "[开工] 常驻 C++17 平滑执行器启动失败，见 runtime/logs/persistent_executor.log（任务将自动回退 Python 执行器）"
+    echo "[开工] 常驻 C++17 平滑执行器启动失败，见 runtime/logs/persistent_executor.log"
   fi
 fi
 
-echo "[开工] 汇总：驱动=OK 四项门=OK 相机=${CAMERA_STATE} 力传感器=${FT_STATE} C++执行器=${EXEC_STATE}"
+# 6) 顶置 60 fps 独立线程 USB 粗定位与避障节点（当 /dev/video0 与标定外参就绪时自动拉起）
+OV_STATE="跳过"
+if [ -f runtime/overhead_usb.pid ] && kill -0 "$(cat runtime/overhead_usb.pid 2>/dev/null)" 2>/dev/null; then
+  OV_STATE="已在运行(pid $(cat runtime/overhead_usb.pid))"
+elif [ -e /dev/video0 ] && [ -x install/cs625_sensor_adapter/lib/cs625_sensor_adapter/overhead_usb_observer_node ]; then
+  mkdir -p runtime/logs
+  OV_YAML="$(pwd)/config/real/overhead_usb_homography.yaml"
+  setsid nohup ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args \
+    -p device_index:=0 -p width:=1280 -p height:=720 -p fps:=60.0 \
+    -p homography_yaml:="${OV_YAML}" \
+    < /dev/null > runtime/logs/overhead_usb.log 2>&1 &
+  echo $! > runtime/overhead_usb.pid
+  sleep 2
+  if kill -0 "$(cat runtime/overhead_usb.pid)" 2>/dev/null; then
+    OV_STATE="OK(pid $(cat runtime/overhead_usb.pid))"
+    echo "[开工] 顶置 60 fps USB 相机节点：已启动（独立采集线程，pid $(cat runtime/overhead_usb.pid)）"
+  else
+    OV_STATE="启动失败"
+    echo "[开工] 顶置 USB 相机节点启动失败，见 runtime/logs/overhead_usb.log"
+  fi
+fi
+
+echo "[开工] 汇总：驱动=OK 碰撞场景=OK 四项门=OK 相机=${CAMERA_STATE} 顶置USB=${OV_STATE} 力传感器=${FT_STATE} C++执行器=${EXEC_STATE}"

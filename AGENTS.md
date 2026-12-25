@@ -32,6 +32,10 @@ Speed, joint travel, workspace bounds, collision validity, and force/effort guar
 5. **Real-hardware execution cadence**: one tool call per action; run real-arm actions in the background, report immediately upon dispatch and completion (metrics table + next step); abort/report if any real-arm action has no feedback for >1 minute; distinguish agent reasoning latency from robot latency.
 6. **Dates & ledgers**: overnight work (00:00–06:00) belongs to the starting date; tasks live only in `docs/TODO.md` (not mirrored to Obsidian); worklogs live in `docs/worklogs/YYYY-MM/` and mirror via `scripts/sync_worklog.sh`.
 7. **Real-hardware-anchored analysis & end-to-end-first priority (owner 2026-12-22)**: always anchor every performance, NBV, speed, cycle-time, and force-control analysis to actual measured real-machine logs (`~/cs625_experiment_archive/*/phases.json`, real servo lag, speed slider, real captured clouds) — never extrapolate end-to-end real-cell timing from offline algorithm runtime alone. Prioritize getting the full physical end-to-end milestone working first (e.g., complete 450 mm seated insertion) before refining secondary details.
+8. **Live-hardware execution vs offline refactor separation (owner 2026-12-25 — PROACTIVE REMINDER MANDATORY)**:
+   - Keep **live real-cell runs** in a dedicated short conversation restricted strictly to execution, telemetry observation, safe stop/recovery, and evidence logging — **never hot-patch across multiple files, safety bounds, control loops, URDF/SRDF, or monolith modules while connected to live hardware**, and never keep stacking coupled patches in an over-long compressed conversation (root cause of 2026-12-24 cross-module regressions).
+   - **Proactive check before editing**: whenever the user asks for a code/config change during a live-hardware session, a heavily compressed conversation, or touching coupled files (`common.yaml`, `safety_limits.py`, `run_pick_and_place.py`, C++ nodes, `cs625_hmi/`, URDF/SRDF), the agent MUST proactively pause and tell the user whether it is safe to do here or should be logged and deferred to an offline high-depth main conversation with full C++ / pytest / SIL / MuJoCo verification before returning to the real cell.
+   - **Architectural enforcement**: eliminate scattered duplicate state across files (single authoritative source only) and forbid further monolith growth (split orchestration into focused modules; run dirty-worktree / regression check before real-hardware launch).
 
 ## 3. Project Goal, Environment Entry & Architecture
 
@@ -69,4 +73,5 @@ Speed, joint travel, workspace bounds, collision validity, and force/effort guar
   python3 scripts/run_task.py --scope load --mode efficient --world sim --dry-run
   python3 scripts/run_task.py --scope load --mode efficient --world sim --plan-only
   ```
+- **HMI / UI live-click gate (2026-12-25 rule)**: after editing `cs625_hmi/` or any interactive panel, never declare done from static DOM checks alone — open a real browser and **actually click** each primary action button (sim start/stop, mode switch, real offline fail-fast, feedback banner update, layout/wrapping check) and inspect screenshots firsthand before reporting.
 - **Branch policy**: `main` is the only active branch; commits run `.git/hooks/pre-commit` (`scripts/pre_commit_check.sh`).

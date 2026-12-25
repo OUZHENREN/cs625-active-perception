@@ -57,6 +57,7 @@ def main() -> int:
     a = ap.parse_args()
     sys.path.insert(0, str(REPO / "scripts"))
     import gripper_page as G
+    from pipeline.safety_guards import check_gripper_action_safe
 
     status = G.run_cmd("status")
     print(f"当前夹爪：{status}")
@@ -67,6 +68,14 @@ def main() -> int:
         print(f"夹爪当前 {width_now} mm，已接近闭合，拒绝重复闭合"); return 3
     if not a.unlock:
         print("拒绝：需要显式 --unlock（确认夹爪里没有工件）"); return 4
+    verdict = check_gripper_action_safe(
+        f"pos:{float(a.width):.1f}",
+        carrying=bool(G.STATE.get("loaded", False)),
+        gripper_pos_mm=float(width_now) if isinstance(width_now, (int, float)) else None,
+        allow_release=bool(a.unlock),
+    )
+    if not verdict.ok:
+        print(f"安全硬锁拒绝：{verdict.reason}"); return 6
     G.STATE["loaded"] = False
     print(f"将在大约 {a.delay} s 后闭合到 {a.width} mm。"
           f"取消：Ctrl-C 或 touch {CANCEL.relative_to(REPO)}")

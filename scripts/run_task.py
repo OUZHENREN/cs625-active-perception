@@ -153,7 +153,7 @@ def effective_for_step(scope: str, mode: str, merged: dict, step: str) -> tuple[
                 sd = json.loads(slot_p.read_text(encoding="utf-8"))
                 st_str = str(sd.get("stamp", ""))
                 age_min = (datetime.now() - datetime.strptime(st_str, "%Y%m%d_%H%M%S")).total_seconds() / 60.0
-                if sd.get("verdict") == "OK" and age_min <= 240.0:
+                if sd.get("verdict") == "OK" and age_min <= float(data.get("reuse_slot_max_age_min", 60.0) or 60.0):
                     names = list(data.get("phases") or [])
                     kept = [n for n in names if str(n) not in ("observe:slot_fine", "observe:slot_coarse")]
                     if names and kept and len(kept) != len(names):
@@ -290,13 +290,19 @@ def resolve_resume(state: dict, scope: str, mode: str, world: str) -> tuple[int,
 
 
 def write_resume_state(scope: str, mode: str, world: str, step: str,
-                       failed_phase: str, start_index: int, phases_total: int) -> None:
+                       failed_phase: str, start_index: int, phases_total: int,
+                       *, max_joint_speed: float = 0.0, force_controller: str = "B",
+                       nbv_mode: str = "fisher_active") -> None:
     """失败时记录"从哪个阶段重试"，供 run_task.py --resume / resume_task.sh 使用。"""
     RESUME_STATE.parent.mkdir(parents=True, exist_ok=True)
     RESUME_STATE.write_text(json.dumps({
         "scope": scope, "mode": mode, "world": world, "step": step,
         "failed_phase": failed_phase, "start_index": start_index,
-        "phases_total": phases_total, "stamp": time.time(),
+        "phases_total": phases_total,
+        "max_joint_speed": float(max_joint_speed or 0.0),
+        "force_controller": str(force_controller or "B"),
+        "nbv_mode": str(nbv_mode or "fisher_active"),
+        "stamp": time.time(),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -341,7 +347,7 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
     max_js = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
     if max_js > 0.0:
         if getattr(args, "world", "real") == "real":
-            max_js = min(max_js, 0.20)
+            max_js = min(max_js, 0.30)
         command += ["--max-joint-speed", f"{max_js:.4f}"]
     force_ctrl = str(getattr(args, "force_controller", "B") or "B")
     if force_ctrl:
@@ -395,16 +401,16 @@ def main() -> int:
                         help="NBV 选位模式：fisher_active = 实拍经验黄金锥约束的主动 Fisher NBV（默认）；"
                              "fisher_local = 站位邻域局部最优；station = 传统预教站位查表")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="用户自选单关节速度上限（rad/s，默认真机 0.10 rad/s [5.7°/s]；"
-                             "空载白名单支持 0.15/0.20 rad/s，带件搬运仍受 0.10 rad/s 上限保护）")
+                        help="用户自选单关节速度上限（rad/s，效率默认空载 ≤ 0.30 rad/s [17.2°/s]；"
+                             "带件搬运受 ≤ 0.20 rad/s [11.5°/s] 硬上限保护）")
     parser.add_argument("--force-controller", default="B",
                         choices=("B", "C_RL", "legacy"),
                         help="插装力控策略：B = 6-DOF 双滚轮轴解析分段导纳（默认）；"
-                             "C_RL = 308 参数无源变阻尼 RL 策略；legacy = 旧版单轴 30 mm 导纳")
+                             "C_RL = 406 参数无源变阻尼 RL 策略；legacy = 旧版单轴 30 mm 导纳")
     parser.add_argument("--max-depth-mm", type=float, default=0.0,
                         help="力控插入最大测试深度（mm，0=完整 444.6 mm；如 220 用于首测入口过滚轮段）")
     parser.add_argument("--reuse-slot-pose", action="store_true",
-                        help="当 runtime/measurements/slot_latest.json 为 OK 且 <4 h 时跳过重复 observe:slot_fine（默认关闭，每次重测）")
+                        help="当 runtime/measurements/slot_latest.json 为 OK 且 ≤60 min 时跳过重复 observe:slot_fine（默认关闭，每次重测）")
     args = parser.parse_args()
 
     common = yaml.safe_load(common_path().read_text(encoding="utf-8"))
@@ -422,9 +428,9 @@ def main() -> int:
     merged["reuse_slot_pose"] = bool(getattr(args, "reuse_slot_pose", False))
     user_speed_cap = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
     if user_speed_cap > 0.0:
-        if args.world == "real" and user_speed_cap > 0.20:
-            print(f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 0.200 rad/s（非空载白名单段仍受 0.100 限制）")
-            user_speed_cap = 0.20
+        if args.world == "real" and user_speed_cap > 0.30:
+            print(f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 0.300 rad/s（带件搬运 ≤ 0.200 rad/s）")
+            user_speed_cap = 0.30
         merged["max_joint_speed_cap"] = round(user_speed_cap, 4)
     effective = write_effective(args.scope, args.mode, merged)
 
@@ -434,9 +440,9 @@ def main() -> int:
     print(f"scope={args.scope} mode={args.mode} world={args.world} nbv_mode={args.nbv_mode} "
           f"force_ctrl={args.force_controller} flow(s)={scope_steps(args.scope)}")
     if user_speed_cap > 0.0:
-        print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，用户自选上限；非白名单段 ≤ min({user_speed_cap:.2f}, 0.10))")
+        print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，空载≤{user_speed_cap:.2f} / 带件≤min({user_speed_cap:.2f}, 0.20))")
     else:
-        print("max joint speed  : 默认（常规/负载段 ≤ 0.10 rad/s [5.7°/s]，空载白名单段 ≤ 0.20 rad/s [11.5°/s]；可用 --max-joint-speed 0.05..0.20 调慢）")
+        print("max joint speed  : 默认（带件搬运 ≤ 0.20 rad/s [11.5°/s]，空载效率段 ≤ 0.30 rad/s [17.2°/s]；可用 --max-joint-speed 0.05..0.30 调速）")
     print(f"effective config : {effective}")
     print(f"control action   : {merged.get('action', '/arm_controller/follow_joint_trajectory')}")
     print_model_summary(model, model_path)
@@ -471,10 +477,8 @@ def main() -> int:
                 band = speed.get("slow_band_mm")
                 extra = f" band={band}" if band else ""
                 print(f"    {name:<28} v={velocity:<6} chunks={chunks}{extra}")
-        approach_cap = 0.12 if args.mode == "efficient" else 0.08
-        print(f"  [速度上限] 实际执行会按安全上限夹紧：approach≤{approach_cap:.2f}({args.mode})  assembly≤0.03  "
-              "insert/straighten≤0.005  pre_grasp≤0.02  grasp≤0.01  关节≤0.10 rad/s(硬上限0.20)；"
-              "上面 v= 是 config 规划值，执行时超上限会被夹并打日志")
+        print("  [速度上限] 实际执行按安全上限治理：空载白名单 ≤ 0.30 rad/s (17.2°/s)  带件搬运 ≤ 0.20 rad/s (11.5°/s)  "
+              "近件零圆角直线 0.06→0.045 m/s  插装导纳 28/18/6.0 mm/s（遇阻自动降慢）")
         print("\ndry run: no motion, no planning")
         if not ok:
             print("dry run gate verdict: REJECT -- a real run would refuse here "
@@ -552,7 +556,21 @@ def main() -> int:
         _signal.signal(_signal.SIGTERM, _on_signal)
     except ValueError:
         pass
+    final_rc = 0
     try:
+        if (getattr(args, "world", "real") == "real"
+                and not getattr(args, "dry_run", False)
+                and not getattr(args, "plan_only", False)):
+            try:
+                from pipeline.safety_guards import check_dirty_safety_files
+                dirty = check_dirty_safety_files(REPO)
+                if dirty:
+                    print("[SAFETY WARNING] 检测到核心安全/控制/URDF/SRDF 文件存在未提交改动 (AGENTS.md Rule 8):")
+                    for dline in dirty[:10]:
+                        print(f"    {dline}")
+                    print("  建议在离线主对话跑完 C++/pytest/SIL/MuJoCo 回归并规范提交后再上真机。")
+            except Exception:  # noqa: BLE001
+                pass
         for index, step in enumerate(steps):
             if index > 0 and args.handover == "confirm":
                 print("\n" + "=" * 60)
@@ -578,7 +596,8 @@ def main() -> int:
                 print((ready.stdout or "").strip())
                 if ready.returncode != 0:
                     print(f"[run_task] 机器人未就绪（code={ready.returncode}），先处理示教器状态")
-                    return ready.returncode
+                    final_rc = int(ready.returncode)
+                    return final_rc
             command = runner_command(step_path, step, args)
             print(f"\n=== [{step}] {' '.join(command)}")
             started = time.time()
@@ -597,12 +616,18 @@ def main() -> int:
                 if not getattr(args, "plan_only", False) and not getattr(args, "dry_run", False):
                     failed_phase, failed_index, phases_total = failed_phase_from_log(
                         RUNTIME / f"phase_log_{step}.json")
-                    write_resume_state(args.scope, args.mode, args.world, step,
-                                       failed_phase, failed_index, phases_total)
+                    write_resume_state(
+                        args.scope, args.mode, args.world, step,
+                        failed_phase, failed_index, phases_total,
+                        max_joint_speed=float(getattr(args, "max_joint_speed", 0.0) or 0.0),
+                        force_controller=str(getattr(args, "force_controller", "B") or "B"),
+                        nbv_mode=str(getattr(args, "nbv_mode", "fisher_active") or "fisher_active"),
+                    )
                     print(f"[resume] 已记录续跑点：阶段 {failed_index + 1}/{phases_total}"
                           f"（{failed_phase}）。修复后运行：bash scripts/resume_task.sh")
                 print(f"[{step}] failed with code {completed.returncode}")
-                return completed.returncode
+                final_rc = int(completed.returncode)
+                return final_rc
 
         elapsed = sum(item.get("seconds", 0) for item in summary["steps"])
         print(f"\nall steps finished in {elapsed:.1f} s")
@@ -616,7 +641,7 @@ def main() -> int:
             stopped = subprocess.run(
                 [sys.executable, "-u",
                  str(pathlib.Path(__file__).resolve().parent / "experiment_recorder.py"),
-                 "stop"], check=False)
+                 "stop", "--result-code", str(final_rc)], check=False)
             run_dirs = sorted((RUNTIME / "experiments").glob("*"),
                               key=lambda p: p.stat().st_mtime,
                               reverse=True) if (RUNTIME / "experiments").exists() else []

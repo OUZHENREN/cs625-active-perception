@@ -73,6 +73,35 @@ class ScreenReport:
     real_limit_violations: list[str]
     wrist_flip_detected: bool
     collision_steps: int
+    min_self_clearance_mm: float = 999.0
+
+
+def compute_tool_arm_min_clearance_mm(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[float, str]:
+    """Compute exact minimum distance (mm) between tool0/camera/fingers and arm links (shoulder..wrist_2)."""
+    tool_ids = [
+        i for i in range(model.ngeom)
+        if model.geom_contype[i] != 0
+        and any(k in (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i) or "") for k in ("tool0_", "finger_"))
+    ]
+    arm_ids = [
+        i for i in range(model.ngeom)
+        if model.geom_contype[i] != 0
+        and any(
+            (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i) or "") == f"{lnk}_col"
+            for lnk in ("shoulder_link", "upperarm_link", "forearm_link", "wrist_1_link", "wrist_2_link")
+        )
+    ]
+    min_mm = 999.0
+    worst = ""
+    for ag in arm_ids:
+        an = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, ag) or ""
+        for tg in tool_ids:
+            dist_mm = float(mujoco.mj_geomDistance(model, data, ag, tg, 0.50, None) * 1000.0)
+            if dist_mm < min_mm:
+                min_mm = dist_mm
+                tn = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, tg) or ""
+                worst = f"{tn}<->{an}"
+    return min_mm, worst
 
 
 def get_arm_qpos_indices(model: mujoco.MjModel) -> np.ndarray:
@@ -292,8 +321,9 @@ def screen_trajectory_for_real(
     dt: float,
     *,
     speed_cap_rad_s: float = 0.20,
+    min_self_clearance_mm: float = 20.0,
 ) -> ScreenReport:
-    """Re-screen any sim_relaxed trajectory against real-hardware limits & collisions."""
+    """Re-screen any sim_relaxed trajectory against real-hardware limits, env & tool-arm self-collisions."""
     qpos_idx = get_arm_qpos_indices(model)
     scratch = mujoco.MjData(model)
 
@@ -304,6 +334,7 @@ def screen_trajectory_for_real(
     violations: list[str] = []
     wrist_flip = False
     col_steps = 0
+    worst_self_mm = 999.0
 
     stride = max(1, len(traj) // 60)
     for k in range(0, len(traj), stride):
@@ -315,10 +346,16 @@ def screen_trajectory_for_real(
             wrist_flip = True
         scratch.qpos[qpos_idx] = q
         mujoco.mj_forward(model, scratch)
+        clr_mm, _ = compute_tool_arm_min_clearance_mm(model, scratch)
+        if clr_mm < worst_self_mm:
+            worst_self_mm = clr_mm
+        if clr_mm < min_self_clearance_mm:
+            col_steps += 1
+            continue
         for c in range(scratch.ncon):
             g1 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, scratch.contact[c].geom1) or ""
             g2 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, scratch.contact[c].geom2) or ""
-            # Flag arm-link collisions with tables/slot/floor
+            # Flag arm-link collisions with tables/slot/floor/tool0/fingers
             if any(x in g1 or x in g2 for x in ("shoulder_link_col", "upperarm_link_col", "forearm_link_col", "wrist_")):
                 if scratch.contact[c].dist < -0.002:
                     col_steps += 1
@@ -328,6 +365,7 @@ def screen_trajectory_for_real(
         len(violations) == 0
         and not wrist_flip
         and col_steps == 0
+        and worst_self_mm >= min_self_clearance_mm
         and max_speed <= speed_cap_rad_s + 0.02
     )
     return ScreenReport(
@@ -337,6 +375,7 @@ def screen_trajectory_for_real(
         real_limit_violations=violations,
         wrist_flip_detected=wrist_flip,
         collision_steps=col_steps,
+        min_self_clearance_mm=round(worst_self_mm, 2),
     )
 
 

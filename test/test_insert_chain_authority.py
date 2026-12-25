@@ -35,16 +35,20 @@ sys.path.insert(0, str(ROOT / "scripts" / "teaching"))
 import pose_math as pm                 # noqa: E402
 
 
-def _manual_chain(slot_xyz, slot_quat, entry_tilt_deg=-9.5):
-    """按 2026-12-22 权威 entry_tilt_deg 全程导槽延伸线口径手算对照（沿倾斜轴反推，无竖直折点）。"""
+def _manual_chain(slot_xyz, slot_quat, entry_tilt_deg=-10.5, entry_slot_x_offset_mm=0.0):
+    """按 2026-12-25 权威 entry_tilt_deg 与槽系入口 X 偏置手算对照（straighten 严守槽底真值）。"""
     import math
+    from scipy.spatial.transform import Rotation as R
     flat, tilted, _pre_legacy = pm.insert_from_slot(slot_xyz, slot_quat,
                                                     tilt_deg=entry_tilt_deg, extra_height_m=0.0)
+    R_slot = R.from_quat(np.asarray(slot_quat, float)).as_matrix()
+    shift_w = R_slot @ np.array([float(entry_slot_x_offset_mm) / 1000.0, 0.0, 0.0], dtype=float)
+    tilted_xyz = np.asarray(tilted[0], float) + shift_w
     stroke_along_axis = 0.4446 / math.cos(math.radians(abs(entry_tilt_deg)))
-    pre = pm.to_pose(pm.translation(pm.to_matrix(tilted[0], tilted[1]), 0.0, 0.0, -stroke_along_axis))
+    pre = pm.to_pose(pm.translation(pm.to_matrix(tilted_xyz.tolist(), tilted[1]), 0.0, 0.0, -stroke_along_axis))
     return (
         np.asarray(pre[0], float),
-        np.asarray(tilted[0], float),
+        tilted_xyz,
         np.asarray(flat[0], float),
     )
 
@@ -81,8 +85,12 @@ def test_live_slot_measurement_wins_over_static_config(monkeypatch):
     live_quat = list(cfg["slot_origin_q"])
     monkeypatch.setattr(rpp, "latest_slot_pose", lambda: (live_slot, live_quat, "live test"))
     chain = rpp.reference_insert_chain()
-    entry_tilt = float((cfg.get("insert_admittance") or {}).get("entry_tilt_deg", -10.0))
-    exp_pre, exp_ins, exp_str = _manual_chain(live_slot, live_quat, entry_tilt_deg=entry_tilt)
+    adm_cfg = cfg.get("insert_admittance") or {}
+    entry_tilt = float(adm_cfg.get("entry_tilt_deg", -10.5))
+    entry_x_mm = float(adm_cfg.get("entry_slot_x_offset_mm", 0.0))
+    exp_pre, exp_ins, exp_str = _manual_chain(
+        live_slot, live_quat, entry_tilt_deg=entry_tilt, entry_slot_x_offset_mm=entry_x_mm
+    )
     assert np.allclose(np.asarray(chain["pre_insert"][0], float), exp_pre, atol=1e-6)
     assert np.allclose(np.asarray(chain["insert"][0], float), exp_ins, atol=1e-6)
     assert np.allclose(np.asarray(chain["straighten"][0], float), exp_str, atol=1e-6)

@@ -65,7 +65,7 @@ DEFAULT_ACTION = "/arm_controller/follow_joint_trajectory"
 # 执行器**不再信任计划文件里的时间戳**：它按这两个上限重新配时/拒绝执行。
 # 2026-11-18 事故：一份关节行程 47.6° 的计划被直接下发，机械臂最终停在"2 倍指令位移"
 # 的位置并越界（J1 128.7°、J6 156.8°），随后驱动失联。此后速度与行程由代码强制。
-MAX_JOINT_SPEED_RAD_S = 0.10     # 单关节速度硬上限 ≈ 5.7 °/s（所有者 2026-11-20 批准，原 0.05）
+MAX_JOINT_SPEED_RAD_S = 0.20     # 单关节速度默认上限 ≈ 11.5 °/s（所有者 2026-12-24 效率主流档批准）
 # 为什么提高：2.86°/s 时控制周期（8 ms）内只前进 0.023°，已接近伺服死区，
 # 表现为「来回抖动」、累积落后；落后超过控制器的 0.2 rad 终点容差就会
 # Aborted due to state tolerance violation（走不到终点）。5.7°/s 仍远低于
@@ -76,7 +76,7 @@ MAX_JOINT_DELTA_RAD = 0.44       # 单个计划文件里任一关节的行程硬
 # 只对下面这些阶段生效（白名单在代码里，不在调用方），其余一律 0.10。
 # 依据：这些段是"去固定示教观测位"和"从观测位到预抓取位上方"，不携带工件、
 # 不接触任何东西，也不在工件的 0.2 m 接近半径内。
-HARD_MAX_JOINT_SPEED_RAD_S = 0.20   # 任何调用方都不得超过这个绝对上限
+HARD_MAX_JOINT_SPEED_RAD_S = 0.30   # 空载白名单效率绝对上限 ≈ 17.2 °/s（所有者 2026-12-24 批准）
 SAFE_TRANSIT_PHASES = (
     "observe:workpiece_coarse_efficient",
     "observe:tables",
@@ -305,17 +305,31 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 from safety_limits import load_joint_limits_rad as _load_joint_limits_rad  # noqa: E402
 
-SAFE_JOINT_LIMITS = _load_joint_limits_rad()
+SAFE_JOINT_LIMITS = _load_joint_limits_rad(profile="loaded")
+UNLOADED_OBSERVE_LIMITS = _load_joint_limits_rad(profile="unloaded_observe")
 MIN_SEGMENT_SEC = 0.25           # 每段最短时间，避免时间戳过密导致控制器插值抖动
 REPO = pathlib.Path(__file__).resolve().parents[1]
 LAST_COMMANDED = REPO / "runtime" / "last_commanded_pose.json"
 
 
+def _resolve_limit_profile(phase: str = "", payload_profile: str = "empty") -> str:
+    """分层安全区间解析：空载观测/NBV/常驻位允许 unloaded_observe（J5 ±135°），带件与抓插严守 loaded（J5 ±120°）。"""
+    ph = (phase or "").strip()
+    if payload_profile != "workpiece" and (
+        ph.startswith(("observe:", "nbv:")) or ph in ("baseline", "standby", "standby_dual_table", "goto_workpiece_coarse")
+    ):
+        return "unloaded_observe"
+    return "loaded"
+
+
 def check_joint_limits_violation(
     latest: dict[str, float],
+    *,
+    profile: str = "loaded",
 ) -> tuple[str, float, float, float] | None:
-    """检查当前六轴是否超出绝对安全区间；越界时返回 (joint_name, value, low, high)。"""
-    for name, low, high in SAFE_JOINT_LIMITS:
+    """检查当前六轴是否超出分层绝对安全区间；越界时返回 (joint_name, value, low, high)。"""
+    active = UNLOADED_OBSERVE_LIMITS if profile == "unloaded_observe" else SAFE_JOINT_LIMITS
+    for name, low, high in active:
         value = latest.get(name)
         if value is not None and not (low <= value <= high):
             return (name, value, low, high)
@@ -376,24 +390,19 @@ def safe_transit_min_segment(phase: str) -> float:
     return MIN_SEGMENT_SEC
 
 
-def safe_joint_limit_map() -> dict[str, tuple[float, float]]:
-    """SAFE_JOINT_LIMITS 的 {关节名: (下限, 上限)} 视图。
-
-    2026-11-25 真机故障：旧代码在这里写 ``dict(SAFE_JOINT_LIMITS)``，而该常量是
-    (name, low, high) 三元组的元组 —— dict() 直接抛 ValueError，于是"下发前检查"
-    变成"下发前崩溃"，整段轨迹发不出去（机械臂一步没动，退出码 1）。
-    同一个错误在 test 里也出现过一次、当时只改了 test 没改源码，这次一并修正。
-    """
-    return {name: (low, high) for name, low, high in SAFE_JOINT_LIMITS}
+def safe_joint_limit_map(profile: str = "loaded") -> dict[str, tuple[float, float]]:
+    """分层关节限位的 {关节名: (下限, 上限)} 视图（支持 loaded / unloaded_observe）。"""
+    active = UNLOADED_OBSERVE_LIMITS if profile == "unloaded_observe" else SAFE_JOINT_LIMITS
+    return {name: (low, high) for name, low, high in active}
 
 
-def trajectory_within_safe_limits(data: dict) -> tuple[bool, str]:
-    """下发前逐点检查轨迹是否在绝对安全关节区间内。
+def trajectory_within_safe_limits(data: dict, *, profile: str = "loaded") -> tuple[bool, str]:
+    """下发前逐点检查轨迹是否在分层绝对安全关节区间内。
 
     返回 (ok, reason)。ok=False 时调用方拒绝下发（exit 19）——这是"下发前"的最后一道
     静态检查，与执行中的在线看门狗互为补充（短轨迹的看门狗可能一次都不跑）。
     """
-    limits = safe_joint_limit_map()
+    limits = safe_joint_limit_map(profile=profile)
     indices = _arm_indices(data["joint_names"])
     for index, point in enumerate(data["points"]):
         for j in indices:
@@ -999,10 +1008,9 @@ def main() -> int:
             print(f"REFUSED_SPEED: governed trajectory still exceeds the cap; nothing sent.")
             return 14
 
-        # --- 2026-11-24 硬闸 2.5：下发前全轨迹点安全区间检查 ---
-        # 执行中的看门狗（JOINT_OUT_OF_RANGE）只在等待循环里轮询，短轨迹可能一次都不跑；
-        # 这里在发送前就把轨迹的每个点与 SAFE_JOINT_LIMITS 比对，越界直接拒绝（exit 19）。
-        in_range, reason = trajectory_within_safe_limits(data)
+        # --- 2026-11-24 硬闸 2.5：下发前全轨迹点分层安全区间检查 ---
+        limit_profile = _resolve_limit_profile(args.phase, args.payload_profile)
+        in_range, reason = trajectory_within_safe_limits(data, profile=limit_profile)
         if not in_range:
             print(f"REFUSED_OUT_OF_RANGE_PLAN: {reason}；不下发")
             return 19
@@ -1338,7 +1346,7 @@ def main() -> int:
                 return 8
             # 2026-11-20 硬闸：执行期间持续采样关节角，任一关节超出绝对安全区间
             # 立即取消目标（合并入主等待循环，避免原先写在主循环之后变成死代码）。
-            out_of_range = check_joint_limits_violation(latest)
+            out_of_range = check_joint_limits_violation(latest, profile=limit_profile)
             if out_of_range:
                 print(f"JOINT_OUT_OF_RANGE during execution: {out_of_range[0]}="
                       f"{out_of_range[1]:.3f} rad outside [{out_of_range[2]:.3f}, "

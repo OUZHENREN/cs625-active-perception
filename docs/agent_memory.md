@@ -8,7 +8,7 @@
   规则和数值；每个数字都能在原文件对应小节里查到。
 - 需要看某条旧结论的完整上下文、事故经过或旧口径写法时，按小节编号去 history 里查，
   原编号与标题保持不变。
-最后更新：2026-12-22
+最后更新：2026-12-25
 
 
 ## 夹爪跨距口径（所有者 2026-12-19 定案）
@@ -42,9 +42,9 @@
 - 急停后人工确认安全，再恢复；不自动续跑。
 - 不用未文档化的 raw TCP 运动；能用官方/师兄接口就用。
 - 保留有意的 120 mm pre-grasp 偏移。
-- 装配动作（抓取、插入、取出）：以 `execute_assembly_chunks.py` `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s 为硬上限（近工件/近插槽接近段用 `--max-joint-speed 0.02` rad/s，插入段对齐 0.005 m/s）；`--time-scale` 自 2026-11-20 起不再叠加到速度。
-- 装配按小段执行，每段停、读 feedback/TCP，再走下一段。
-- 真实和仿真 profile 分开，不混用。
+- 装配动作（抓取、插入、取出）：以 `execute_assembly_chunks.py` `MAX_JOINT_SPEED_RAD_S = 0.20` rad/s 为带件硬上限（空载白名单 `HARD_MAX_JOINT_SPEED_RAD_S = 0.30` rad/s），预抓取单条轨迹连续三段减速 `0.28 → 0.10 → 0.045 rad/s`，插入段走 125 Hz 导纳连续滞后预算（空域 28 / 入口 18 / 槽内 6 mm/s 遇阻平滑降速）；`--time-scale` 自 2026-11-20 起不再叠加到速度。
+- 效率模式已取消自由空间 25° 强制拆段，保留 `MAX_JOINT_DELTA_RAD = 0.44` rad 作为非白名单防飞车保护；自由空间直飞前必须经过双引擎自碰撞（SRDF + MuJoCo + C++17 20 点 FK 间隙 `≥ 20 mm`）与静/动障碍校验。
+- 现场执行与离线重构严格隔离（`AGENTS.md` §2-8）：连着真机只做执行、观测、止损与记录，跨文件大修一律回到离线主对话完整验证后再上真机。
 
 所有者工作方式要求（原 §4，2026-11-04，必须遵守）：
 
@@ -106,20 +106,19 @@
 - 一次运行中最多做 1 次"试探性移动"；失败即停，不得连续试错。
 - 腕部接近 ±45°、手臂接近折叠、或 TCP 距离本体 <0.25 m 的构型，视为危险，执行前必须人工确认。
 
-**⑤ 各关节建议约束角（真机，原 §136）**
+**⑤ 各关节分层安全区间（真机，2026-12-25 重构，单一权威 `config/tasks/common.yaml:safety_limits`）**
 
-| 关节 | 建议安全范围 | 危险/禁止 | 原因 |
+| 关节 | `loaded` 带载/常规区间 | `unloaded_observe` 空载观测区间 | 约束要点 |
 |---|---|---|---|
-| J1 肩转 | **−110° … +110°**（2026-12-18 按转运/插入重标） | \|J1\| > 120° 的"绕到另一侧" | 换构型，易让肘/腕贴近本体 |
-| J2 肩抬 | **−135° … +15°**（执行器 `SAFE_JOINT_LIMITS`）；典型安全态 −75° … −20° | 接近 0°（手臂水平）且肘伸展 | 手臂横伸到桌面高度，会撞桌子；已验证抓取位姿肩部 −124.5° |
-| J3 肘 | **−160° … −45°**（2026-12-18 放宽；转运 IK 解 −59.3° 曾被 −60° 挡下） | 硬件限位 ±180°；低于 −160° 视为过度折叠 | 前臂贴近上臂，自碰撞风险；预抓取解用到 −69° |
-| J4 腕1 | −120° … +120° 建议（硬区间 **±160°**） | \|J4\| > 180°（如 293°） | 线缆缠绕与大角度奇异 |
-| J5 腕2 | −120° … +120° 建议（硬区间 **±160°**） | \|J5\| > 150° | 腕部姿态极端，接近奇异 |
-| J6 腕3 | **−160° … +160°**（2026-12-18 放宽） | \|J6\| > 170° | 电机/相机线缆缠绕（业主明确） |
-| TCP（抓取前） | 分段包围盒 `workspace_bounds.zones`（工件区/插槽区/停放区） | 超出区域或无保护下降 | 桌面在 z≈−0.11 m，避免跨区硬碰撞 |
+| J1 肩转 | **−110° … +110°** | **−115° … +115°** | 严禁绕到另一侧换构型 |
+| J2 肩抬 | **−135° … +15°** | **−135° … +15°** | 严禁手臂横伸桌面高度 |
+| J3 肘 | **−160° … −45°** | **−160° … −45°** | 严禁过度折叠或直伸奇异 |
+| J4 腕1 | **−120° … +120°**（硬区 ±160°） | **−155° … +155°** | 配合 20 mm 实体自间隙硬校验 |
+| J5 腕2 | **−120° … +120°**（带载防翻腕） | **−135° … +135°** | SRDF 已移除 `tool0↔wrist_1/2` 盲区 |
+| J6 腕3 | **−160° … +160°** | **−165° … +165°** | `\|J6\|>170°` 禁止翻转以防绞线 |
+| 双引擎自间隙 | **≥ 20.0 mm** | **≥ 20.0 mm** | MoveIt SRDF + MuJoCo + C++17 20 点 FK 三重拦阻 |
 
-- 抓取前不考虑 TCP 与工件的"碰撞"，但上面的关节区间与 TCP 高度仍然适用；抓取后要额外
-  检查"附着工件"与环境的干涉；任何一次移动前，规划器必须检查【当前状态】不处于接触状态。
+- 抓取前必须先向 MoveIt 注入实测木桌静态工件碰撞体 `real_cell_workpiece_static` 防侧扫；抓紧后改挂附着工件盒。任何移动前必须确认当前状态无接触、不在 60 s 急停冷却期内且通过四方负载对账。
 
 **⑥ TCP 是虚拟点：空载约束工具实体前端（原 §4，2026-11-03）**
 
@@ -148,17 +147,17 @@
 |---|---|---|
 | 插槽与插入位姿权威 | **预插入 / 插入 / 转正一律以当次实测 `slot_origin` 实时推导为准**（所有者 2026-12-20 最终拍板）；`config/tasks/common.yaml` 静态位姿仅作无当次实测兜底参考，不再硬复制旧坐标 | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、`pose_trust_hierarchy.md` |
 | 插入行程与枢轴 | 451.46 mm 纯 `−10°` 通道延伸线 / **ΔZ = 444.6 mm**（`pre_insert` 自 `insert` 沿 `−10°` 工具 Z 纯回退 `451.46 mm`，前 100 mm 空域 `5 mm/s` + 槽内 `3 mm/s` 6-DOF 双滚轮轴导纳 → 槽底绕独立枢轴 `(-46.0, 0.0, 375.5) mm` 转 `+10°` 至 `straighten`）；`INSERT_TOOL_X_BACKOFF_M = 0.0` | `config/tasks/common.yaml`、`scripts/run_pick_and_place.py`、`scripts/real_roller_admittance_insert.py` |
-| 持件与插入限速 | 真机默认单关节上限 **`0.10 rad/s`（5.7°/s）**，空载白名单段可提速至 **`0.15 / 0.20 rad/s`**，带件 `16.26 kg` 搬运硬夹紧 `≤ 0.10 rad/s`（实测 `0.08 rad/s` 抬升峰值 `Σ|τ|=37.12/45 N·m`）；近工件/近槽 `0.02 rad/s`，插入段 `5/3 mm/s` | `scripts/run_pick_and_place.py`、`persistent_planner_executor.cpp`、`config/tasks/load_efficient.yaml` |
+| 持件与插入限速 | 2026-12-24 效率提速档（经所有者批准）：带件默认 `MAX_JOINT_SPEED_RAD_S = 0.20` rad/s（11.5°/s），空载白名单 `HARD_MAX_JOINT_SPEED_RAD_S = 0.30` rad/s（17.2°/s），C++17 C2 S 曲线加速度 `0.35 rad/s²`；近工件零圆角 3 mm 直线 `0.06→0.045 m/s`，插装 `28/18/6.0 mm/s` + 转正 `7.5 s`（遇阻自动降慢） | `scripts/run_pick_and_place.py`、`persistent_planner_executor.cpp`、`config/tasks/load_efficient.yaml` |
 | 安全高度 | `SAFE_HEIGHT_Z = 0.53` | 原 §4（2026-11-05 险情），代码 `lift_before_lateral()` |
 | 手眼链 | `T_base_cam = T_base_tcp @ T_tcp_cam`（**2026-12-14 彩色光学系重标：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm**；`T_tcp_cam = [125.74, 43.01, 18.44] mm`） | `docs/reference/pose_conventions.md` §4.1、`docs/reference/handeye_20261214_result.md` |
 | 当前主线 | **唯一活跃主线 = 效率模式**（`scripts/run_task.py --mode efficient` + `scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）+ 统一 MuJoCo 4.1 仿真（`sim_mujoco/`）+ C++17 实时核心与统一 Web 控制台（见 `docs/plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`） | ADR-006、2026-12-20 总计划 |
 | 工件粗观测基准点 | 以 `config/tasks/common.yaml:observe.workpiece_coarse_efficient` 为单一权威（不在此手写坐标） | `config/tasks/common.yaml` |
 | 力矩绝对上限（分档） | 空载 **25** / 带件 **45** N·m（`--payload-profile empty|workpiece`；带件 35→45 为 **2026-12-18 所有者批准（永久）**，机器人自身保护 46，余量仅 1 N·m）；带件 16.26 kg 抬升实测 Σ|τ| 达 35.0+ | `scripts/execute_assembly_chunks.py`、`scripts/set_payload.py` |
 | 粗观测阈值（从宽） | 覆盖率 ≥**0.50**、中心重复性 ≤**40 mm**、姿态重复性 ≤**40°**、**1 组**出位姿即可（2026-12-15 所有者：粗观测只做先验，不卡细节）；精观测保持 0.90/0.95 覆盖与 1 mm/1° 级 | `scripts/measure_object.py`、`config/tasks/load_efficient.yaml` |
-| 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s（5.7°/s，2026-11-20 由 0.05 提高；2.86°/s 落在伺服死区，导致抖动与终点容差中止） | `scripts/execute_assembly_chunks.py:67`、手册第 34 条 |
+| 关节速度硬上限 | `MAX_JOINT_SPEED_RAD_S = 0.20` rad/s（11.5°/s，2026-12-24 效率提速档，经所有者批准） | `scripts/execute_assembly_chunks.py`、手册第 34 条 |
 | 非自然构型规则 | 腕部**奇异不拒绝**（垂直抓取天然 w2≈90°，已验证 pre_grasp 就是 90.8°）；拒绝的是腕部翻转（wrist_1/wrist_3 行程 >90°，需 `--allow-flip`）与离已验证姿态 >60° 的解 | `scripts/plan_pose_ik.py`、手册第 42 条 |
 | 预抓取位定义 | 抓取位 + **150 mm 垂直 + 10 mm 侧向（2026-11-24 实测取 −Y，+Y 会撞）**；纯垂直下降会让电机保护座蹭工件 | `config/tasks/common.yaml` 的 `pre_grasp`、手册第 44 条 |
-| 接近段减速 | 近工件/近插槽采用 `--max-joint-speed 0.02` 慢速 + 笛卡尔直线；旧 `approach_slowdown` 为 `--tail-fraction 0.40 --tail-scale 2.0` | `scripts/execute_assembly_chunks.py`、手册第 44/81 条 |
+| 接近段减速 | 预抓取单条 C++17 轨迹三级连续减速 `[0.28, 0.10, 0.045] rad/s`（高位口 `Z ≥ 0.625 m`），消除段间停顿与侧扫风险 | `config/tasks/common.yaml:approach_motion`、`scripts/pipeline/grasp_and_transit.py` |
 | 笛卡尔接近的步长 | `move_tcp_linear.py` 的 `step_mm` 是**每次规划的直线长度**（默认 300 mm），不是安全限制；`dwell` 默认 0.05 s。内部 `max_step=0.003` 保证 3 mm 插值 | 手册第 49 条 |
 | 接近工件的运动方式 | **必须用 `scripts/move_tcp_linear.py`（笛卡尔直线）**；关节空间插值只用于远离工件的换位；<200 mm 内禁用关节空间运动 | 手册第 48 条 |
 | 规划场景现状 | **真实单元开机脚本已默认发布桌台/夹具碰撞体**（`apply_real_cell_scene.py --include-tables --table-margin-mm 20`，相机连杆已在 URDF 建模）；工件本体贴近动作仍用点云最近距离判断 | `scripts/start_real_stack.sh`、手册第 45 条 |
@@ -176,9 +175,9 @@
 | 停车位 ↔ 粗观测位 | 两套位姿之间 **wrist_1 必然差 94°**（停车位就是"只把 J4 转到 −80.5°"设计的）→ 超过 90° 翻转闸。这是所有者设计并批准的标准路径：`goto_workpiece_coarse.py` 与 VS Code 任务 ⑬ 内置 `--allow-flip`，放行时打印六关节表；同分支、单轴、终点安全区间内、轨迹无接触 | `config/tasks/common.yaml` 的 `j4_park_pose`、手册第 57 条 |
 | TCP 位姿口径 | 末端是 **`my_end_effector_link`**（2026-12-05 已随新 URDF 改为夹爪扶手中心 `(-30.5, 0.0, 99.5) mm`，`tool_flange_to_tcp_mm = 99.5`），与装机同步后的 `/tcp_pose_broadcaster/pose` 一致；**`tool0` 位于 KWR75 工具端面（Z=+45 mm）**，不可代替 TCP。工件旋转枢轴独立保留在 `(-46.0, 0.0, 375.5) mm` | `config/tasks/common.yaml`、`docs/reference/frames_and_topics.md`、手册第 50 条 |
 | 效率模式的跑法 | **每次开跑前先把阶段清单列给所有者，确认这次要哪几步**（面板效率页同样可勾选；命令行用 `run_task.py ... --phases a,b,c` 或 `--until x`）。不允许不确认就整条流程跑 | 所有者 2026-11-24 要求；`scripts/run_task.py --phases/--until` |
-| 效率模式的阶段清单 | 观察链 = 工件粗观测(2 组×2 帧) → 选站 → 工件精观测(3 组×3 帧) → `observe:slot_coarse` → `observe:slot_fine`（精观测后跑 `check_slot_reference.py`）→ `model:slot` → `baseline` → `pre_grasp`…；`observe_settle_sec: 3.0` | `config/tasks/load_efficient.yaml`、手册第 54/55 条 |
-| 插槽位置可信度检查 | `observe:slot_fine` 的检查：`check_slot_reference.py` 把 slot_latest 与 `runtime/slot_measurement_baseline.json` 自比（同一测量管线自比，避开坐标系约定差）：>10 mm / 2° REFUSE，>3 mm / 1° WARN；基线由所有者确认插槽在标准位置后 `--record` | `scripts/check_slot_reference.py`、手册第 55 条 |
-| 安全换位段提速 | `SAFE_TRANSIT_PHASES` 白名单（observe:* / baseline / pre_grasp 关节腿 / goto_park_pose / goto_workpiece_coarse）：**`HARD_MAX_JOINT_SPEED_RAD_S = 0.20` rad/s（11.5°/s）、单段执行不自动分段、时间戳地板 0.05 s**；接触/装配段仍 0.10 rad/s + 25° 自动分段 + 0.25 s 地板。白名单在执行器代码里，调用方传 `--phase` 才生效；>0.20 被夹断，非白名单传了也不提速 | `scripts/execute_assembly_chunks.py`、手册第 55 条 |
+| 常驻回位点 `standby_dual_table` | `[40, -65, -145, 10, 92, 85]°`（实测自间隙 94.7 mm），不遮挡顶置 USB 视野、靠近工件桌且与插槽桌行程最短 | `config/tasks/common.yaml:observe.standby_dual_table` |
+| 顶置 USB 与主动 NBV | 60 fps `LRCP 1080P` 眼在手外粗定位（C++17 倒角 STL 轮廓 + 走廊 FK 臂体自遮蔽 + 实时 `slot_origin` 订阅）+ C++17 OpenMP 黄金锥 NBV（约 7 ms）与动态 `slot_fine`（约 4 ms）；停用静默跳过 `code=6` 盲拍；收工由 SYSTEM 计划任务 `CS625_OverheadCam_Off` 免 UAC 断电 | `overhead_usb_observer_node.cpp`、`fast_nbv_solver.hpp`、`scripts/overhead_usb_power.sh` |
+| 安全换位段提速 | `SAFE_TRANSIT_PHASES` 白名单（observe:* / baseline / pre_grasp 关节腿 / goto_park_pose / goto_workpiece_coarse）：**`HARD_MAX_JOINT_SPEED_RAD_S = 0.30` rad/s（17.2°/s）、单段执行不自动分段、时间戳地板 0.05 s**；带件搬运与装配段按 `MAX_JOINT_SPEED_RAD_S = 0.20` rad/s（近工件/近插槽严格零圆角 3 mm 直线） | `scripts/execute_assembly_chunks.py`、手册第 55 条 |
 | 一键回粗观测位 | `scripts/goto_workpiece_coarse.py`（VS Code 任务 ⑬）：回 config `observe.workpiece_coarse_efficient`（效率模式起点）；规划走 `plan_pose_ik`，执行走换位白名单；默认只规划，`--execute` 才动臂 | 手册第 55 条 |
 | `--time-scale` 现状 | 自 2026-11-20 起**不再叠加**到速度（治理器只取 max(计划时间戳, dq/上限)）；传 >1.0 会打印提示。要慢：改计划时间戳（速度缩放因子）或 `--max-joint-speed` | `scripts/execute_assembly_chunks.py` 的 `govern_timestamps`、手册第 44 条 |
 | 每阶段的固定开销 | `control_health.py --fix` 6.8 s（现缓存 30 s）、执行器子进程 4.2 s、`sync_command_position` 1.1 s、静置 10 s（现 3 s）——这些叠加就是"发命令一两分钟才动" | 手册第 54 条 |
@@ -230,7 +229,7 @@
 ### 执行速度与行程（2026-11-19，硬闸）
 
 ```text
-· 执行器不信任计划时间戳：按 MAX_JOINT_SPEED_RAD_S = 0.10 rad/s（约 5.7°/s）重新配时，只会更慢。
+· 执行器不信任计划时间戳：按 MAX_JOINT_SPEED_RAD_S = 0.20 rad/s（空载白名单 HARD_MAX_JOINT_SPEED_RAD_S = 0.30 rad/s）重新配时，只会更慢。
 · 任一关节单段行程超过 25°（MAX_JOINT_DELTA_RAD = 0.44 rad）的计划在非白名单阶段触发自动分段（每段 ≤25°）；放行大位移前须打印 6 个关节角并经所有者同意。
 · 每次执行前打印：治理后时长、最大关节速度、各关节行程。
 · 事故来源：2026-11-18 的 47.6° 腕部计划 → 臂停在 2 倍指令位移、越界（J1 128.7/J6 156.8）。
@@ -245,9 +244,9 @@
    全行程 450 mm / ΔZ = 444.6 mm；INSERT_TOOL_X_BACKOFF_M = 0.0；
    运行时只要存在当次实测 slot_origin，预插入/插入/转正一律实时推导，common.yaml 静态位姿仅作无实测兜底参考。
 
-② 速度与滑块（取代原 0.05 rad/s 与 14.3% 理论换算）：
-   execute_assembly_chunks.py 硬上限 MAX_JOINT_SPEED_RAD_S = 0.10 rad/s（安全换位白名单 HARD_MAX_JOINT_SPEED_RAD_S = 0.20 rad/s），
-   单段最大角位移 MAX_JOINT_DELTA_RAD = 0.44 rad（25°）；接近工件/插槽用 --max-joint-speed 0.02 rad/s；
+② 速度与滑块（2026-12-25 效率与分级减速口径）：
+   execute_assembly_chunks.py 带件硬上限 MAX_JOINT_SPEED_RAD_S = 0.20 rad/s（空载白名单 HARD_MAX_JOINT_SPEED_RAD_S = 0.30 rad/s），
+   非白名单单段角位移保护 MAX_JOINT_DELTA_RAD = 0.44 rad（25°）；预抓取采用高位单条三段连续减速 [0.28, 0.10, 0.045] rad/s；
    set_speed_slider.py 默认 DEFAULT_FRACTION = 1.00（100%，2026-12-22 所有者定）。
 
 ③ 手眼口径（取代各 reference 的"未验明、差 0.16 m"）：
@@ -273,14 +272,4 @@
 
 历史条目（§10–§62 等一次性调试记录）见 docs/agent_memory_history.md
 
-**接近类运动一律慢速（所有者 2026-11-26）**：接近工件、接近插槽两类接近段必须用 `--max-joint-speed 0.02`（≈1.1°/s）；`--time-scale` 自 2026-11-20 起不叠加，想更慢只能改 max-joint-speed。自由空间换位才用 0.10–0.20 rad/s。
-
-**示教模式已冻结（所有者 2026-11-26）**：`scripts/teaching/teaching_sequence.py` 及其链路**不再修改**——那一侧用 RVS 走位；当前唯一开发主线是效率模式（`scripts/run_pick_and_place.py` + `config/tasks/load_efficient.yaml`）。
-
-**插入链四步（450 mm 路径 / ΔZ = 444.6 mm）**：`pre_insert`(斜 −10°) → ①竖直降 100 mm → `P0` → ②沿倾斜轴边转边插 350 mm → `insert`（绕旋转枢轴 `(-46.0, 0.0, 375.5) mm`，随深度可转角递减至 `~1.5°`）→ ③触底转平 `+10°`（必要时 Y 向 ±1–2 mm 释放间隙）→ `straighten`；具体坐标以当次实测 `slot_origin` 推导为准，`common.yaml` 仅作参考。
-
-**插槽位姿以当次实测为准（所有者 2026-12-01 / 2026-12-20）**：插槽/工件绝对位姿会漂移，`config/tasks/common.yaml` 静态位姿**仅作无实测时的兜底参考**；`run_pick_and_place.py:reference_insert_chain()` 已改为有当次实测 `slot_origin` 时一律采用实时推导。
-
-**KWR75 与新末端装机标定（已完成，2026-12-05～12-15）**：新 TCP `(-30.5, 0.0, 99.5) mm`、工件旋转枢轴 `(-46.0, 0.0, 375.5) mm`、下游负载 `5.897 kg`（含上法兰/传感器 `6.409 kg`、工件 `9.85 kg`、带件 `16.259 kg`）；12-14 手眼重标留出 `0.50 mm` 已写入 `config/handeye/tcp_to_camera.json`，12-15 KWR75 六维力与重力辨识已写入 `config/real/ft_sensor_calibration.json`。
-
-**2026-12-22 真机首测复盘后现行硬口径**：① KWR75D 实测安全过载 `54 N·m`（额定 `18 N·m × 300%`），独立 125 Hz 看门狗三级拦截：`soft |ΔM|>6.5 N·m / |M_raw|>17.5 N·m`，3 帧（24 ms）硬停 **`|M_raw|>22.0 N·m`、`|\Delta M|>10.0 N·m`、`|\Delta F|>38.0 N`、腕部电流 `|J4/J5/J6|>10.5`**；② 效率主线默认速度 **`0.08 rad/s`**、精观测 **`2 组 × 2 帧`**、跳过 `observe:slot_coarse` 与 `observe:tables`、默认 **`--nbv-mode fisher_active`**（黄金光学锥 `d∈[0.68,0.85] m`、`elev∈[34°,45°]`、三面入射角 `32°–65°`）与 C++17 `fast_cad_icp_cli`；③ 常驻 C++17 平滑执行器 `cs625_persistent_planner_executor` 随 `start_real_stack.sh` 拉起并支持 3 段连续拐角混合；④ `insert` 失败必须 `break` 严禁滑入开环 `straighten`，`C_RL` 强制加载归档 `C_RL_v2` 权重并实时打印路径与 SHA256；⑤ HMI Tab 03 夹爪与 Tab 04 相机控制独立于机械臂急停，收工统一执行 `bash scripts/stop_all_drivers.sh`。
+**2026-12-25 底层安全闭环与 C++17 重构现行口径**：① MoveIt SRDF 移除 `tool0↔wrist_1/2` 自碰撞盲区，与 MuJoCo 及 C++17 20 点 FK 构成 `≥ 20 mm` 三重自间隙锁，搭配 `loaded` / `unloaded_observe` 分层关节区间；② 物理防掉件硬锁（`safety_guards.py`）覆盖 CLI/HMI/脚本全入口，启动静止时自动做四方负载对账，运行时不一致立即拦停；③ C++17 常驻执行器上线 50 ms 抢占式零速刹停 + 60 s 急停冷却 + 单条多段弧长减速，禁止自动重试；④ 顶置 60 fps USB 粗定位（倒角 STL + 走廊 FK 自遮蔽 + JPEG 直出）联动 7 ms C++17 NBV 与 5 ms C++17 桌平面/PCA+ICP；⑤ 抓前注入实测静态工件碰撞体并走高位单条三段连续减速预抓取，取件后走两锚点直飞与插槽系 `-3.0 mm / -10.5°` 入口精修，退槽直回 `standby_dual_table`；⑥ Web HMI 合并为单一顶栏环境切换与单红急停键，MuJoCo 仿真 `sim_skip_observe: false` 闭环同构。

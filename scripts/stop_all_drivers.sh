@@ -166,6 +166,16 @@ for CPP_PID in $(pgrep -f "cs625_persistent_planner_executor|cs625_realtime_admi
 done
 [ "$DRY" = "1" ] || rm -f runtime/persistent_executor.pid
 
+# 7) 顶置 USB 相机（LRCP 1080P-60fps）：停流、触发提权禁用并用 pnputil 回读确认真实断电
+USB_OFF_RC=0
+if [ -x scripts/overhead_usb_power.sh ] || [ -f scripts/overhead_usb_power.sh ]; then
+  if [ "$DRY" = "1" ]; then
+    bash scripts/overhead_usb_power.sh off --dry-run || USB_OFF_RC=$?
+  else
+    bash scripts/overhead_usb_power.sh off || USB_OFF_RC=$?
+  fi
+fi
+
 if [ "$DRY" = "1" ]; then
   echo "[收工] --dry-run：以上为将要停止的进程，未执行"
   if [ -f runtime/camera.pid ]; then
@@ -188,9 +198,16 @@ for CAM_PID_CAND in $(pgrep -f "ros2 launch percipio_camera" 2>/dev/null); do
   fi
 done
 LEFT_VIEW=$(pgrep -f "^python3 scripts/camera_view.py" | head -1)
+LEFT_OV=$(pgrep -f "overhead_usb_observer_node" | head -1)
 echo "  机械臂驱动栈: ${LEFT_ARM:-已停止}"
 echo "  相机驱动:     ${LEFT_CAM:-已停止}"
 echo "  相机查看器:   ${LEFT_VIEW:-已停止}"
+echo "  顶置USB节点:  ${LEFT_OV:-已停止}"
+if [ "${USB_OFF_RC:-0}" = "0" ]; then
+  echo "  顶置USB断电:  已通过 pnputil 回读核验"
+else
+  echo "  顶置USB断电:  ✗ 未通过真实断电核验（exit=${USB_OFF_RC}，请见上方管理员一次性安装命令）"
+fi
 if [ -f runtime/camera.pid ]; then
   echo "  runtime/camera.pid: 仍在（$(cat runtime/camera.pid 2>/dev/null)）"
 else
@@ -225,9 +242,9 @@ else
 fi
 
 if [ -z "${LEFT_ARM:-}" ] && [ -z "${LEFT_CAM:-}" ] && [ -z "${LEFT_VIEW:-}" ] \
-   && [ ! -f runtime/camera.pid ]; then
-  echo "[收工] 全部已关闭"
+   && [ -z "${LEFT_OV:-}" ] && [ ! -f runtime/camera.pid ] && [ "${USB_OFF_RC:-0}" = "0" ]; then
+  echo "[收工] 全部已关闭（含顶置 USB 真实断电核验）"
   exit 0
 fi
-echo "[收工] 仍有残留，请检查上面的 PID" >&2
+echo "[收工] 仍有残留或顶置 USB 未完成真实断电核验，请检查上方输出" >&2
 exit 1

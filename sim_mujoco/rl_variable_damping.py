@@ -229,13 +229,34 @@ class PassiveMLPAdmittancePolicy:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(
             path,
-            policy_type="passive_mlp_v4",
+            policy_type="passive_mlp_v5_1",
             weights=self.weights,
             in_dim=self.IN_DIM,
             hidden_dim=self.HIDDEN_DIM,
             out_dim=self.OUT_DIM,
             feat_names=np.array(self.FEAT_NAMES),
         )
+
+    def export_json(self, path: pathlib.Path) -> str:
+        """Export exact 406-param weights to JSON for C++17 125 Hz RealtimeAdmittanceNode."""
+        import hashlib
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "policy_type": "passive_mlp_v5_1",
+            "in_dim": self.IN_DIM,
+            "hidden_dim": self.HIDDEN_DIM,
+            "out_dim": self.OUT_DIM,
+            "alpha_min": self.ALPHA_MIN,
+            "alpha_max": self.ALPHA_MAX,
+            "beta_min": self.BETA_MIN,
+            "beta_max": self.BETA_MAX,
+            "max_rate_per_s": self.MAX_RATE_PER_S,
+            "weights": [float(w) for w in self.weights.tolist()],
+        }
+        raw = json.dumps(payload, indent=2)
+        sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+        path.write_text(raw, encoding="utf-8")
+        return sha
 
     @classmethod
     def load(cls, path: pathlib.Path = DEFAULT_POLICY_PATH) -> "PassiveMLPAdmittancePolicy":
@@ -249,8 +270,9 @@ PassiveVariableDampingPolicy = PassiveMLPAdmittancePolicy
 
 def load_trained_rl_policy(path: pathlib.Path | None = None) -> PassiveMLPAdmittancePolicy | None:
     candidates = [pathlib.Path(path)] if path is not None else [
-        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
         DEFAULT_POLICY_PATH,
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
     ]
     for cand in candidates:
@@ -444,8 +466,10 @@ def evaluate_insertion_episode(
             abort_reason = f"kwr75_m_raw={m_raw_norm:.2f}Nm>22.0"
             break
 
-        # Mirror real_roller_admittance_insert.py servo-lag feed gate whenever realistic servo lag is active!
+        # Contact-aware velocity-feedforward lag budget (mirrors real_roller_admittance_insert.py & C++17):
+        # Free air allows bounded feedforward lag (no stutter); any contact immediately tightens to 2.6/2.8 mm!
         pause_feed_now = False
+        feed_throttle_now = 1.0
         if servo_tau_s > 0.05:
             q_lag_now = float(np.max(np.abs(q_cur - q_act)))
             cmd_pos_now = ctrl._compose_tcp_from_pivot(
@@ -453,9 +477,31 @@ def evaluate_insertion_episode(
                 math.degrees(ctrl.e_rz), math.degrees(ctrl.e_rx),
             )[0]
             lag_mm_now = float(np.linalg.norm(cell.get_tcp_pose()[0] - cmd_pos_now) * 1000.0)
-            pause_feed_now = (lag_mm_now > 2.8) or (q_lag_now > 0.015)
+            in_impact_zone = (ctrl.depth_m < 0.095) or (ctrl.depth_m >= 0.390)
+            in_contact_now = (
+                in_impact_zone
+                or float(np.linalg.norm(ext[:3])) >= 3.0
+                or float(np.linalg.norm(ext[3:])) >= 0.9
+                or ctrl.state == ContactState.RIM_SEARCH
+            )
+            if in_contact_now:
+                lag_allow_mm = 2.6
+                feed_throttle_now = float(np.clip(1.0 - max(0.0, lag_mm_now - lag_allow_mm) / 1.5, 0.0, 1.0))
+                pause_feed_now = (lag_mm_now > 2.8) or (q_lag_now > 0.015)
+            else:
+                v_cmd_mm_s = max(float(ctrl._smooth_base_feed) * 1000.0, 2.0)
+                lag_allow_mm = min(2.5 + 0.90 * v_cmd_mm_s * float(servo_tau_s), 4.8)
+                feed_throttle_now = float(np.clip(1.0 - max(0.0, lag_mm_now - lag_allow_mm) / 2.2, 0.0, 1.0))
+                pause_feed_now = (lag_mm_now > lag_allow_mm + 2.2) or (q_lag_now > 0.020)
 
-        out = ctrl.step(ext, R_ft, ctrl_dt, raw_moment_norm_nm=m_raw_norm, pause_feed=pause_feed_now)
+        out = ctrl.step(
+            ext,
+            R_ft,
+            ctrl_dt,
+            raw_moment_norm_nm=m_raw_norm,
+            pause_feed=pause_feed_now,
+            feed_throttle=feed_throttle_now,
+        )
         max_rim_attempts = max(max_rim_attempts, int(out.rim_search_attempts))
         action_hist.append((*out.damping_scales_xy_z_ry_rx_rz, out.feed_scale))
         if out.aborted:
@@ -525,22 +571,26 @@ def evaluate_insertion_episode(
     act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 6))
     act_jerk = float(np.mean(np.abs(np.diff(act_arr, axis=0)))) if len(act_arr) > 1 else 0.0
 
-    # Smooth shaped reward encouraging 100% seating + exact floor discovery + low Fx/Fy/Fz/Mx/My/Mz
-    # + horizontal bottom-roller-axle leveling (mean deep & final roll error) + KWR75 |M_raw| & anti-Mz-ping-pong!
+    # C_RL_v5.1 survival-first balanced reward:
+    # Wide 400-pt success spread (+260 / -140) guarantees speed NEVER overrides seating reliability,
+    # while -1.80*sim_s - 2.00*slow_excess + -12*mz_flips eliminates v5's +80% crawl & Mz ping-pong!
     m_raw_excess = max(0.0, peak_m_raw - 15.0)
+    slow_budget_s = 25.0 if servo_tau_s <= 0.05 else 42.0
+    slow_excess_s = max(0.0, sim_s - slow_budget_s)
     reward = (
-        (175.0 if success else -55.0)
+        (260.0 if success else -140.0)
         - 1.35 * min(peak_fz, 120.0)
         - 0.55 * min(peak_fx, 80.0)
         - 2.20 * min(peak_fy, 60.0)
         - 2.80 * min(peak_mx, 25.0)
         - 5.00 * min(peak_my, 35.0)
         - 3.50 * min(peak_mz, 25.0)
-        - 6.00 * min(mz_sign_flips, 12)
+        - 12.00 * min(mz_sign_flips, 12)
         - 4.50 * min(m_raw_excess, 20.0)
         - 10.0 * min(mean_deep_roll_err_deg, 4.0)
         - 12.0 * min(end_roll_err_deg, 4.0)
-        - 1.40 * sim_s
+        - 1.80 * sim_s
+        - 2.00 * min(slow_excess_s, 30.0)
         - 8.0 * min(bot_err_mm, 15.0)
         - 15.0 * min(tilt_deg, 8.0)
         - 5.0 * act_jerk
@@ -713,26 +763,27 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 ft_hz = float(rng.choice([0.0, 50.0, 80.0]))
         else:
             if mode == 0:
-                # Coupled top-rim collision (dy +-4.5..7.0 mm) + roll skew (+-1.5 deg) + real lag
+                # Coupled extreme top-rim collision (dy +-5.0..8.0 mm) + extreme roll skew (+-1.5..2.5 deg) + real lag
                 sign_y = 1.0 if ((bi + gen) % 2 == 0) else -1.0
-                dx = float(rng.uniform(-4.5, 4.5))
-                dy = float(sign_y * rng.uniform(4.5, 7.0))
+                sign_r = 1.0 if (((bi + gen) // 2) % 2 == 0) else -1.0
+                dx = float(rng.uniform(-3.5, 3.5))
+                dy = float(sign_y * rng.uniform(5.0, 8.0))
                 dyaw = float(rng.uniform(-1.0, 1.0))
                 dpitch = float(rng.uniform(-1.2, 1.2))
-                droll = float(rng.uniform(-1.5, 1.5))
+                droll = float(sign_r * rng.uniform(1.2, 2.5))
                 fdz = float(rng.uniform(-3.0, 3.0))
-                mu = float(rng.uniform(0.12, 0.26))
+                mu = float(rng.uniform(0.14, 0.26))
                 solref = 0.0012
                 delay = float(rng.choice([40.0, 60.0]))
-                tau_s = float(rng.uniform(0.18, 0.28))
-                ft_hz = float(rng.choice([32.0, 50.0, 80.0, 100.0]))
+                tau_s = float(rng.uniform(0.18, 0.26))
+                ft_hz = float(rng.choice([32.0, 32.0, 50.0, 80.0]))
             elif mode == 1:
                 # Wide real-calibration entry X/pitch stress
                 dx = float(rng.uniform(-5.2, 5.2))
                 dy = float(rng.uniform(-3.5, 3.5))
                 dyaw = float(rng.uniform(-1.1, 1.1))
                 dpitch = float(rng.uniform(-2.4, 2.4))
-                droll = float(rng.uniform(-1.0, 1.0))
+                droll = float(rng.uniform(-1.2, 1.2))
                 fdz = float(rng.uniform(-2.5, 2.5))
                 mu = float(rng.uniform(0.11, 0.22))
                 solref = 0.0012
@@ -740,33 +791,34 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 tau_s = float(rng.uniform(0.18, 0.26))
                 ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
             elif mode == 2:
-                # Direct real-hardware lag + 32 Hz KWR75 + Rx/Rz non-parallelism stress
-                dx = float(rng.uniform(-4.0, 4.0))
-                dy = float(rng.uniform(-3.2, 3.2))
-                dyaw = float(rng.uniform(-1.2, 1.2))
-                dpitch = float(rng.uniform(-1.6, 1.6))
-                droll = float(rng.uniform(-1.4, 1.4))
+                # Direct real-hardware lag + 32 Hz KWR75 + extreme roll skew (+-1.6..2.5 deg)
+                sign_r = 1.0 if (rng.random() >= 0.5) else -1.0
+                dx = float(rng.uniform(-3.5, 3.5))
+                dy = float(rng.uniform(-4.0, 4.0))
+                dyaw = float(rng.uniform(-1.0, 1.0))
+                dpitch = float(rng.uniform(-1.4, 1.4))
+                droll = float(sign_r * rng.uniform(1.6, 2.5))
                 fdz = float(rng.uniform(-3.5, 3.5))
-                mu = float(rng.uniform(0.14, 0.28))
+                mu = float(rng.uniform(0.15, 0.26))
                 solref = float(rng.uniform(0.0010, 0.0016))
                 delay = float(rng.choice([40.0, 60.0]))
-                tau_s = float(rng.uniform(0.20, 0.28))
+                tau_s = float(rng.uniform(0.20, 0.26))
                 ft_hz = float(rng.choice([32.0, 32.0, 50.0]))
             elif mode == 3:
-                # Extreme single-corner bottom roll (+-0.8..1.5 deg) + rim hit
+                # Extreme single-corner bottom roll (+-1.4..2.4 deg) + Y rim hit (+-5.0..7.8 mm)
                 sign_y = -1.0 if ((bi + gen) % 2 == 0) else 1.0
                 sign_r = 1.0 if (rng.random() >= 0.5) else -1.0
                 dx = float(rng.uniform(-3.5, 3.5))
-                dy = float(sign_y * rng.uniform(5.0, 7.0))
+                dy = float(sign_y * rng.uniform(5.0, 7.8))
                 dyaw = float(rng.uniform(-0.9, 0.9))
                 dpitch = float(rng.uniform(-1.0, 1.0))
-                droll = float(sign_r * rng.uniform(0.8, 1.5))
-                fdz = float(rng.uniform(-3.5, 3.5))
-                mu = float(rng.uniform(0.12, 0.26))
+                droll = float(sign_r * rng.uniform(1.4, 2.4))
+                fdz = float(rng.uniform(-3.0, 3.0))
+                mu = float(rng.uniform(0.14, 0.26))
                 solref = 0.0012
-                delay = 40.0
-                tau_s = float(rng.choice([0.0, 0.22]))
-                ft_hz = float(rng.choice([0.0, 50.0]))
+                delay = 50.0
+                tau_s = float(rng.choice([0.18, 0.22]))
+                ft_hz = float(rng.choice([32.0, 50.0]))
             else:
                 dx = float(rng.uniform(-4.2, 4.2))
                 dy = float(rng.uniform(-3.5, 3.5))
@@ -1000,8 +1052,8 @@ def _train_single_seed(
     if init_weights is not None:
         mu = np.asarray(init_weights, dtype=float).copy()
         sigma_base = np.full(dim, 0.06, dtype=float)
-        sigma_base[n_hid_end:] = 0.12
-        lr = 0.030
+        sigma_base[n_hid_end:] = 0.16
+        lr = 0.035
         init_r, init_succ, init_fz = _eval_val_parallel(pool, mu, val_scenarios, True)
         if init_r >= base_val_r:
             best_w = mu.copy()
@@ -1009,6 +1061,9 @@ def _train_single_seed(
         else:
             best_w = np.zeros(dim, dtype=float)
             best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
+        # Re-center search around neutral/fast beta_v & positive alpha_rz while keeping strict elitism on best_w
+        mu[-1] = max(float(mu[-1]), 0.05)
+        mu[-2] = max(float(mu[-2]), 0.05)
     else:
         # Identity-centered Xavier initialization:
         # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
@@ -1137,9 +1192,14 @@ def train_and_evaluate(
     if init_policy_path is not None and init_policy_path.exists():
         init_weights = PassiveMLPAdmittancePolicy.load(init_policy_path).weights.copy()
         print(f"Warm-starting 3-seed RL fine-tuning from {init_policy_path}", flush=True)
-    # Internal validation anchor (20 stratified scenarios = 4x each of 5 stress modes, strictly disjoint from held-out eval!)
+    # Stratified 20-scenario internal validation anchor (strictly disjoint from held-out eval):
+    # 8 Stage-1 nominal/moderate-lag cases (enforcing fast cycle time + low force + 0 Mz flips)
+    # + 12 Stage-2 extreme rim/roll/real-lag stress cases (enforcing harsh survival & roll leveling).
     val_rng = np.random.default_rng(999999)
-    val_scenarios = _sample_curriculum_batch(val_rng, 20, generations - 1, generations, 99)
+    val_scenarios = (
+        _sample_curriculum_batch(val_rng, 8, 0, generations, 98)
+        + _sample_curriculum_batch(val_rng, 12, generations - 1, generations, 99)
+    )
 
     seed_runs = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
@@ -1165,6 +1225,7 @@ def train_and_evaluate(
         best_w = best_seed_run["best_weights"]
         policy = PassiveMLPAdmittancePolicy(best_w)
         policy.save(DEFAULT_POLICY_PATH)
+        policy.export_json(DEFAULT_POLICY_PATH.with_suffix(".json"))
         # Also save legacy path copy for backward compatibility
         legacy_p = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_variable_damping_policy.npz"
         policy.save(legacy_p)
@@ -1224,7 +1285,7 @@ def train_and_evaluate(
 
     total_rollouts = len(seeds) * generations * pop_size * train_batch
     curves_payload = {
-        "policy_type": "PassiveMLPAdmittancePolicy v4 (18->16->6, 406 params)",
+        "policy_type": "PassiveMLPAdmittancePolicy v5.1 (18->16->6, 406 params)",
         "seeds": list(seeds),
         "generations": generations,
         "pop_size": pop_size,
@@ -1240,7 +1301,7 @@ def train_and_evaluate(
     }
 
     report = {
-        "method": "24-core 3-seed Rim+Roll+Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v4 (Ch. 5.5)",
+        "method": "24-core 3-seed Balanced Rim+Roll+Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v5.1 (Ch. 5.5)",
         "policy_architecture": "18 -> 16 (tanh) -> 6 (tanh), 406 params -> [alpha_xy, alpha_z, alpha_ry, alpha_rx, alpha_rz, beta_v]",
         "passivity_constraints": {
             "K_z": 0.0,
@@ -1467,10 +1528,159 @@ def optimize_baseline_b(workers: int = 24, generations: int = 16, pop_size: int 
     return out
 
 
+def run_stress_rim_roll_benchmark(
+    workers: int = 24,
+    policy_path: pathlib.Path | None = None,
+    out_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """24-core paired extreme stress suite: +-8 mm Y top-rim offset + +-2.5 deg roller-axle roll skew + 220 ms real lag."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(2026122401)
+    # 30 paired Common Random Numbers scenarios explicitly targeting the two highest-risk real failure modes:
+    #   - Group 1 (10): Extreme Y top-rim collision (+-5.5..8.0 mm Y, moderate roll +-1.2 deg)
+    #   - Group 2 (10): Extreme bottom roller-axle roll skew (+-1.6..2.5 deg roll, +-4.0 mm Y)
+    #   - Group 3 (10): Coupled extreme Y (+-5.0..7.5 mm) + extreme roll (+-1.5..2.3 deg) + 220 ms lag + 32 Hz FT
+    scenarios: list[dict[str, Any]] = []
+    for i in range(30):
+        s_y = 1.0 if (i % 2 == 0) else -1.0
+        s_r = 1.0 if ((i // 2) % 2 == 0) else -1.0
+        if i < 10:
+            dy = float(s_y * rng.uniform(5.5, 8.0))
+            droll = float(s_r * rng.uniform(0.4, 1.2))
+            tag = "extreme_Y_rim"
+        elif i < 20:
+            dy = float(s_y * rng.uniform(1.5, 4.0))
+            droll = float(s_r * rng.uniform(1.6, 2.5))
+            tag = "extreme_roll_skew"
+        else:
+            dy = float(s_y * rng.uniform(5.0, 7.5))
+            droll = float(s_r * rng.uniform(1.5, 2.3))
+            tag = "coupled_Y_roll"
+        scenarios.append({
+            "trial_id": 9500 + i,
+            "group": tag,
+            "dx_mm": float(rng.uniform(-3.0, 3.0)),
+            "dy_mm": dy,
+            "dyaw_deg": float(rng.uniform(-0.8, 0.8)),
+            "dpitch_deg": float(rng.uniform(-1.0, 1.0)),
+            "droll_deg": droll,
+            "floor_dz_mm": float(rng.uniform(-2.5, 2.5)),
+            "slot_mu": float(rng.uniform(0.16, 0.24)),
+            "solref_tc": 0.0012,
+            "delay_ms": 50.0,
+            "servo_tau_s": 0.22,
+            "ft_rate_hz": 32.0,
+        })
+
+    # Match newly tuned real-cell parameters (B_xyz=(820,1250,726.9) + B_rx=200/K_rx=1.5/max_rx=3.5/max_y=26mm + RIM_SEARCH +-10mm Y)
+    pov_new = {
+        "B_xyz": (820.0, 1250.0, 726.9),
+        "B_rx": 200.0,
+        "K_rx": 1.5,
+        "max_corr_rx_deg": 3.5,
+        "max_corr_y_m": 0.0260,
+        "rim_search_enabled": True,
+        "rim_search_max_depth_m": 0.185,
+        "rim_search_fz_trigger_n": 8.5,
+        "rim_search_fy_trigger_n": 9.0,
+        "rim_search_mx_trigger_nm": 2.2,
+        "rim_search_lift_m": 0.0050,
+        "rim_search_step_m": 0.0025,
+        "rim_search_max_y_m": 0.0100,
+        "rim_search_max_attempts": 5,
+        "bottom_level_mx_threshold_nm": 2.5,
+        "bottom_level_mx_release_nm": 2.0,
+    }
+    pol_p = policy_path or (REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz")
+    if not pol_p.is_file():
+        pol_p = DEFAULT_POLICY_PATH
+    policy_obj = load_trained_rl_policy(pol_p)
+    theta_vec = policy_obj.weights.copy() if policy_obj is not None else np.zeros(PassiveMLPAdmittancePolicy().param_dim)
+
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+        rows_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": pov_new}) for sc in scenarios]))
+        rows_c = list(pool.map(_eval_single_star, [(theta_vec, True, {**sc, "params_override": pov_new}) for sc in scenarios]))
+
+    agg_b = _aggregate_eval(rows_b)
+    agg_c = _aggregate_eval(rows_c)
+    by_group: dict[str, Any] = {}
+    for g in ("extreme_Y_rim", "extreme_roll_skew", "coupled_Y_roll"):
+        idx = [i for i, sc in enumerate(scenarios) if sc["group"] == g]
+        by_group[g] = {
+            "B": _aggregate_eval([rows_b[i] for i in idx]),
+            "C_RL": _aggregate_eval([rows_c[i] for i in idx]),
+        }
+
+    print(f"\n=== MuJoCo 24-Core Extreme Y-Rim (+-8mm) & Roll (+-2.5deg) + 220ms Lag Benchmark (N=30 paired) ===", flush=True)
+    for label, agg in (("B_upgraded", agg_b), ("C_RL", agg_c)):
+        print(
+            f"  {label:12s}: succ={agg['success']:2d}/{agg['n']} ({agg['success_rate']*100:5.1f}%) | "
+            f"peak_Fz={agg['mean_peak_fz_n']:5.1f} N | peak_Mx={agg.get('mean_peak_mx_nm', 0.0):4.2f} Nm | "
+            f"peak_Mraw={agg['mean_peak_m_raw_nm']:5.2f} Nm (max {agg['max_peak_m_raw_nm']:5.2f}) | "
+            f"rim_trig={agg.get('rim_search_triggered_count', 0)} (avg {agg.get('mean_rim_search_attempts', 0.0):.2f}) | "
+            f"time={agg['mean_time_s']:.1f}s | R={agg['mean_reward']:+.1f}",
+            flush=True,
+        )
+    for g, gd in by_group.items():
+        print(
+            f"    [{g:18s}] B={gd['B']['success']}/{gd['B']['n']} (Fz={gd['B']['mean_peak_fz_n']:.1f}N, Mraw={gd['B']['mean_peak_m_raw_nm']:.2f}Nm) | "
+            f"C_RL={gd['C_RL']['success']}/{gd['C_RL']['n']} (Fz={gd['C_RL']['mean_peak_fz_n']:.1f}N, Mraw={gd['C_RL']['mean_peak_m_raw_nm']:.2f}Nm)",
+            flush=True,
+        )
+
+    save_dir = out_dir or (REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224")
+    save_dir.mkdir(parents=True, exist_ok=True)
+    report = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "wall_time_s": round(time.perf_counter() - t0, 2),
+        "policy_path": str(pol_p),
+        "n_paired": len(scenarios),
+        "params_override": pov_new,
+        "B_upgraded": agg_b,
+        "C_RL": agg_c,
+        "by_group": by_group,
+        "trials_B": rows_b,
+        "trials_C_RL": rows_c,
+    }
+    json_path = save_dir / "stress_rim_roll_20261224.json"
+    json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # Save publication-ready comparison figure
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2), dpi=160)
+        groups = ["extreme_Y_rim", "extreme_roll_skew", "coupled_Y_roll"]
+        labels_cn = ["Y-Rim (+-8mm)", "Roll (+-2.5deg)", "Coupled Y+Roll"]
+        x = np.arange(len(groups))
+        w_bar = 0.34
+        axes[0].bar(x - w_bar / 2, [by_group[g]["B"]["success_rate"] * 100 for g in groups], w_bar, label="B (Analytical)", color="#38bdf8")
+        axes[0].bar(x + w_bar / 2, [by_group[g]["C_RL"]["success_rate"] * 100 for g in groups], w_bar, label="C_RL (Passive MLP)", color="#10b981")
+        axes[0].set_ylim(0, 112); axes[0].set_ylabel("Success Rate (%)"); axes[0].set_title("Success Rate (N=30 Paired)"); axes[0].set_xticks(x, labels_cn); axes[0].legend(); axes[0].grid(axis="y", alpha=0.3)
+
+        axes[1].bar(x - w_bar / 2, [by_group[g]["B"]["mean_peak_fz_n"] for g in groups], w_bar, label="B", color="#38bdf8")
+        axes[1].bar(x + w_bar / 2, [by_group[g]["C_RL"]["mean_peak_fz_n"] for g in groups], w_bar, label="C_RL", color="#10b981")
+        axes[1].set_ylabel("Mean Peak |Fz| (N)"); axes[1].set_title("Axial Contact Force"); axes[1].set_xticks(x, labels_cn); axes[1].grid(axis="y", alpha=0.3)
+
+        axes[2].bar(x - w_bar / 2, [by_group[g]["B"]["mean_peak_m_raw_nm"] for g in groups], w_bar, label="B", color="#38bdf8")
+        axes[2].bar(x + w_bar / 2, [by_group[g]["C_RL"]["mean_peak_m_raw_nm"] for g in groups], w_bar, label="C_RL", color="#10b981")
+        axes[2].axhline(18.0, color="#ef4444", linestyle="--", linewidth=1.2, label="KWR75 18 Nm rating")
+        axes[2].set_ylabel("Mean Peak |M_raw| (N·m)"); axes[2].set_title("Wrist Moment Safety"); axes[2].set_xticks(x, labels_cn); axes[2].legend(); axes[2].grid(axis="y", alpha=0.3)
+        fig.tight_layout()
+        fig.savefig(save_dir / "stress_rim_roll_b_vs_crl.png", dpi=160)
+        plt.close(fig)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] plot skipped: {exc}")
+    print(f"Saved stress report -> {json_path}", flush=True)
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Train & evaluate 24-core 3-seed Passive MLP Variable-Damping RL v4 (Ch. 5.5)")
     ap.add_argument("--reproduce-lag-pingpong", action="store_true", help="Reproduce real 0.25s lag + 32Hz Mz<->Rz ping-pong")
     ap.add_argument("--optimize-baseline-b", action="store_true", help="Optimize fixed-param analytical baseline B on 24 cores")
+    ap.add_argument("--eval-stress-rim-roll", action="store_true", help="Run N=30 paired +-8mm Y-rim & +-2.5deg Roll + 220ms lag benchmark")
     ap.add_argument("--generations", type=int, default=45)
     ap.add_argument("--pop-size", type=int, default=24)
     ap.add_argument("--train-batch", type=int, default=5)
@@ -1484,6 +1694,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.optimize_baseline_b:
         optimize_baseline_b(workers=args.workers, generations=args.generations, pop_size=args.pop_size)
+        return 0
+    if args.eval_stress_rim_roll:
+        run_stress_rim_roll_benchmark(
+            workers=args.workers,
+            policy_path=pathlib.Path(args.init_policy) if args.init_policy else None,
+        )
         return 0
     train_and_evaluate(
         seeds=tuple(args.seeds),

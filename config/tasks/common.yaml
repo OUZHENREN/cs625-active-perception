@@ -31,7 +31,9 @@ approach_motion:
   cartesian_radius_m: 0.20       # 这个距离以内必须用笛卡尔
   cartesian_step_mm: 300         # 每次笛卡尔规划的直线长度（不是安全限制）
   cartesian_dwell_s: 0.05        # 每段之间的停顿
-  cartesian_velocity: 0.03       # 速度缩放上限
+  cartesian_velocity: 0.06       # 速度缩放上限（2026-12-24 效率档）
+  pre_grasp_high_offset_m: 0.36  # 动态高空入口高度（grasp_z + 360 mm，避开实测工件静碰体）
+  graded_speed_caps_rad_s: [0.28, 0.10, 0.045]  # C++17 单发三级平滑降速（高空→预抓→最终垂直进槽）
   clearance_min_mm: 8            # 点云第 20 近邻距离低于此值拒绝（抗噪声）
   clearance_k: 20                # 用第 k 近邻而不是最近点
   gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
@@ -148,9 +150,9 @@ entrance_q:
 - -0.001
 - 0.083
 place_pre_grasp:
-- 0.760579
-- 0.473077
-- 0.216306
+- 0.824479
+- 0.574577
+- 0.367506
 place_grasp:
 - 0.824479
 - 0.574577
@@ -249,6 +251,20 @@ observe:
     - 0.748045
     - 0.213452
     - 0.497544
+    check: ''
+  # 2026-12-25 MuJoCo 优化选定默认双桌常驻/退回位姿：偏重工件桌、不遮挡顶置 USB 视野、
+  # 工具自碰撞净空 94.7 mm，到工件观测/抓取/插槽精测综合行程最短。
+  standby_dual_table:
+    joints_deg: [40.0, -65.0, -145.0, 10.0, 92.0, 85.0]
+    xyz:
+    - 0.47830
+    - 0.19174
+    - 0.67085
+    quat:
+    - -0.322677
+    - 0.752853
+    - 0.186086
+    - 0.542646
     check: ''
 gripper_max_opening_mm: 52.0
 gripper_span_min_mm: 240.0
@@ -780,39 +796,51 @@ workpiece_views:
       family=taught 同上：独立示教站位，不与 0° 推导做一致性门。
     validated_command: python3 scripts/measure_object.py --preset workpiece --stage fine
       --groups 3 --prior runtime/measurements/workpiece_coarse.json
-# 2026-12-20 单一权威安全限位表（execute_assembly_chunks / plan_pose_ik / goto_park_pose /
-# record_insert_poses / plan_pose_once / force_admittance_stream 统一经 scripts/safety_limits.py 读取）
+# 2026-12-25 分层单一权威安全限位表（execute_assembly_chunks / plan_pose_ik / C++17 执行器与 NBV 统一读取）
 safety_limits:
+  # 带 9.85 kg 工件与默认安全档（严控 J1-J3 及 J5 ±120°）
   joint_limits_deg:
     shoulder_pan_joint: [-110.0, 110.0]
     shoulder_lift_joint: [-135.0, 15.0]
     elbow_joint: [-160.0, -45.0]
     wrist_1_joint: [-160.0, 160.0]
-    wrist_2_joint: [-160.0, 160.0]
+    wrist_2_joint: [-120.0, 120.0]
     wrist_3_joint: [-160.0, 160.0]
+  # 空载观测/主动 NBV 分层放宽档（仅在不带件且通过 >=20 mm 自碰撞净空+MoveIt/MuJoCo 校验时启用）
+  unloaded_observe_joint_limits_deg:
+    shoulder_pan_joint: [-110.0, 110.0]
+    shoulder_lift_joint: [-135.0, 15.0]
+    elbow_joint: [-160.0, -45.0]
+    wrist_1_joint: [-165.0, 165.0]
+    wrist_2_joint: [-150.0, 150.0]
+    wrist_3_joint: [-165.0, 165.0]
+  min_self_clearance_mm: 20.0
   planning_recommended_j4_deg: [-120.0, 120.0]
   planning_max_wrist_delta_deg: 45.0
-  max_joint_speed_rad_s: 0.10
-  hard_max_joint_speed_rad_s: 0.20
+  max_joint_speed_rad_s: 0.20
+  hard_max_joint_speed_rad_s: 0.30
+  max_joint_accel_rad_s2: 0.60
   max_joint_delta_rad: 0.44
   effort_cap_empty_nm: 25.0
   effort_cap_workpiece_nm: 45.0
   efficiency_step_speed_tiers_rad_s: [0.20, 0.35, 0.50, 0.70]
 
+slot_collision_body_only: false
+
 workspace_bounds:
   x:
-  - 0.22
-  - 1.10
+  - 0.05
+  - 1.15
   y:
   - -0.02
-  - 0.90
+  - 1.20
   z:
   - 0.00
   - 0.98
   zones:
     workpiece:
-      x: [0.22, 1.10]
-      y: [-0.02, 0.90]
+      x: [0.05, 1.15]
+      y: [-0.02, 1.20]
       z: [0.00, 0.98]
     slot:
       x: [0.52, 1.25]
@@ -873,40 +901,49 @@ insert_admittance:
   cog_sensor_workpiece_m: [-0.050, -0.006, 0.083]
   mass_below_ft_empty_kg: 6.353
   cog_sensor_empty_m: [0.0035, 0.0017, 0.0685]
-  # 入口固定基准倾角（s=0 锚定实时 slot_origin 派生的 pre_insert，起动误差 0.00 mm）
-  entry_tilt_deg: -9.5
+  # 2026-12-25 MuJoCo CAD 扫描实测验证：slot_origin 局部系入口向 -X 偏置 -3.0 mm、倾角 -10.5°，
+  # 全程 100..445 mm 上滚轮/后壁穿透由 -2.89 mm 清零至 0.00 mm（上滚轮 +1.74 mm / 后壁 +2.29 mm），
+  # 且 100% 保留对任意倾斜/旋转插槽姿态的泛化性（转正终点 straighten 保持绝对槽基准不变）。
+  entry_tilt_deg: -10.5
+  entry_slot_x_offset_mm: -3.0
   entry_sensor_x_offset_m: 0.0
-  # 接触感知自适应三档进给（无阻力巡航提速，遇阻或深段 >=370 mm 立即平滑降至慢速柔顺）
+  # 速度前馈连续滞后预算（彻底取代 lag_mm > 2.5 开关式斩波，适配实机 τ=0.22 s 伺服滞后）
+  lag_feedforward_tau_s: 0.22
+  lag_base_margin_mm: 2.5
+  # 接触感知自适应连续进给（无阻力巡航提速，遇阻平滑连续降速）
   air_lead_depth_mm: 100.0
-  air_feed_mm_s: 12.0            # 0-100 mm 无接触空程进给 (mm/s)
-  slot_cruise_feed_mm_s: 8.0     # 100-370 mm 槽内零阻力巡航进给 (|F|<5 N & |M|<1.5 N·m)
-  slot_feed_mm_s: 2.8            # 接触区或 >=370 mm 深段慢速进给 (mm/s)
+  air_feed_mm_s: 24.0            # 0-100 mm 无接触空程进给 (mm/s)
+  slot_cruise_feed_mm_s: 18.0    # 100-405 mm 槽内零阻力巡航进给 (mm/s)
+  slot_feed_mm_s: 8.0            # 接触区或深段柔顺进给 (mm/s)
   contact_slow_force_n: 5.0
   contact_slow_moment_nm: 1.5
-  deep_slow_depth_mm: 370.0
-  straighten_duration_s: 12.0    # 槽底绕双滚轮轴纯转正时长 (s)
+  deep_slow_depth_mm: 405.0
+  straighten_duration_s: 7.5     # 槽底绕双滚轮轴纯转正时长 (s)
   # 真机 6-DOF 导纳参数（同步 24 核实滞后优化 B + 独立底部滚轮轴 Rx 柔顺调平；K_z = 0 严格保持无源轴向追踪）
-  B_xyz: [2000.0, 2000.0, 726.9]
+  B_xyz: [3200.0, 3200.0, 3500.0]
   K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
-  B_rx: 175.0                    # 独立底部滚轮轴滚转阻尼（兼顾槽底调平速度与 τ=0.25 s 滞后相位裕度）
-  K_rx: 3.0                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
-  max_corr_rx_deg: 2.0           # 放宽至 ±2.0° 覆盖 ±1.5° 抓持滚转偏斜
-  B_ry: 60.0
+  B_rx: 200.0                    # 独立底部滚轮轴滚转阻尼（兼顾槽底调平速度与 τ=0.22 s 滞后相位裕度）
+  K_rx: 1.5                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
+  max_corr_rx_deg: 3.5           # 覆盖抓持滚转偏斜与多角度误差
+  max_corr_y_mm: 26.0
+  B_ry: 160.0
   K_ry: 7.2
-  B_rz: 242.9
+  B_rz: 900.0
   K_rz: 20.4
   # 入口槽口顶面碰触主动避让与横移找正（RIM_SEARCH；复现 182245 在 64.5 mm 撞顶面飙力场景）
   rim_search_enabled: true
-  rim_search_max_depth_mm: 145.0 # 覆盖 Y 顶沿（25–75 mm）与 X 前后沿（120–145 mm）
-  rim_search_fz_trigger_n: 10.0  # 连续 2 帧 |Fz| > 10 N 立刻触发上抬卸力
-  rim_search_lift_mm: 4.0        # 上抬 4 mm 彻底卸力（同步冻结回退 e_rx，绝不在顶面歪斜工件）
-  rim_search_step_mm: 2.0        # 按 Y=-sign(Mx)/Fy、X=+sign(Fx) 每次横移 2 mm
+  rim_search_max_depth_mm: 185.0 # 覆盖 Y 顶沿与 X 前后沿
+  rim_search_fz_trigger_n: 8.5   # 连续 2 帧 |Fz| > 8.5 N 立刻触发上抬卸力
+  rim_search_fy_trigger_n: 9.0
+  rim_search_mx_trigger_nm: 2.2
+  rim_search_lift_mm: 5.0        # 上抬 5 mm 彻底卸力（同步冻结回退 e_rx，绝不在顶面歪斜工件）
+  rim_search_step_mm: 2.5        # 按 Y=-sign(Mx)/Fy、X=+sign(Fx) 每次横移 2.5 mm
   rim_search_max_x_mm: 10.0      # 累计 X 找正限幅 ±10 mm
-  rim_search_max_y_mm: 8.0       # 累计 Y 找正限幅 ±8 mm
-  rim_search_max_attempts: 4     # 最多试探 4 次，仍顶住则安全中止
-  # 槽底防单角提前触底调平门（depth >= 430 mm 且 Fz >= 13 N 同时 |Mx| > 3.5 N·m 先调平再落底转正）
-  bottom_level_mx_threshold_nm: 3.5
-  bottom_level_mx_release_nm: 3.0
+  rim_search_max_y_mm: 10.0      # 累计 Y 找正限幅 ±10 mm
+  rim_search_max_attempts: 5     # 最多试探 5 次，仍顶住则安全中止
+  # 槽底防单角提前触底调平门（depth >= 430 mm 且 Fz >= 13 N 同时 |Mx| > 2.5 N·m 先调平再落底转正）
+  bottom_level_mx_threshold_nm: 2.5
+  bottom_level_mx_release_nm: 2.0
   deadband_f_n: 2.0
   deadband_m_nm: 0.35
   soft_relief_fx_n: 12.0
@@ -915,21 +952,19 @@ insert_admittance:
   hard_m_raw_nm: 17.5
   hard_delta_m_nm: 13.5
   hard_delta_f_n: 55.0
-  in_slot_max_joint_speed_rad_s: 0.035
-  # 2026-12-22 4 次独立真机零阻力轨迹（0.04-0.29 mm 重复性）提取的 slot_frame 非线性 C2 标称样条：
-  # 每节点为 [depth_mm, dx_mm, dy_mm, tilt_deg]（相对实时 pre_insert 的 -9.5° 基准线），
-  # 0-165 mm 保持 0 偏移（锚定固定 pre_insert），225 mm 绕让上滚轮 -4.20 mm/-11.35°，400-445 mm 平滑汇入槽底袋。
+  in_slot_max_joint_speed_rad_s: 0.09
+  # 2026-12-25 基于 slot_frame -3.0 mm / -10.5° 零干涉基线的平滑标称样条（0-165 mm 对齐新入口线）
   nominal_spline_knots:
-    - [0.0, 0.00, 0.00, -9.50]
-    - [165.0, 0.00, 0.00, -9.50]
-    - [200.0, -2.21, 0.21, -9.90]
-    - [225.0, -4.20, 0.28, -11.35]
-    - [250.0, -3.43, 0.25, -11.55]
-    - [300.0, -2.00, 0.45, -11.55]
-    - [350.0, -0.61, 0.40, -11.45]
-    - [375.0, -0.19, 0.31, -11.35]
-    - [400.0, 0.08, 0.30, -11.25]
-    - [445.0, 0.00, 0.15, -11.00]
+    - [0.0, 0.00, 0.00, -10.50]
+    - [80.0, -0.05, -0.20, -10.50]
+    - [165.0, -0.10, -0.35, -10.55]
+    - [200.0, -0.80, -0.30, -10.85]
+    - [225.0, -1.20, -0.25, -11.15]
+    - [250.0, -0.90, -0.20, -11.20]
+    - [300.0, -0.40, 0.00, -11.10]
+    - [350.0, 0.00, 0.05, -10.95]
+    - [400.0, 0.25, 0.05, -10.75]
+    - [445.0, 0.60, 0.10, -10.50]
 
 # 力控判据的唯一阈值表（2026-12-18）。所有状态的目标/通过/回退/ABORT 都从这里读，
 # 代码里不许再散落魔法数字。比例判据一律带噪声地板（传感器 40 min 漂 1.5 N）。

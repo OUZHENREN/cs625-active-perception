@@ -21,8 +21,8 @@
 action: "/joint_trajectory_controller/follow_joint_trajectory"
 world: sim
 sim_workpiece_model: shielding_module
-# 2026-12-19 所有者批准：仿真跳过 observe:* 相（空转、无指标），直接 grasp→lift
-sim_skip_observe: true
+# 2026-12-25 架构对齐：取消仿真屏蔽视觉闭环（仿真与真机保持同构流程，不再跳过 observe:*）
+sim_skip_observe: false
 
 # 规划端点精度（rad）：传给 MoveIt JointConstraint 的 tolerance_above/below。
 # 真机保持严格 0.002 rad（config/tasks/common.yaml，所有者 2026-12-19）；

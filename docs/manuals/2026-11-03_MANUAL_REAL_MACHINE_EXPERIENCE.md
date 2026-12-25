@@ -113,6 +113,12 @@
 | 100 | 插入段改力控（导纳，目标 ΔFz=5 N、20 µm 步长、预算 30 mm）；纯位置控制在 45.2 N·m 触发保护；力控不解决重力矩，仍近 45 就要改姿态 | `python3 scripts/force_control_admittance.py --sil`；开关 `config/tasks/common.yaml:insert_admittance` |
 | 101 | 插入段完整流程（含**插入前姿态前验**：实测 vs −10° 差 >0.8° 先纠姿再下压）+ 三层保护（力卫士/单关节 70%/Σ\|τ\| 45）+ 插入链以最新插槽精测为权威 | 见本节步骤 1–14；`python3 scripts/check_insert_path.py` |
 | 102 | 拓展坞重排 COM 口（夹爪 COM9→COM12）+ `usbipd attach` 报 Device busy（ft 节点占着 COM7）+ 力传感器交付仅 32 Hz（Windows 流）→ 停节点再 attach，走 `/dev/ttyUSB0` 回到 ~900–1000 Hz | `usbipd list`；`[System.IO.Ports.SerialPort]::GetPortNames()`；`ros2 topic hz /ft_sensor/wrench` 应 ≥900 |
+| 103 | `unload` 放件后上提勾住 9.85 kg 工件（非阻塞松爪挂件） | `d8_release` 未等夹爪物理闭合到位（需 5.2 s）且未切回 `empty` 负载档；已改四重闭环互锁 `safe_release_workpiece_verified()` |
+| 104 | `nbv:workpiece` 将 `J5` 折至 `+141.36°` 逼近 `J4` 壳体，MoveIt 未拦 | SRDF 误禁了 `tool0↔wrist_1/2` 自碰撞；已移除盲区并加 MuJoCo + C++17 20 点 FK `≥20 mm` 硬间隙与分层关节区间 |
+| 105 | `run_unload` 空中闭合归零致 9.85 kg 掉件 + 按停后机械臂回摆 | `run_unload` 漏过滤 `--phases` 且含 3 次自动重试、急停硬取消弹回；已上物理防掉件硬锁、50 ms 零速抢占急停与 60 s 冷却 |
+| 106 | `pre_grasp` 低空 `Z=0.448 m` 以 `0.30 rad/s` 斜扫工件侧上方被力矩护卫刹停 | 抓前 MoveIt 缺失实测工件碰撞体且高位口过低未减速；已注入 `real_cell_workpiece_static` + 高位 `Z≥0.625 m` 单条三级减速 |
+| 107 | 顶置 60 fps USB 接入后 `stop_all_drivers.sh` 调 `pnputil` 静默不断电 | 非管理员进程无权禁用设备；已注册 Windows SYSTEM 计划任务 `CS625_OverheadCam_Off/On` 并回读验证真实断电 |
+| 108 | 连着真机跨文件热修频发厚此薄彼与回归事故 | 超长压缩对话中直接改 5000 行巨石脚本；已固化现场联调与离线大修隔离规则（`AGENTS.md` §2-8）与启动前脏工作树检查 |
 
 > **作用域（2026-11-13）**：RVS 相关条目（#1/#2/#13/#16）**只适用于示教链路**
 > （`teaching_sequence.py` 每次运行的 T1/T2/T3 观测）。效率模式/面板的新流程用
@@ -2912,6 +2918,86 @@ ros2 topic echo /ft_sensor/diagnostics --once   # rate_hz=1002 但话题 hz=32 �
 - 夹爪端口：设备管理器把 CH340 改回 **COM9**（脚本不改）；或把脚本里的 COM9 改成读配置。
 
 **预防**：先 `usbipd list` 看端口再开工；`usbipd attach` 失败先查谁在占设备（节点/PowerShell 流）。
+
+## 103. 非阻塞松爪导致撤离挂件（2026-12-24）
+
+**症状**：`unload` 流程放件后上提撤离，夹爪直接钩住 9.85 kg 工件差点拖翻。
+
+**真因**：`d8_release` 发出 `grip(0.0)` 后只 `sleep(0.8)` 就进入撤离（夹爪物理闭合行程需约 `5.2 s`），且未回读夹爪位置与 KWR75 空载重量、也未切回 `empty` 负载档；此外 `place_pre_grasp` 高度几乎与 `place_grasp` 重合。
+
+**确认与处置**：
+```bash
+python3 -c "from scripts.pipeline.safety_guards import check_gripper_action_safe; print(check_gripper_action_safe)"
+```
+松爪统一改为 `safe_release_workpiece_verified()` 四重闭环（显式 `--allow-release` → 闭合到位回读 `≤ 2.0 mm` → KWR75 空载确认 `< 90 N` → 切回 `empty` 负载档），并把 Windows 夹爪桥提速至闭合 `45 mm/s` / 撑紧 `25 mm/s`。
+
+**预防**：禁止对夹爪执行任何无回读的固定延时等待；放件撤离前必须先验证夹爪闭合且负载档已切空。
+
+## 104. `J5=+141.36°` 近自碰撞与 MoveIt SRDF 盲区（2026-12-24 / 2026-12-25）
+
+**症状**：空桌背景漂移导致顶置误检插槽台，`nbv:workpiece` 规划出 `J5=+141.36°` 折腕姿态并直接下发，夹爪与相机支架逼近 `J4` 壳体而 MoveIt 报无碰撞。
+
+**真因**：`src/cs625_bringup/config/cs625_active_perception.srdf` 中存在 `disable_collisions` 条目把 `tool0` 与 `wrist_1_link`、`wrist_2_link` 以及 `upper_adapter_link` / `ft_sensor` 与 `wrist_1_link` 之间的自碰撞检查直接关闭了；同时 MuJoCo 与 C++17 执行器缺少显式工具—臂体最小实体间隙校核。
+
+**确认与处置**：
+```bash
+grep -E "tool0.*wrist_[12]_link|wrist_[12]_link.*tool0" src/cs625_bringup/config/cs625_active_perception.srdf
+# 正常应无任何输出
+```
+移除上述 4 条 SRDF 危险豁免，同步在 MuJoCo（`geometry_extract.py` + `ik_trajectory.py`）和 C++17 执行器（`admittance_math.hpp` 20 点 FK）强制 `min_self_clearance_mm ≥ 20.0 mm`，并把关节区间拆分为 `loaded`（带载严控 `J5 ±120°`）与 `unloaded_observe`（空载观测 `J5 ±135°`、仍受 20 mm 硬间隙守护）。
+
+**预防**：任何新加工具或调整关节范围后，必须用 `J5=141.36°` 历史故障姿态做回归自检确认被双引擎拦截。
+
+## 105. 空中闭合归零掉件与急停回摆（2026-12-24 / 2026-12-25）
+
+**症状**：断点续跑 `unload` 时机械臂持 9.85 kg 工件在空中突然闭合夹爪导致工件坠落；按下停止按钮后机械臂来回摇晃，险些发生二次碰撞。
+
+**真因**：① `run_unload()` 主体忽略了 `--phases`（仅检查 `--skip`），误回到 `d2_init_before_slot` 在空中对带载夹爪下发归零闭合；② 缺乏基于 KWR75 载荷、夹爪开度与臂体运动状态的物理互锁；③ Web HMI 停止未调用 `/cs625/executor/cancel`，且脚本内置 3 次自动重试、硬取消后伺服反弹。
+
+**确认与处置**：
+```bash
+python3 -m pytest test/test_20261225_safety_cpp_and_hmi.py -q
+```
+所有夹爪入口（`run_pick_and_place.py`、`gripper_delayed_close.py`、`cs625_hmi/server.py`）统一收口至 `scripts/pipeline/safety_guards.py`（`check_gripper_action_safe`），只要逻辑持件、KWR75 `|F| > 110 N`、开度 `≥ 35 mm` 或臂体运动中，一律拒绝闭合/归零；C++17 执行器新增 `DROP_DETECTED`、`EFFORT_DEAD`、`FIRST_POINT_FAR` 与 50 ms 抢占式零速锁死，写入 `/tmp/teaching_estop_marker.json` 触发 60 s 强制冷却并彻底删除自动重试。
+
+**预防**：带载严禁跳过安全锁调试夹爪；急停后必须人工排查现场并通过 `rehang_after_manual.py` 恢复。
+
+## 106. `pre_grasp` 低空高速斜扫工件（2026-12-24 / 2026-12-25）
+
+**症状**：`20261224_221149` 插槽精测后去抓工件时，臂体直接从插槽侧以 `0.30 rad/s` 低空斜扫工件侧上方，被 125 Hz 力矩护卫在 `sum|effort|=26.09 N·m` 时 50 ms 刹停拦住。
+
+**真因**：① 抓取前 MoveIt 规划场景没有放入实测木桌上的静态工件碰撞体；② `can_fuse_grasp` 把高位入口降到 `pre + 70 mm`（`Z=0.448 m`）且未对靠近工件段做分级减速。
+
+**确认与处置**：
+由 `scripts/pipeline/grasp_and_transit.py` 在抓前强制向 MoveIt 注入实测静态工件包围盒 `real_cell_workpiece_static`（抓紧附着时移除），并将预抓取改为单一高位入口（`pre + 360 mm`，`Z ≥ 0.625 m`）+ 单条 C++17 轨迹三段弧长连续减速 `[0.28, 0.10, 0.045] rad/s`，消除段间停顿同时杜绝低空斜扫。
+
+**预防**：任何接近实体工件的规划，必须先在规划场景中存在该工件（抓取前为静态碰撞体、抓紧后为附着碰撞体）。
+
+## 107. 顶置 60 fps USB 相机断电静默失效（2026-12-24 / 2026-12-25）
+
+**症状**：执行 `bash scripts/stop_all_drivers.sh` 后提示收工，但顶置 USB 相机指示灯仍常亮、仍在 Windows 侧持续通电发热。
+
+**真因**：WSL 普通用户通过 `powershell.exe` 调用 `pnputil /disable-device` 缺少管理员权限而静默失败，脚本未回读设备真实状态。
+
+**确认与处置**：
+```bash
+bash scripts/overhead_usb_power.sh off && bash scripts/overhead_usb_power.sh status
+# 正常输出 state=DISABLED
+```
+管理员一次性运行 `scripts/install_overhead_usb_power_tasks.ps1` 注册 Windows `NT AUTHORITY\SYSTEM` 计划任务 `CS625_OverheadCam_Off/On`（脚本落于权限锁死的 `C:\ProgramData\CS625\`），由 `scripts/overhead_usb_power.sh` 触发后通过 `pnputil /enum-devices` 强制回读校验，失败显式报非零退出码。
+
+**预防**：每次收工必须核对 `overhead_usb_power.sh status` 返回 `DISABLED` 且物理指示灯熄灭。
+
+## 108. 现场联调与离线大修隔离原则（2026-12-25）
+
+**症状**：在连接真机的超长压缩对话里一边跑实机一边跨文件修 5000 行巨石脚本，频繁出现修一处破另一处（如锁死 `J5` 反手卡死 NBV、改松爪提速引发挂件）。
+
+**真因**：上下文多次压缩后跨文件约束漂移，且无暇跑完整 C++/SIL/MuJoCo 回归测试。
+
+**确认与处置**：
+规则已写入全局 `~/.gemini/config/plugins/user-rules/rules/AGENTS.md` 与仓库 `AGENTS.md` §2-8；`scripts/run_task.py --world real` 与 Web HMI 启动时自动运行 `safety_guards.check_dirty_safety_files()` 检查安全核心文件是否有未提交脏改动并告警。现场短对话仅限执行、观察、止损与记录；涉及安全边界、控制回路、URDF/SRDF 与跨模块重构一律回到离线主对话改完并跑满全量离线回归后再上真机。
+
+**预防**：开工前先看 `git status --short` 与 HMI 脏工作树横幅，核心安全文件存在未验收改动时先完成离线验证再动真机。
 
 ## 通用开工检查清单（每次上真机前）
 

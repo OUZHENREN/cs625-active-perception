@@ -84,7 +84,8 @@ def workpiece_clearance(target_xyz, measurement_path=None):
             if not clouds:
                 continue
             T = np.array(payload["T_base_cam"])
-            group = (payload.get("per_group") or [{}])[0].get("pose_base") or {}
+            tpl = payload.get("pose_base_template") or {}
+            group = tpl if tpl.get("translation") else ((payload.get("per_group") or [{}])[0].get("pose_base") or {})
             centre = np.asarray(group.get("translation", [0, 0, 0]), dtype=float)
             pts = np.load(clouds[0])[:, :3]
             base = (T @ np.hstack([pts, np.ones((len(pts), 1))]).T).T[:, :3]
@@ -162,11 +163,11 @@ def main() -> int:
         print(f"REFUSED: 无法读取安全作业空间（{_error}）")
         return 7
 
-    # 速度上限：真机上限制在 0.03 以内（今天出现过"速度极快"的移动）
+    # 速度上限：与 common.yaml:approach_motion.cartesian_velocity (0.06) 对齐
     _v_in = velocity
-    velocity = min(velocity, 0.03)
+    velocity = min(velocity, 0.06)
     if velocity < _v_in - 1e-9:
-        print(f"[speed] move_tcp_linear 请求 {_v_in:.4f} → 实际 {velocity:.4f}（上限 0.03）")
+        print(f"[speed] move_tcp_linear 请求 {_v_in:.4f} → 实际 {velocity:.4f}（上限 0.06）")
 
     rclpy.init()
     node = Node("move_tcp_linear")

@@ -24,14 +24,24 @@ JOINT_ORDER: tuple[str, ...] = (
     "wrist_3_joint",
 )
 
-# 与 config/tasks/common.yaml:safety_limits 同步的 fail-closed 默认值（2026-12-18 真机定案）
+# 与 config/tasks/common.yaml:safety_limits 同步的 fail-closed 分层默认值（2026-12-25 定案）：
+#   - loaded（带 9.85 kg 工件与默认安全档）：守住 J1-J3 及 J5 ±120°
+#   - unloaded_observe（空载观测/NBV）：放宽 J5 ±150° / J4,J6 ±165°，且强制叠加 ≥20 mm 自碰撞净空检查
 _FALLBACK_JOINT_LIMITS_DEG: dict[str, tuple[float, float]] = {
     "shoulder_pan_joint": (-110.0, 110.0),
     "shoulder_lift_joint": (-135.0, 15.0),
     "elbow_joint": (-160.0, -45.0),
     "wrist_1_joint": (-160.0, 160.0),
-    "wrist_2_joint": (-160.0, 160.0),
+    "wrist_2_joint": (-120.0, 120.0),
     "wrist_3_joint": (-160.0, 160.0),
+}
+_FALLBACK_UNLOADED_OBSERVE_LIMITS_DEG: dict[str, tuple[float, float]] = {
+    "shoulder_pan_joint": (-110.0, 110.0),
+    "shoulder_lift_joint": (-135.0, 15.0),
+    "elbow_joint": (-160.0, -45.0),
+    "wrist_1_joint": (-165.0, 165.0),
+    "wrist_2_joint": (-150.0, 150.0),
+    "wrist_3_joint": (-165.0, 165.0),
 }
 
 
@@ -46,10 +56,16 @@ def load_safety_limits(path: pathlib.Path = COMMON_YAML) -> dict[str, Any]:
     return {}
 
 
-def load_joint_limits_deg(path: pathlib.Path = COMMON_YAML) -> dict[str, tuple[float, float]]:
+def load_joint_limits_deg(
+    path: pathlib.Path = COMMON_YAML,
+    *,
+    profile: str = "loaded",
+) -> dict[str, tuple[float, float]]:
     sec = load_safety_limits(path)
-    raw = sec.get("joint_limits_deg")
-    out = dict(_FALLBACK_JOINT_LIMITS_DEG)
+    is_unloaded = str(profile or "loaded").strip().lower() in ("unloaded", "unloaded_observe", "observe")
+    key = "unloaded_observe_joint_limits_deg" if is_unloaded else "joint_limits_deg"
+    raw = sec.get(key)
+    out = dict(_FALLBACK_UNLOADED_OBSERVE_LIMITS_DEG if is_unloaded else _FALLBACK_JOINT_LIMITS_DEG)
     if isinstance(raw, dict):
         for j in JOINT_ORDER:
             pair = raw.get(j)
@@ -58,6 +74,75 @@ def load_joint_limits_deg(path: pathlib.Path = COMMON_YAML) -> dict[str, tuple[f
     return out
 
 
-def load_joint_limits_rad(path: pathlib.Path = COMMON_YAML) -> tuple[tuple[str, float, float], ...]:
-    deg = load_joint_limits_deg(path)
+def load_joint_limits_rad(
+    path: pathlib.Path = COMMON_YAML,
+    *,
+    profile: str = "loaded",
+) -> tuple[tuple[str, float, float], ...]:
+    deg = load_joint_limits_deg(path, profile=profile)
     return tuple((j, math.radians(deg[j][0]), math.radians(deg[j][1])) for j in JOINT_ORDER)
+
+
+def load_min_self_clearance_mm(path: pathlib.Path = COMMON_YAML) -> float:
+    sec = load_safety_limits(path)
+    try:
+        return max(10.0, float(sec.get("min_self_clearance_mm", 20.0)))
+    except Exception:
+        return 20.0
+
+
+# KWR75D static gravity bending-moment guard (rated Mx/My/Mz = +-18.0 N*m).
+# Calibrated downstream payload from config/tasks/common.yaml + config/real/ft_sensor_calibration.json:
+#   - Empty tool downstream of KWR75: 5.897 kg, CoM_sensor = [0.0035, 0.0017, 0.0685] m
+#   - Loaded (tool + 9.85 kg workpiece): 15.747 kg, CoM_sensor = [-0.0259, -0.0001, 0.2334] m
+KWR75_RATED_MOMENT_NM = 18.0
+KWR75_STATIC_GUARD_MAX_NM = 14.5
+_KWR75_GRAVITY_M_S2 = 9.80665
+
+
+def estimate_kwr75_static_moment_nm(
+    tool_quat_xyzw: tuple[float, float, float, float] | list[float],
+    *,
+    carrying: bool = True,
+    workpiece_mass_kg: float = 9.85,
+) -> tuple[float, float]:
+    """Return (static_moment_norm_nm, tool_tilt_from_vertical_deg) on KWR75 sensing plane."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as _R
+
+    R_bt = _R.from_quat(np.asarray(tool_quat_xyzw, dtype=float)).as_matrix()
+    # In tool/flange frame, tool +Z points down toward workpiece when upright (R_bt[2, 2] ~ -1)
+    tilt_deg = float(math.degrees(math.acos(max(-1.0, min(1.0, abs(float(R_bt[2, 2])))))))
+    m_tool = 5.897
+    r_tool = np.array([0.0035, 0.0017, 0.0685], dtype=float)
+    if carrying and workpiece_mass_kg > 0.0:
+        # Workpiece CoM relative to KWR75 top plane (flange Z=+45 mm): [-0.0435, -0.0012, 0.3321] m
+        r_wp = np.array([-0.0435, -0.0012, 0.3321], dtype=float)
+        m_tot = m_tool + float(workpiece_mass_kg)
+        r_com = (m_tool * r_tool + float(workpiece_mass_kg) * r_wp) / m_tot
+    else:
+        m_tot = m_tool
+        r_com = r_tool
+    g_sensor = R_bt.T @ np.array([0.0, 0.0, -m_tot * _KWR75_GRAVITY_M_S2], dtype=float)
+    m_vec = np.cross(r_com, g_sensor)
+    return float(np.linalg.norm(m_vec)), tilt_deg
+
+
+def check_kwr75_static_moment_guard(
+    tool_quat_xyzw: tuple[float, float, float, float] | list[float],
+    *,
+    carrying: bool = True,
+    workpiece_mass_kg: float = 9.85,
+    max_static_nm: float = KWR75_STATIC_GUARD_MAX_NM,
+) -> tuple[bool, float, float, str]:
+    """Fail-closed pre-motion KWR75 overload guard preventing >14.5 Nm static cantilever bending."""
+    m_nm, tilt_deg = estimate_kwr75_static_moment_nm(
+        tool_quat_xyzw, carrying=carrying, workpiece_mass_kg=workpiece_mass_kg,
+    )
+    ok = m_nm <= float(max_static_nm)
+    msg = (
+        f"KWR75 静态弯矩预估 {m_nm:.2f} N·m (倾角 {tilt_deg:.1f}°, "
+        f"{'带件' if carrying else '空载'} {workpiece_mass_kg if carrying else 0.0:.2f} kg, "
+        f"红线 {max_static_nm:.1f} / 额定 {KWR75_RATED_MOMENT_NM:.0f} N·m)"
+    )
+    return ok, round(m_nm, 2), round(tilt_deg, 1), msg

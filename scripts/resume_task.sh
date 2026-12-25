@@ -145,10 +145,25 @@ python3 scripts/ensure_robot_ready.py --force || {
   exit 1
 }
 
-# --- 续跑 -------------------------------------------------------------------
-echo "[resume] 继续效率流程：run_task.py --resume"
+# --- 续跑（自动继承上次速度档/力控模式，并确认常驻 C++17 融合执行器在线） ---
+SAVED_SPEED=$(python3 -c "import json,sys;v=json.load(open(sys.argv[1])).get('max_joint_speed',0.0);print(f'{float(v):.4f}' if v else '')" "${STATE}" 2>/dev/null || true)
+SAVED_FC=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('force_controller',''))" "${STATE}" 2>/dev/null || true)
+SAVED_NBV=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('nbv_mode',''))" "${STATE}" 2>/dev/null || true)
+INHERITED=()
+[ -n "${SAVED_SPEED}" ] && INHERITED+=(--max-joint-speed "${SAVED_SPEED}")
+[ -n "${SAVED_FC}" ] && INHERITED+=(--force-controller "${SAVED_FC}")
+[ -n "${SAVED_NBV}" ] && INHERITED+=(--nbv-mode "${SAVED_NBV}")
+
+if ! pgrep -f cs625_persistent_planner_executor >/dev/null 2>&1; then
+  echo "[resume] 拉起常驻 C++17 平滑融合执行器（严禁静默回退分段启停）"
+  nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor \
+    --ros-args -p execute:=true -p max_joint_speed_rad_s:=0.30 > "${REPO}/runtime/logs/persistent_executor.log" 2>&1 &
+  sleep 2
+fi
+
+echo "[resume] 继续效率流程：run_task.py --resume ${INHERITED[*]}"
 python3 -u scripts/run_task.py --scope "${SCOPE}" --mode "${MODE}" --world "${WORLD}" \
-        --confirm --resume "${EXTRA[@]}"
+        --confirm --resume "${INHERITED[@]}" "${EXTRA[@]}"
 status=$?
 echo "[resume] run_task 退出码 ${status}"
 if [ "${status}" -eq 0 ] && [ -f "${STATE}" ]; then

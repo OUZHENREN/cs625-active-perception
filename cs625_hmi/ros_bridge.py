@@ -78,7 +78,11 @@ class Ros2TelemetryBridge:
         self.has_joint_states: bool = False
         self.last_js_ts: float = 0.0
         self.joints_deg: list[float] = [0.0] * 6
+        self.joint_velocities_rad_s: list[float] = [0.0] * 6
         self.joint_efforts_nm: list[float] = [0.0] * 6
+        self._cancel_cli = None
+        self._jt_action_cli = None
+        self._ros_node = None
 
         self.safety_mode: int | None = None
         self.last_safety_ts: float = 0.0
@@ -107,6 +111,8 @@ class Ros2TelemetryBridge:
         self.last_depth_ts: float = 0.0
         self.overhead_jpeg: bytes = b""
         self.last_overhead_ts: float = 0.0
+        self.overhead_overlay_jpeg: bytes = b""
+        self.last_overhead_overlay_ts: float = 0.0
         self._cam_resolution: str = "—"
         self._cam_fx_fy: str = "—"
         self._cam_depth_valid_pct: float | None = None
@@ -141,7 +147,105 @@ class Ros2TelemetryBridge:
 
     def stop(self) -> None:
         self._stop.set()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=3.0)
         self.running = False
+
+    def is_moveit_available(self) -> tuple[bool, list[str]]:
+        """Fast (<50 ms) non-blocking MoveIt service presence check on the warm ROS 2 bridge node."""
+        required = ("/compute_ik", "/plan_kinematic_path", "/compute_cartesian_path")
+        with self._lock:
+            node = self._ros_node
+        if node is None:
+            return False, list(required)
+        try:
+            present = {name for name, _types in node.get_service_names_and_types()}
+            missing = [s for s in required if s not in present]
+            return len(missing) == 0, missing
+        except Exception:  # noqa: BLE001
+            return False, list(required)
+
+    def emergency_stop_robot(self) -> dict[str, Any]:
+        """Millisecond-level physical robot stop directly from the warm ROS 2 bridge node (<15 ms).
+
+        1. Fires /cs625/executor/cancel (C++17 50 ms preempting zero-velocity hold);
+        2. Directly dispatches a 50 ms zero-velocity hold trajectory to /arm_controller/follow_joint_trajectory
+           so even trajectories launched outside the C++ executor stop dead in ~50 ms with zero rocking;
+        3. Schedules a 150 ms residual-velocity check that falls back to Elite Dashboard `pause` if needed.
+        """
+        t0 = time.monotonic()
+        actions: list[str] = []
+        with self._lock:
+            node = self._ros_node
+            cancel_cli = self._cancel_cli
+            jt_cli = self._jt_action_cli
+            js_ok = self.has_joint_states and (time.time() - self.last_js_ts) < 2.0
+            q_rad = [math.radians(v) for v in self.joints_deg]
+            dq_rad = list(self.joint_velocities_rad_s)
+
+        if cancel_cli is not None:
+            try:
+                from std_srvs.srv import Trigger as _Trig
+                if cancel_cli.service_is_ready():
+                    cancel_cli.call_async(_Trig.Request())
+                    actions.append("cpp_executor_cancel")
+            except Exception as exc:  # noqa: BLE001
+                actions.append(f"cpp_cancel_err:{exc}")
+
+        if jt_cli is not None and js_ok:
+            try:
+                from builtin_interfaces.msg import Duration as _Dur
+                from control_msgs.action import FollowJointTrajectory as _FJT
+                from trajectory_msgs.msg import JointTrajectoryPoint as _JTP
+
+                if jt_cli.server_is_ready():
+                    k_brake = 0.05  # 50 ms dead-stop preempt
+                    goal = _FJT.Goal()
+                    goal.trajectory.joint_names = list(JOINT_ORDER)
+                    p0 = _JTP()
+                    p0.positions = list(q_rad)
+                    p0.velocities = [max(-0.8, min(0.8, float(v))) for v in dq_rad]
+                    p0.accelerations = [0.0] * 6
+                    p0.time_from_start = _Dur(sec=0, nanosec=0)
+                    p1 = _JTP()
+                    p1.positions = [
+                        q_rad[i] + 0.5 * max(-0.8, min(0.8, float(dq_rad[i]))) * k_brake
+                        for i in range(6)
+                    ]
+                    p1.velocities = [0.0] * 6
+                    p1.accelerations = [0.0] * 6
+                    p1.time_from_start = _Dur(sec=0, nanosec=int(k_brake * 1e9))
+                    goal.trajectory.points = [p0, p1]
+                    jt_cli.send_goal_async(goal)
+                    actions.append("jt_50ms_preempt_stop")
+            except Exception as exc:  # noqa: BLE001
+                actions.append(f"jt_stop_err:{exc}")
+
+        # 150 ms residual velocity fallback -> Elite Dashboard pause (port 29999)
+        def _dashboard_fallback() -> None:
+            time.sleep(0.15)
+            with self._lock:
+                still_moving = self.has_joint_states and max((abs(v) for v in self.joint_velocities_rad_s), default=0.0) > 0.02
+            if still_moving:
+                try:
+                    import os
+                    import socket
+                    ip = os.environ.get("CS625_ROBOT_IP", "").strip()
+                    if ip:
+                        with socket.create_connection((ip, 29999), timeout=0.4) as s:
+                            s.sendall(b"pause\n")
+                except Exception:
+                    pass
+
+        if node is not None:
+            threading.Thread(target=_dashboard_fallback, name="cs625-estop-fallback", daemon=True).start()
+
+        return {
+            "ok": True,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+            "actions": actions or ["sim_or_offline_only"],
+        }
 
     def update_carrying_from_raw_wrench(self, w: list[float] | tuple[float, ...]) -> bool | None:
         """Pure hysteresis detector on gravity-included KWR75 raw force norm (empty ~63 N vs loaded ~159 N)."""
@@ -178,6 +282,8 @@ class Ros2TelemetryBridge:
     def get_overhead_jpeg(self) -> tuple[bytes, bool]:
         now = time.time()
         with self._lock:
+            if self.overhead_overlay_jpeg and (now - self.last_overhead_overlay_ts) < 3.0:
+                return self.overhead_overlay_jpeg, True
             fresh = bool(self.overhead_jpeg) and (now - self.last_overhead_ts) < 3.0
             return (self.overhead_jpeg if fresh else self._offline_overhead_jpg), fresh
 
@@ -204,8 +310,10 @@ class Ros2TelemetryBridge:
     def _spin_loop(self) -> None:
         import rclpy
         from geometry_msgs.msg import WrenchStamped
+        from rclpy.callback_groups import ReentrantCallbackGroup
+        from rclpy.executors import MultiThreadedExecutor
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-        from sensor_msgs.msg import CameraInfo, Image, JointState
+        from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
         from std_msgs.msg import String as RosString
 
         inited_here = False
@@ -214,16 +322,27 @@ class Ros2TelemetryBridge:
                 rclpy.init()
                 inited_here = True
             node = rclpy.create_node("cs625_hmi_ros_bridge")
+            cb_group = ReentrantCallbackGroup()
+            from std_srvs.srv import Trigger as _Trig
+            from rclpy.action import ActionClient as _AC
+            from control_msgs.action import FollowJointTrajectory as _FJT
+            with self._lock:
+                self._ros_node = node
+                self._cancel_cli = node.create_client(_Trig, "/cs625/executor/cancel", callback_group=cb_group)
+                self._jt_action_cli = _AC(node, _FJT, "/arm_controller/follow_joint_trajectory", callback_group=cb_group)
 
             def _on_js(msg: JointState) -> None:
                 idx = {n: i for i, n in enumerate(msg.name)}
                 q_rad = np.zeros(6, dtype=float)
+                vel = [0.0] * 6
                 eff = [0.0] * 6
                 found = 0
                 for k, jn in enumerate(JOINT_ORDER):
                     if jn in idx and idx[jn] < len(msg.position):
                         q_rad[k] = float(msg.position[idx[jn]])
                         found += 1
+                    if jn in idx and idx[jn] < len(msg.velocity):
+                        vel[k] = float(msg.velocity[idx[jn]])
                     if jn in idx and idx[jn] < len(msg.effort):
                         eff[k] = round(abs(float(msg.effort[idx[jn]])), 2)
                 if found == 6:
@@ -231,6 +350,7 @@ class Ros2TelemetryBridge:
                         self.has_joint_states = True
                         self.last_js_ts = time.time()
                         self.joints_deg = [round(math.degrees(float(v)), 2) for v in q_rad]
+                        self.joint_velocities_rad_s = vel
                         self.joint_efforts_nm = eff
                     if self._on_joints_cb is not None:
                         self._on_joints_cb(q_rad)
@@ -315,6 +435,9 @@ class Ros2TelemetryBridge:
 
             def _on_overhead(msg: Image) -> None:
                 try:
+                    # Skip raw re-encode when C++17 CompressedImage JPEG passthrough is actively feeding
+                    if (time.time() - self.last_overhead_ts) < 0.5 and self.overhead_jpeg:
+                        return
                     jpg, _, _ = self._decode_image_jpeg(msg, max_w=2560)
                     if jpg is None:
                         return
@@ -323,6 +446,33 @@ class Ros2TelemetryBridge:
                         self.last_overhead_ts = time.time()
                 except Exception:
                     pass
+
+            def _on_overhead_overlay(msg: Image) -> None:
+                try:
+                    if (time.time() - self.last_overhead_overlay_ts) < 0.5 and self.overhead_overlay_jpeg:
+                        return
+                    jpg, _, _ = self._decode_image_jpeg(msg, max_w=2560)
+                    if jpg is None:
+                        return
+                    with self._lock:
+                        self.overhead_overlay_jpeg = jpg
+                        self.last_overhead_overlay_ts = time.time()
+                except Exception:
+                    pass
+
+            def _on_overhead_jpg(msg: CompressedImage) -> None:
+                raw_b = bytes(msg.data)
+                if len(raw_b) > 200:
+                    with self._lock:
+                        self.overhead_jpeg = raw_b
+                        self.last_overhead_ts = time.time()
+
+            def _on_overhead_overlay_jpg(msg: CompressedImage) -> None:
+                raw_b = bytes(msg.data)
+                if len(raw_b) > 200:
+                    with self._lock:
+                        self.overhead_overlay_jpeg = raw_b
+                        self.last_overhead_overlay_ts = time.time()
 
             def _on_cam_info(msg: CameraInfo) -> None:
                 if len(msg.k) >= 5:
@@ -347,16 +497,19 @@ class Ros2TelemetryBridge:
                 except Exception:
                     pass
 
-            node.create_subscription(JointState, "/joint_states", _on_js, qos_profile_sensor_data)
-            node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", _on_wrench_comp, qos_profile_sensor_data)
-            node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench_raw, qos_profile_sensor_data)
-            node.create_subscription(RosString, "/cs625/grasp_state_event", _on_grasp_event, 10)
-            node.create_subscription(RosString, "/ft_sensor/diagnostics", _on_diag, 10)
-            node.create_subscription(RosString, "/force_control/state", _on_fc, 10)
-            node.create_subscription(Image, "/camera/color/image_raw", _on_color, qos_profile_sensor_data)
-            node.create_subscription(CameraInfo, "/camera/color/camera_info", _on_cam_info, 10)
-            node.create_subscription(Image, "/camera/depth/image_raw", _on_depth, qos_profile_sensor_data)
-            node.create_subscription(Image, "/overhead_usb/image_raw", _on_overhead, qos_profile_sensor_data)
+            node.create_subscription(JointState, "/joint_states", _on_js, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(WrenchStamped, "/ft_sensor/wrench_compensated", _on_wrench_comp, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(WrenchStamped, "/ft_sensor/wrench", _on_wrench_raw, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(RosString, "/cs625/grasp_state_event", _on_grasp_event, 10, callback_group=cb_group)
+            node.create_subscription(RosString, "/ft_sensor/diagnostics", _on_diag, 10, callback_group=cb_group)
+            node.create_subscription(RosString, "/force_control/state", _on_fc, 10, callback_group=cb_group)
+            node.create_subscription(Image, "/camera/color/image_raw", _on_color, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(CameraInfo, "/camera/color/camera_info", _on_cam_info, 10, callback_group=cb_group)
+            node.create_subscription(Image, "/camera/depth/image_raw", _on_depth, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(Image, "/overhead_usb/image_raw", _on_overhead, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(Image, "/overhead_usb/image_overlay", _on_overhead_overlay, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(CompressedImage, "/overhead_usb/image_raw/compressed", _on_overhead_jpg, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(CompressedImage, "/overhead_usb/image_overlay/compressed", _on_overhead_overlay_jpg, qos_profile_sensor_data, callback_group=cb_group)
 
             # Real Elite CS625 safety_mode & robot_mode (latched TRANSIENT_LOCAL)
             try:
@@ -378,13 +531,23 @@ class Ros2TelemetryBridge:
                         self.robot_mode = int(getattr(msg, "mode", -1))
                         self.last_robot_ts = time.time()
 
-                node.create_subscription(SafetyMode, "/io_and_status_controller/safety_mode", _on_safety, latched_qos)
-                node.create_subscription(RobotMode, "/io_and_status_controller/robot_mode", _on_robot, latched_qos)
+                node.create_subscription(SafetyMode, "/io_and_status_controller/safety_mode", _on_safety, latched_qos, callback_group=cb_group)
+                node.create_subscription(RobotMode, "/io_and_status_controller/robot_mode", _on_robot, latched_qos, callback_group=cb_group)
             except Exception:
                 pass
 
-            while not self._stop.is_set() and rclpy.ok():
-                rclpy.spin_once(node, timeout_sec=0.05)
+            executor = MultiThreadedExecutor(num_threads=4)
+            executor.add_node(node)
+            try:
+                while not self._stop.is_set() and rclpy.ok():
+                    executor.spin_once(timeout_sec=0.05)
+            finally:
+                executor.remove_node(node)
+                executor.shutdown()
+            with self._lock:
+                self._ros_node = None
+                self._cancel_cli = None
+                self._jt_action_cli = None
             node.destroy_node()
         except Exception as exc:  # noqa: BLE001
             self.error = str(exc)
@@ -405,6 +568,12 @@ class Ros2TelemetryBridge:
             js_fresh = self.has_joint_states and (now - self.last_js_ts) < TOPIC_STALE_SEC
             ft_fresh = self.has_ft and (now - self.last_ft_ts) < FT_STALE_SEC
             fc_fresh = self.force_state is not None and (now - self.last_fc_ts) < 5.0
+            fc_retained = None
+            if self.force_state is not None and (now - self.last_fc_ts) < 600.0:
+                fc_retained = dict(self.force_state)
+                if not fc_fresh:
+                    fc_retained["protect_alive"] = False
+                    fc_retained["rate_hz"] = 0.0
             color_fresh = self.last_color_ts > 0.0 and (now - self.last_color_ts) < 3.0
             depth_fresh = self.last_depth_ts > 0.0 and (now - self.last_depth_ts) < 3.0
             overhead_fresh = self.last_overhead_ts > 0.0 and (now - self.last_overhead_ts) < 3.0
@@ -452,7 +621,7 @@ class Ros2TelemetryBridge:
                 "wrench_n_nm": list(self.wrench_n_nm) if ft_fresh else [0.0] * 6,
                 "ft_diag": dict(self.ft_diag) if ft_fresh else {"rate_hz": 0.0, "bad": 0, "resyncs": 0, "frames": 0},
                 "ft_stats": stats,
-                "force_state": dict(self.force_state) if fc_fresh else None,
+                "force_state": fc_retained,
                 "inferred_carrying": self.inferred_carrying(now),
                 "camera_info": camera_info,
             }

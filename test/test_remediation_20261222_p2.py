@@ -93,7 +93,7 @@ def test_module2_upright_gravity_filter_and_2x2_slot_config():
     checks = load_cfg.get("observe_checks") or {}
     assert "--groups 2 --frames 2" in checks["slot_fine"]
     assert "--groups 3 --frames 2" in checks["workpiece_fine"]
-    assert float(load_cfg.get("observe_settle_sec", 0.0)) == 3.0
+    assert 1.0 <= float(load_cfg.get("observe_settle_sec", 0.0)) <= 2.0
     phases = list(load_cfg.get("phases") or [])
     idx_sf = phases.index("observe:slot_fine")
     idx_pg = phases.index("pre_grasp")
@@ -119,17 +119,17 @@ def test_module4_hmi_carrying_hysteresis_and_3d_twin_sync():
     assert bridge.update_carrying_from_raw_wrench([-5.0, 20.0, 60.0, 0.2, 0.1, 0.0]) is False
     assert bridge.inferred_carrying(now=1e12) is False
 
-    # 2. HMI default speed tier 0.10, cleaned labels, ROS2 overview-only render flag
+    # 2. HMI default speed tier 0.30 (efficiency), streamlined 3-tab labels
     app = create_app(source="sim")
     with TestClient(app) as client:
         st = client.get("/api/state").json()
-        assert abs(st["speed_tier_rad_s"] - 0.10) < 1e-6
+        assert abs(st["speed_tier_rad_s"] - 0.30) < 1e-6
         idx = client.get("/").text
-        assert "主动视角规划" in idx
+        assert "主动 Fisher NBV" in idx
         assert "站位微调" in idx
         assert "固定站位" in idx
-        assert "全程插装" in idx
-        assert "入口试插" in idx
+        assert "全程 445 mm" in idx
+        assert "入口试插 220 mm" in idx
         assert "全程落座转正 (444.6 mm)" not in idx
         assert "入口过滚轮验证 (截断 220 mm)" not in idx
 

@@ -15,6 +15,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -132,6 +136,129 @@ inline std::vector<std::vector<std::array<double, 6>>> extract_segments(const st
   return segs;
 }
 
+// Parse `"junction_blend_radii": [0.0, 0.12]`
+inline std::vector<double> extract_double_array(const std::string& json, const std::string& key) {
+  std::vector<double> vals;
+  const std::string pat = "\"" + key + "\"";
+  size_t pos = json.find(pat);
+  if (pos == std::string::npos) return vals;
+  pos = json.find('[', pos + pat.size());
+  if (pos == std::string::npos) return vals;
+  std::string buf;
+  auto flush = [&]() {
+    if (!buf.empty()) {
+      try {
+        vals.push_back(std::stod(buf));
+      } catch (...) {
+      }
+      buf.clear();
+    }
+  };
+  for (size_t i = pos + 1; i < json.size(); ++i) {
+    char c = json[i];
+    if (c == ']') {
+      flush();
+      break;
+    }
+    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+      buf.push_back(c);
+    } else {
+      flush();
+    }
+  }
+  return vals;
+}
+
+// Parse optional `"static_obstacles": [ [xmin, ymin, zmin, xmax, ymax, zmax], ... ]`
+inline std::vector<AabbObstacle> extract_aabb_obstacles(const std::string& json) {
+  std::vector<AabbObstacle> out;
+  const std::string pat = "\"static_obstacles\"";
+  size_t pos = json.find(pat);
+  if (pos == std::string::npos) return out;
+  pos = json.find('[', pos + pat.size());
+  if (pos == std::string::npos) return out;
+  int depth = 0;
+  std::vector<double> cur;
+  std::string buf;
+  auto flush = [&]() {
+    if (!buf.empty()) {
+      try { cur.push_back(std::stod(buf)); } catch (...) {}
+      buf.clear();
+    }
+  };
+  for (size_t i = pos; i < json.size(); ++i) {
+    char c = json[i];
+    if (c == '[') {
+      ++depth;
+      if (depth == 2) cur.clear();
+    } else if (c == ']') {
+      flush();
+      if (depth == 2 && cur.size() >= 6) {
+        AabbObstacle ob;
+        ob.name = "obs_" + std::to_string(out.size());
+        ob.min_xyz = Vec3(cur[0], cur[1], cur[2]);
+        ob.max_xyz = Vec3(cur[3], cur[4], cur[5]);
+        out.push_back(ob);
+        cur.clear();
+      }
+      --depth;
+      if (depth == 0) break;
+    } else if (depth == 2) {
+      if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+        buf.push_back(c);
+      } else {
+        flush();
+      }
+    }
+  }
+  return out;
+}
+
+inline bool recent_estop_active(std::string* reason_out = nullptr, double cooldown_s = 60.0) {
+  std::ifstream ifs("/tmp/teaching_estop_marker.json");
+  if (!ifs.is_open()) return false;
+  std::stringstream ss;
+  ss << ifs.rdbuf();
+  const std::string txt = ss.str();
+  const double t_mark = extract_double_field(txt, "t", 0.0);
+  const double now_s = std::chrono::duration<double>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  if (t_mark > 0.0 && (now_s - t_mark) >= 0.0 && (now_s - t_mark) < cooldown_s) {
+    if (reason_out) *reason_out = extract_string_field(txt, "reason", "recent_estop");
+    return true;
+  }
+  return false;
+}
+
+inline void write_estop_marker_file(const std::string& reason) {
+  const double now_s = std::chrono::duration<double>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  std::ofstream ofs("/tmp/teaching_estop_marker.json", std::ios::trunc);
+  if (ofs.is_open()) {
+    ofs << std::fixed << std::setprecision(3)
+        << "{\"t\":" << now_s << ",\"reason\":\"" << reason
+        << "\",\"source\":\"persistent_planner_executor\"}\n";
+  }
+}
+
+inline void write_last_commanded_pose_file(const std::array<double, 6>& q_final) {
+  try {
+    const std::filesystem::path p("runtime/last_commanded_pose.json");
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    const double now_s = std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::ofstream ofs(p, std::ios::trunc);
+    if (!ofs.is_open()) return;
+    ofs << std::fixed << std::setprecision(6)
+        << "{\n  \"joint_names\": [\"shoulder_pan_joint\",\"shoulder_lift_joint\",\"elbow_joint\","
+           "\"wrist_1_joint\",\"wrist_2_joint\",\"wrist_3_joint\"],\n  \"positions\": [";
+    for (int i = 0; i < 6; ++i) ofs << (i ? ", " : "") << q_final[static_cast<size_t>(i)];
+    ofs << "],\n  \"stamp\": " << std::setprecision(3) << now_s
+        << ",\n  \"source\": \"persistent_planner_executor\"\n}\n";
+  } catch (...) {
+  }
+}
+
 }  // namespace detail
 
 /**
@@ -163,7 +290,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     declare_parameter<std::string>("planning_group", "cs625_arm");
     declare_parameter<std::string>("tool_frame", "my_end_effector_link");
     declare_parameter<std::string>("action_name", "/arm_controller/follow_joint_trajectory");
-    declare_parameter<double>("max_joint_speed_rad_s", 0.10);
+    declare_parameter<double>("max_joint_speed_rad_s", 0.20);
+    declare_parameter<double>("max_joint_accel_rad_s2", 0.60);
     declare_parameter<double>("abs_moment_hard_nm", 22.0);
     declare_parameter<double>("delta_moment_guard_nm", 10.0);
     declare_parameter<double>("delta_force_guard_n", 38.0);
@@ -175,6 +303,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     tool_frame_ = get_parameter("tool_frame").as_string();
     action_name_ = get_parameter("action_name").as_string();
     max_speed_ = std::clamp(get_parameter("max_joint_speed_rad_s").as_double(), 0.01, 0.70);
+    limits_.default_joint_accel_rad_s2 =
+        std::clamp(get_parameter("max_joint_accel_rad_s2").as_double(), 0.15, 0.65);
     limits_.abs_moment_hard_nm = get_parameter("abs_moment_hard_nm").as_double();
     limits_.delta_moment_guard_nm = get_parameter("delta_moment_guard_nm").as_double();
     limits_.delta_force_guard_n = get_parameter("delta_force_guard_n").as_double();
@@ -184,12 +314,23 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         "/joint_states", rclcpp::SensorDataQoS(),
         [this](const sensor_msgs::msg::JointState::SharedPtr msg) {
           std::lock_guard<std::mutex> lk(state_mtx_);
+          const auto now_tp = std::chrono::steady_clock::now();
+          const double dt = has_js_ ? std::chrono::duration<double>(now_tp - last_js_tp_).count() : 0.0;
           for (size_t i = 0; i < msg->name.size() && i < msg->position.size(); ++i) {
-            joints_[msg->name[i]] = msg->position[i];
+            const auto& jn = msg->name[i];
+            const double pos = msg->position[i];
+            if (i < msg->velocity.size()) {
+              velocities_[jn] = msg->velocity[i];
+            } else if (dt > 1e-4 && dt < 0.25 && joints_.count(jn)) {
+              const double raw_v = (pos - joints_[jn]) / dt;
+              velocities_[jn] = 0.5 * velocities_[jn] + 0.5 * std::clamp(raw_v, -2.0, 2.0);
+            }
+            joints_[jn] = pos;
           }
           for (size_t i = 0; i < msg->name.size() && i < msg->effort.size(); ++i) {
             efforts_[msg->name[i]] = msg->effort[i];
           }
+          last_js_tp_ = now_tp;
           has_js_ = (joints_.size() >= 6);
           has_effort_ = (efforts_.size() >= 6);
         });
@@ -259,6 +400,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         limits_.delta_force_guard_n, limits_.wrist_effort_abs_limit);
   }
 
+  ~PersistentPlannerExecutor() override {
+    if (goal_active_) {
+      trigger_emergency_cancel("NODE_SHUTDOWN");
+    }
+  }
+
  private:
   std::array<double, 6> current_q_locked() const {
     std::array<double, 6> q{};
@@ -267,6 +414,15 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       q[i] = (it != joints_.end()) ? it->second : 0.0;
     }
     return q;
+  }
+
+  std::array<double, 6> current_dq_locked() const {
+    std::array<double, 6> dq{};
+    for (size_t i = 0; i < 6; ++i) {
+      auto it = velocities_.find(kPlannerJoints[i]);
+      dq[i] = (it != velocities_.end()) ? it->second : 0.0;
+    }
+    return dq;
   }
 
   std::array<double, 6> current_effort_locked() const {
@@ -294,6 +450,9 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   void trigger_emergency_cancel(const std::string& reason) {
     std::string req_id;
     bool was_active = false;
+    bool js_ok = false;
+    std::array<double, 6> q_now{};
+    std::array<double, 6> dq_now{};
     {
       std::lock_guard<std::mutex> lk(state_mtx_);
       if (goal_active_) {
@@ -302,55 +461,137 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         active_abort_reason_ = reason;
         goal_active_ = false;
       }
+      js_ok = has_js_;
+      if (js_ok) {
+        q_now = current_q_locked();
+        dq_now = current_dq_locked();
+      }
+      brake_verify_active_ = true;
+      brake_dispatched_tp_ = std::chrono::steady_clock::now();
     }
-    action_client_->async_cancel_all_goals();
-    RCLCPP_ERROR(get_logger(), "[125Hz WATCHDOG] CANCEL ALL GOALS: %s", reason.c_str());
+    // Millisecond-level zero-rocking preempting stop: dispatch a 50 ms critically damped velocity->0 hold
+    // trajectory directly to /arm_controller/follow_joint_trajectory so PID tracking springback is eliminated!
+    if (js_ok && action_client_->action_server_is_ready()) {
+      constexpr double kBrakeSec = 0.05;  // 50 ms dead stop
+      FollowJT::Goal stop_goal;
+      stop_goal.trajectory.header.stamp = now();
+      stop_goal.trajectory.joint_names.assign(kPlannerJoints.begin(), kPlannerJoints.end());
+
+      trajectory_msgs::msg::JointTrajectoryPoint p0;
+      p0.positions.assign(q_now.begin(), q_now.end());
+      p0.velocities.assign(dq_now.begin(), dq_now.end());
+      p0.accelerations.assign(6, 0.0);
+      p0.time_from_start.sec = 0;
+      p0.time_from_start.nanosec = 0;
+
+      trajectory_msgs::msg::JointTrajectoryPoint p1;
+      p1.positions.resize(6);
+      for (size_t j = 0; j < 6; ++j) {
+        const double q_end = q_now[j] + 0.5 * std::clamp(dq_now[j], -0.8, 0.8) * kBrakeSec;
+        p1.positions[j] = std::clamp(q_end, limits_.joint_min_rad[j], limits_.joint_max_rad[j]);
+      }
+      p1.velocities.assign(6, 0.0);
+      p1.accelerations.assign(6, 0.0);
+      p1.time_from_start.sec = 0;
+      p1.time_from_start.nanosec = static_cast<uint32_t>(kBrakeSec * 1e9);
+
+      stop_goal.trajectory.points.push_back(p0);
+      stop_goal.trajectory.points.push_back(p1);
+      action_client_->async_send_goal(stop_goal);
+      RCLCPP_ERROR(get_logger(), "[125Hz MILLISEC-STOP] 50ms zero-velocity hold preempt dispatched: %s",
+                   reason.c_str());
+    } else {
+      action_client_->async_cancel_all_goals();
+      RCLCPP_ERROR(get_logger(), "[125Hz WATCHDOG] CANCEL ALL GOALS (no_js fallback): %s", reason.c_str());
+    }
     if (was_active) {
+      detail::write_estop_marker_file(reason);
       publish_exec_result(req_id, false, "WATCHDOG_ABORT:" + reason, 0.0, 0, 0.0);
     }
   }
 
   void watchdog_tick() {
     std::string trip_reason;
+    bool hard_cancel_fallback = false;
     {
       std::lock_guard<std::mutex> lk(state_mtx_);
+      if (brake_verify_active_) {
+        const double ms_since_brake =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - brake_dispatched_tp_)
+                .count();
+        if (ms_since_brake >= 150.0) {
+          brake_verify_active_ = false;
+          if (has_js_) {
+            const auto dq_chk = current_dq_locked();
+            double max_v = 0.0;
+            for (double v : dq_chk) max_v = std::max(max_v, std::abs(v));
+            if (max_v > 0.02) {
+              hard_cancel_fallback = true;
+            }
+          }
+        }
+      }
       if (!goal_active_) {
         ft_breach_count_ = 0;
         effort_breach_count_ = 0;
-        return;
-      }
-      if (has_js_) {
-        std::string jreason;
-        const auto q_now = current_q_locked();
-        if (!limits_.check_joints(q_now, &jreason)) {
-          trip_reason = "JOINT_LIMIT:" + jreason;
-        }
-      }
-      if (trip_reason.empty() && has_ft_) {
-        std::string ftreason;
-        const bool ok_ft = limits_.check_ft_hard_guard(
-            latest_wrench_,
-            has_baseline_wrench_ ? &baseline_wrench_ : nullptr,
-            active_contact_guard_,
-            &ftreason);
-        if (!ok_ft) {
-          if (++ft_breach_count_ >= 3) {  // 3 consecutive 8 ms frames = 24 ms confirmation
-            trip_reason = "FT_GUARD:" + ftreason;
+        drop_breach_count_ = 0;
+      } else {
+        if (has_js_) {
+          std::string jreason;
+          const auto q_now = current_q_locked();
+          if (!limits_.check_joints(q_now, &jreason)) {
+            trip_reason = "JOINT_LIMIT:" + jreason;
           }
-        } else {
-          ft_breach_count_ = 0;
         }
-      }
-      if (trip_reason.empty() && has_effort_) {
-        std::string ereason;
-        if (!limits_.check_wrist_effort(current_effort_locked(), active_carrying_, &ereason)) {
-          if (++effort_breach_count_ >= 3) {
-            trip_reason = "EFFORT_GUARD:" + ereason;
+        if (trip_reason.empty() && has_ft_) {
+          // Mid-air workpiece drop detection (24 ms / 3 consecutive frames):
+          // Only active when carrying in free space and baseline proved workpiece was suspended (>=115 N)
+          if (active_carrying_ && !active_contact_guard_ && has_baseline_wrench_) {
+            const double base_f = baseline_wrench_.head<3>().norm();
+            const double cur_f = latest_wrench_.head<3>().norm();
+            if (base_f >= 115.0 && (cur_f < 90.0 || (base_f - cur_f) > 55.0)) {
+              if (++drop_breach_count_ >= 3) {
+                std::ostringstream ds;
+                ds << "DROP_DETECTED:carrying_force_drop(base=" << std::fixed << std::setprecision(1)
+                   << base_f << "N->cur=" << cur_f << "N)";
+                trip_reason = ds.str();
+              }
+            } else {
+              drop_breach_count_ = 0;
+            }
           }
-        } else {
-          effort_breach_count_ = 0;
+        }
+        if (trip_reason.empty() && has_ft_) {
+          std::string ftreason;
+          const bool ok_ft = limits_.check_ft_hard_guard(
+              latest_wrench_,
+              has_baseline_wrench_ ? &baseline_wrench_ : nullptr,
+              active_contact_guard_,
+              &ftreason);
+          if (!ok_ft) {
+            if (++ft_breach_count_ >= 3) {  // 3 consecutive 8 ms frames = 24 ms confirmation
+              trip_reason = "FT_GUARD:" + ftreason;
+            }
+          } else {
+            ft_breach_count_ = 0;
+          }
+        }
+        if (trip_reason.empty() && has_effort_) {
+          std::string ereason;
+          if (!limits_.check_wrist_effort(current_effort_locked(), active_carrying_, &ereason)) {
+            if (++effort_breach_count_ >= 3) {
+              trip_reason = "EFFORT_GUARD:" + ereason;
+            }
+          } else {
+            effort_breach_count_ = 0;
+          }
         }
       }
+    }
+    if (hard_cancel_fallback) {
+      action_client_->async_cancel_all_goals();
+      RCLCPP_ERROR(get_logger(), "[125Hz MILLISEC-STOP] 150ms post-brake residual motion -> HARD_CANCEL_FALLBACK");
     }
     if (!trip_reason.empty()) {
       trigger_emergency_cancel(trip_reason);
@@ -363,10 +604,25 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     const std::string req_id = detail::extract_string_field(payload, "req_id", "req");
     const std::string phase = detail::extract_string_field(payload, "phase", "");
     const double req_speed = detail::extract_double_field(payload, "speed_rad_s", max_speed_);
+    const double req_accel = detail::extract_double_field(
+        payload, "max_accel_rad_s2", limits_.default_joint_accel_rad_s2);
     const double blend_r = detail::extract_double_field(payload, "blend_radius_rad", 0.06);
+    const auto junction_radii = detail::extract_double_array(payload, "junction_blend_radii");
+    const auto seg_speed_caps = detail::extract_double_array(payload, "segment_speed_caps");
+    const auto static_obstacles = detail::extract_aabb_obstacles(payload);
+    const int static_obs_until_seg = static_cast<int>(
+        std::lround(detail::extract_double_field(payload, "static_obstacles_until_seg", -1.0)));
     const bool carrying = detail::extract_bool_field(payload, "carrying", false);
     const bool contact_guard = detail::extract_bool_field(payload, "contact_guard", false);
     const bool skip_collision = detail::extract_bool_field(payload, "skip_collision_check", false);
+    const bool skip_effort_guard = detail::extract_bool_field(payload, "skip_effort_guard", false);
+    const bool ack_estop = detail::extract_bool_field(payload, "ack_estop", false);
+    const std::string prof_str = detail::extract_string_field(payload, "safety_profile", "");
+    const SafetyProfile safety_prof =
+        (!carrying && prof_str == "unloaded_observe") ? SafetyProfile::UNLOADED_OBSERVE
+                                                      : SafetyProfile::LOADED;
+    const double max_start_offset = detail::extract_double_field(
+        payload, "max_start_offset_rad", execute_ ? 0.03 : 0.15);
 
     auto segments = detail::extract_segments(payload);
     if (segments.empty()) {
@@ -374,12 +630,25 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       return;
     }
 
+    // Historical lock #6 (2026-11-03): refuse automatic restart within 60 s of E-stop/watchdog abort
+    if (execute_ && !ack_estop) {
+      std::string estop_reason;
+      if (detail::recent_estop_active(&estop_reason, 60.0)) {
+        publish_exec_result(req_id, false, "RECENT_ESTOP_COOLDOWN:" + estop_reason, 0.0, 0, elapsed_ms(t0));
+        return;
+      }
+    }
+
     bool js_ok = false;
+    bool effort_ok = false;
     std::array<double, 6> q_live{};
+    std::array<double, 6> e_live{};
     {
       std::lock_guard<std::mutex> lk(state_mtx_);
       js_ok = has_js_;
+      effort_ok = has_effort_;
       q_live = current_q_locked();
+      e_live = current_effort_locked();
       if (goal_active_) {
         publish_exec_result(req_id, false, "EXECUTOR_BUSY", 0.0, 0, elapsed_ms(t0));
         return;
@@ -390,43 +659,104 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       return;
     }
 
-    // Start-point continuity check against measured robot pose
+    // Historical lock #2 (2026-11-03 EFFORT_DEAD): refuse live motion when torque feedback is dead (< 1.0)
+    if (execute_ && !skip_effort_guard) {
+      double max_eff = 0.0;
+      for (int j = 0; j < 6; ++j) max_eff = std::max(max_eff, std::abs(e_live[j]));
+      if (!effort_ok || max_eff < 1.0) {
+        publish_exec_result(req_id, false, "EFFORT_DEAD:torque_stream_blind", 0.0, 0, elapsed_ms(t0));
+        return;
+      }
+    }
+
+    // Historical lock #3 (FIRST_POINT_FAR <= 0.03 rad on live hardware): prevent snap-back jump
     const auto& q_first = segments.front().front();
     double start_diff = 0.0;
     for (int j = 0; j < 6; ++j) start_diff = std::max(start_diff, std::abs(q_first[j] - q_live[j]));
-    if (start_diff > 0.15) {
+    if (start_diff > max_start_offset) {
       publish_exec_result(req_id, false, "FIRST_POINT_FAR", 0.0, 0, elapsed_ms(t0));
       return;
     }
 
-    // 1. Stitch free-space chains (if >1 segment) OR preserve single-segment 3 mm Cartesian waypoints verbatim
-    std::vector<std::array<double, 6>> merged =
-        (segments.size() > 1) ? stitch_and_blend_chains(segments, blend_r, 8) : segments[0];
-    if (merged.size() < 2) {
-      publish_exec_result(req_id, true, "ALREADY_AT_TARGET", 0.0, static_cast<int>(merged.size()),
-                          elapsed_ms(t0));
-      return;
-    }
-
-    // 2. Hard speed clamp (loaded carrying capped <= 0.10 rad/s; unloaded whitelist <= 0.20 rad/s)
+    // 1+2. Hard speed clamp + C2 S-curve OR single-shot multi-speed continuous retiming
     const double max_allowed =
         carrying ? limits_.default_joint_speed_rad_s : limits_.hard_max_joint_speed_rad_s;
     const double speed_cap = std::clamp(req_speed, 0.01, max_allowed);
-    auto retimed = arc_length_smooth_retime(merged, speed_cap, 0.02, 0.20);
+    const double accel_cap = std::clamp(req_accel, 0.15, 0.65);
+    std::vector<RetimedPoint> retimed;
+    if (!seg_speed_caps.empty() && segments.size() > 1) {
+      std::vector<double> clamped_caps;
+      clamped_caps.reserve(seg_speed_caps.size());
+      for (double c : seg_speed_caps) clamped_caps.push_back(std::clamp(c, 0.01, max_allowed));
+      std::vector<double> radii = !junction_radii.empty()
+                                      ? junction_radii
+                                      : std::vector<double>(segments.size() - 1, blend_r);
+      retimed = arc_length_multi_speed_retime(segments, clamped_caps, radii, 0.02, accel_cap);
+    } else {
+      std::vector<std::array<double, 6>> merged;
+      if (segments.size() > 1) {
+        merged = !junction_radii.empty()
+                     ? stitch_and_blend_chains_per_junction(segments, junction_radii, 8)
+                     : stitch_and_blend_chains(segments, blend_r, 8);
+      } else {
+        merged = segments[0];
+      }
+      if (merged.size() < 2) {
+        publish_exec_result(req_id, true, "ALREADY_AT_TARGET", 0.0, static_cast<int>(merged.size()),
+                            elapsed_ms(t0));
+        return;
+      }
+      retimed = arc_length_smooth_retime(merged, speed_cap, 0.02, 0.20, accel_cap);
+    }
     if (retimed.size() < 2) {
       publish_exec_result(req_id, false, "RETIME_FAILED", 0.0, 0, elapsed_ms(t0));
       return;
     }
 
-    // 3. Full-point joint-limit & anti-flip validation on every retimed sample
+    // 3. Full-point layered joint-limit, anti-flip, AND <0.5ms Eigen FK self-collision & tool-envelope check
+    //    (blocks J5/J6 fold into forearm/wrist_1 + motor-guard table/workpiece sweep!)
+    double obs_arc_limit = std::numeric_limits<double>::infinity();
+    if (!static_obstacles.empty() && static_obs_until_seg >= 0 &&
+        static_cast<size_t>(static_obs_until_seg) < segments.size()) {
+      obs_arc_limit = 0.0;
+      for (size_t si = 0; si <= static_cast<size_t>(static_obs_until_seg); ++si) {
+        const auto& seg = segments[si];
+        for (size_t k = 1; k < seg.size(); ++k) {
+          double sq = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            const double d = seg[k][j] - seg[k - 1][j];
+            sq += d * d;
+          }
+          obs_arc_limit += std::sqrt(sq);
+        }
+      }
+      obs_arc_limit = std::max(0.0, obs_arc_limit - 0.03);
+    }
+    const std::vector<AabbObstacle> empty_obs;
+    double s_acc = 0.0;
     std::string reason;
     for (size_t i = 0; i < retimed.size(); ++i) {
-      if (!limits_.check_joints(retimed[i].q, &reason)) {
+      if (i > 0) {
+        double sq = 0.0;
+        for (int j = 0; j < 6; ++j) {
+          const double d = retimed[i].q[j] - retimed[i - 1].q[j];
+          sq += d * d;
+        }
+        s_acc += std::sqrt(sq);
+      }
+      if (!limits_.check_joints(retimed[i].q, &reason, safety_prof)) {
         publish_exec_result(req_id, false, "SAFETY_LIMIT_REJECT:" + reason, 0.0, 0, elapsed_ms(t0));
         return;
       }
-      if (i > 0 && !limits_.check_transition(retimed[i - 1].q, retimed[i].q, allow_flip_, &reason)) {
+      if (i > 0 && !limits_.check_transition(retimed[i - 1].q, retimed[i].q, allow_flip_, &reason, safety_prof)) {
         publish_exec_result(req_id, false, "TRANSITION_REJECT:" + reason, 0.0, 0, elapsed_ms(t0));
+        return;
+      }
+      const auto& active_obs = (s_acc <= obs_arc_limit) ? static_obstacles : empty_obs;
+      if (!cs625_check_tool_envelope(
+              retimed[i].q, limits_.min_self_clearance_m,
+              active_obs, limits_.min_table_clearance_m, &reason)) {
+        publish_exec_result(req_id, false, "ENVELOPE_REJECT:" + reason, 0.0, 0, elapsed_ms(t0));
         return;
       }
     }
@@ -560,8 +890,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
             publish_exec_result(req_id, false, "GOAL_REJECTED", 0.0, 0, elapsed_ms(t0));
           }
         };
+    std::array<double, 6> q_goal_end{};
+    if (!jt.points.empty() && jt.points.back().positions.size() >= 6) {
+      for (size_t j = 0; j < 6; ++j) q_goal_end[j] = jt.points.back().positions[j];
+    }
     opts.result_callback =
-        [this, req_id, phase, dur_s, npts = static_cast<int>(jt.points.size()), t0](
+        [this, req_id, phase, dur_s, npts = static_cast<int>(jt.points.size()), q_goal_end, t0](
             const GoalHandleJT::WrappedResult& wr) {
           std::string abort_reason;
           bool already_reported = false;
@@ -576,6 +910,9 @@ class PersistentPlannerExecutor : public rclcpp::Node {
           if (already_reported) return;
           const bool ok = (wr.code == rclcpp_action::ResultCode::SUCCEEDED) &&
                           (wr.result && wr.result->error_code == 0);
+          if (ok) {
+            detail::write_last_commanded_pose_file(q_goal_end);
+          }
           std::ostringstream ss;
           ss << (ok ? "SMOOTH_EXEC_OK" : "ACTION_FAILED")
              << " phase=" << phase
@@ -751,11 +1088,16 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   bool active_contact_guard_ = false;
   int ft_breach_count_ = 0;
   int effort_breach_count_ = 0;
+  int drop_breach_count_ = 0;
+  bool brake_verify_active_ = false;
+  std::chrono::steady_clock::time_point brake_dispatched_tp_{};
+  std::chrono::steady_clock::time_point last_js_tp_{};
   std::string active_req_id_;
   std::string active_abort_reason_;
   Vec6 latest_wrench_ = Vec6::Zero();
   Vec6 baseline_wrench_ = Vec6::Zero();
   std::unordered_map<std::string, double> joints_;
+  std::unordered_map<std::string, double> velocities_;
   std::unordered_map<std::string, double> efforts_;
 
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr js_sub_;

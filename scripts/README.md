@@ -12,14 +12,19 @@
 > 示教模式（`scripts/teaching/teaching_sequence.py` / `teaching_debug.py` / `resume_teaching.sh`，RVS）
 > 与历史 5 套分裂界面（已归档至 `docs/archive/2026-12-20-legacy-uis/`）及 `src/cs625_rviz_panel` 均已停用。
 > 2026-11-13 已归档 12 个旧脚本到 `docs/archive/2026-11-13-scripts-legacy/`；
-> 2026-11-29 已归档 14 个零调用孤儿脚本到 `docs/archive/2026-11-29-scripts-orphan/`。
+> 2026-11-29 已归档 14 个零调用孤儿脚本到 `docs/archive/2026-11-29-scripts-orphan/`；
+> 2026-12-25 已归档 8 个零依赖历史脚本到 `docs/archive/2026-12-25-legacy-scripts/`（详见 `MANIFEST.md`）。
 
-## 1. 任务入口（先看这四个）
+## 1. 任务入口与管线模块（先看这组）
 
 | 脚本 | 作用 | 状态 |
 |---|---|---|
-| `run_task.py` | **效率模式总入口（当前主线）**：`--scope load --mode efficient --world {real,sim}`，合并配置 → 过环境门禁 → 调阶段执行器 → 自动录像归档 | 主力 |
-| `run_pick_and_place.py` | **效率模式阶段执行器（当前主线）**：load 的观测与抓取/插入阶段、unload 的 D1–D9；逐阶段速度、实测验收、`--plan-only` 串联规划 | 主力 |
+| `run_task.py` | **效率模式总入口（当前主线）**：`--scope load --mode efficient --world {real,sim}`，合并配置 → 脏工作树与环境校验 → 调阶段执行器 → 自动录像归档（写实退出码） | 主力 |
+| `run_pick_and_place.py` | **效率模式阶段执行器（当前主线）**：薄编排壳，复用 `scripts/pipeline/*` 四个聚焦模块执行 load/unload 阶段、四方负载对账、实测验收与 `--plan-only` | 主力 |
+| `scripts/pipeline/safety_guards.py` | 物理防掉件夹爪锁、四方负载启动自动对账、60 s 急停冷却与真机安全文件脏工作树检测 | 主力 |
+| `scripts/pipeline/perception_nbv.py` | 顶置 USB 6-DOF→CAD 模板旋转修正、关节零速稳定等待、C++17 NBV 拒绝静默跳过与动态 `slot_fine` 选位 | 主力 |
+| `scripts/pipeline/grasp_and_transit.py` | 抓前静态工件碰撞体注入、高位单条三段连续减速预抓取与两锚点直飞转运 | 主力 |
+| `scripts/pipeline/insertion_and_unload.py` | 插槽系入口 `-3.0 mm / -10.5°` 等变精修与 `withdraw` 退至 `standby_dual_table` | 主力 |
 | `scripts/teaching/teaching_debug.py` | 示教链调试入口（**冻结**，仅 RVS 示教回溯用） | 冻结 |
 | `resume_teaching.sh` | 示教/安全模式入口（**冻结**，ADR-006） | 冻结 |
 | `execute_assembly_chunks.py` | 把一段关节轨迹按 chunk 下发到控制器；首点保护、`--hold-only` 同步、在线关节限位看门狗、`NO_MOTION`、`--action` 可切真机/仿真控制器 | 主力 |
@@ -34,8 +39,8 @@
 | `check_pose_stability.py` | 多帧共识门禁（位置 ≤2 mm、转角 ≤0.5°）；精观测位的验收工具 | 主力 |
 | `capture_process_images.py` | 阶段边界抓一帧彩色+深度+meta（训练"阶段识别"用） | 主力 |
 | `build_scene_model.py` | 多帧拼基座系点云 + 平面拟合 | 主力 |
-| `depth_pose_once.py` | 单帧深度 → 掩膜点云 → 6D 位姿（ICP 之外的老路径） | 旧 |
-| `coarse_to_fine_pose.py` | 粗→精的早期流水线（已被观测阶段取代） | 旧 |
+| `perception_6dof.py` | 全 6-DOF 24 八面体 PCA + C++17 OpenMP 批量 CAD-ICP 配准与边残差复核 | 主力 |
+| `nbv_from_reference.py` | 黄金光学锥 6-DOF 主动 Fisher NBV（接入 C++17 OpenMP `libnbv_fast_capi.so`，约 7 ms） | 主力 |
 
 ## 3. 仿真与场景
 
@@ -48,7 +53,8 @@
 | `camera_mode.py` | 相机在"精细 1280×960"与"高帧率"之间切换并实测 fps | 主力 |
 | `sync_task_world.py` | 旧场景配置 ↔ SDF 世界的位姿同步（旧世界专用） | 旧 |
 | `build_environment_collision.py` | PCD → MoveIt 碰撞体（被 `model_environment` 覆盖） | 旧 |
-| `visual_mesh_publisher.py` | 按当前位姿发布盒子/插槽的可视网格 | 工具 |
+| `overhead_usb_power.sh` | 通过 Windows SYSTEM 计划任务 `CS625_OverheadCam_Off/On` 免 UAC 断电/唤醒顶置 USB 并回读校验 | 主力 |
+| `install_overhead_usb_power_tasks.ps1` | Windows 管理员一次性安装顶置 USB 电源管理计划任务 | 工具 |
 
 ## 4. 标定与运动辅助
 
