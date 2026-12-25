@@ -94,7 +94,7 @@ def backproject_mujoco_depth(
 class OverheadMuJoCoObserver:
     """Simulated 60 fps eye-to-hand overhead USB camera for global coarse localization & safety."""
 
-    def __init__(self, cell, *, width: int = 320, height: int = 240, noise_m: float = 0.004):
+    def __init__(self, cell, *, width: int = 384, height: int = 216, noise_m: float = 0.004):
         self.cell = cell
         self.width = width
         self.height = height

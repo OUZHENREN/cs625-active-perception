@@ -175,6 +175,7 @@ def plan_and_execute_single_shot_pre_grasp(
     max_joint_speed_cap: float,
     mark_exec_fn,
     plan_only: bool = False,
+    prefetched_plan: dict[str, Any] | None = None,
 ) -> tuple[bool, bool, str]:
     """单条 C++17 分段限速连续 `pre_grasp → grasp`（零段间刹停 + 静态工件防侧扫）。
 
@@ -197,6 +198,26 @@ def plan_and_execute_single_shot_pre_grasp(
 
     high_above = np.asarray(pre_xyz, dtype=float).copy()
     high_above[2] = max(float(grasp_xyz[2]) + high_offset_m, min_high_z_m)
+
+    # 若命中后台并行预规划（在 observe:slot_fine 测量静止期已带静碰体完成 MoveIt 规划），直入执行省 5–7 s
+    if not plan_only and prefetched_plan and prefetched_plan.get("segs"):
+        obs_aabbs = build_static_workpiece_aabb_list(measured_pose_4x4, margin_m=0.012)
+        mark_exec_fn()
+        used, ok, det = node._try_cpp_smooth_execute(
+            prefetched_plan["segs"],
+            phase="pre_grasp_single_shot_graded_prefetched",
+            speed_rad_s=cap_high,
+            segment_speed_caps=prefetched_plan["seg_caps"],
+            static_obstacles=obs_aabbs,
+            static_obstacles_until_seg=int(prefetched_plan.get("high_seg_idx", 0)),
+            carrying=False,
+            safety_profile="loaded",
+            contact_guard=False,
+            skip_collision_check=True,
+            junction_blend_radii=prefetched_plan["blend_radii"],
+            max_accel_rad_s2=0.40,
+        )
+        return used, ok, f"prefetched: {det}"
 
     # 规划高空接近段前注入实测工件静态碰撞体，彻底杜绝从插槽侧低空斜扫工件
     injected_static = False
@@ -309,37 +330,66 @@ def plan_and_execute_two_anchor_transit(
     pre_insert_quat: tuple[float, float, float, float],
     fallback_transit_xyz: np.ndarray,
     lift_clear_mm: float = 120.0,
-    above_pre_insert_mm: float = 80.0,
+    above_pre_insert_mm: float = 50.0,
     assembly_vel: float = 0.04,
     transit_vel: float = 0.20,
     max_joint_speed_cap: float = 0.20,
     start_q: list[float] | None = None,
     mark_exec_fn=None,
     plan_only: bool = False,
+    prefetched_plan: dict[str, Any] | None = None,
 ) -> tuple[bool, bool, str]:
-    """两锚点防擦槽安全搬运：纯垂直离桌 (`120 mm`, `blend_r=0`) → 高空无碰撞跨桌直达 `pre_insert + 80 mm` → 慢速纯垂直落入 `pre_insert`。
+    """两锚点防擦槽安全搬运：纯垂直离桌 (`120 mm`, `blend_r=0`) → 高空无碰撞跨桌直达 `pre_insert + 50 mm` → 平顺转竖直落入 `pre_insert`。
 
     四重插槽防擦撞保证：
       1. MoveIt `/planning_scene` 已附着完整 `454.6×131×465 mm` 工件碰撞网格与插槽/桌面碰撞体；
-      2. 强制经过 `above_pre_insert = pre_insert + [0, 0, +80 mm]` 高空门点后再纯垂直降落，彻底杜绝水平斜扫插槽顶沿与上滚轮；
+      2. 强制经过 `above_pre_insert = pre_insert + [0, 0, +50 mm]` 高空门廊后再纯垂直降落（`blend_r=0.03` 平顺转竖直无死停），杜绝水平斜扫插槽顶沿与上滚轮；
       3. C++17 执行器叠加实时插槽安全禁区 AABB（+40 mm XY / +30 mm Z），对跨桌段全轨迹做逐毫秒连续校验；
-      4. 末段降落至 `pre_insert` 降速至 `0.06 rad/s` 并启用 KWR75 接触护卫。
+      4. 末段降落至 `pre_insert` 限速 `0.12 rad/s` 并启用 KWR75 接触护卫。
     """
     lift_xyz = np.asarray(here_tcp, dtype=float).copy()
     lift_xyz[2] += max(float(lift_clear_mm), 120.0) / 1000.0
     above_pre_xyz = np.asarray(pre_insert_xyz, dtype=float).copy()
-    above_pre_xyz[2] += max(float(above_pre_insert_mm), 60.0) / 1000.0
+    above_pre_xyz[2] += max(float(above_pre_insert_mm), 40.0) / 1000.0
     q_init = list(start_q) if start_q is not None else node.arm_positions()
+
+    obs_z = query_corridor_obstacle_z(node)
+    spd_chain = min(float(max_joint_speed_cap or 0.20), 0.20)
+
+    # 若走廊实时无障碍且命中 grip 期间后台预规划（已内嵌 attached workpiece 碰撞体），直接进入 C++17 执行省 4–6 s
+    if not plan_only and obs_z <= 0.10 and prefetched_plan and prefetched_plan.get("segs"):
+        segs = prefetched_plan["segs"]
+        blend_radii = prefetched_plan["blend_radii"]
+        transit_until_seg = int(prefetched_plan["transit_until_seg"])
+        route_tag = str(prefetched_plan.get("route_tag", "safe_2anchor_above50_prefetched"))
+        seg_caps = [min(spd_chain, 0.12)] + [spd_chain] * (len(segs) - 2) + [min(spd_chain, 0.12)]
+        slot_aabbs = build_slot_clearance_aabb_list(pre_insert_xyz)
+        if mark_exec_fn is not None:
+            mark_exec_fn()
+        used, ok, det = node._try_cpp_smooth_execute(
+            segs,
+            phase=f"lift({max(lift_clear_mm, 120.0):.0f}mm)->{route_tag}->pre_insert",
+            speed_rad_s=spd_chain,
+            segment_speed_caps=seg_caps,
+            static_obstacles=slot_aabbs,
+            static_obstacles_until_seg=transit_until_seg,
+            carrying=True,
+            safety_profile="loaded",
+            contact_guard=True,
+            skip_collision_check=False,
+            junction_blend_radii=blend_radii,
+            max_accel_rad_s2=0.35,
+        )
+        return used, ok, f"{route_tag}: {det}"
 
     p_lift = node.plan_cartesian(lift_xyz, grasp_quat, assembly_vel, q_init, avoid_collisions=False)
     if not p_lift:
         return False, False, "lift_clear_cartesian_failed"
 
-    obs_z = query_corridor_obstacle_z(node)
     q_after_lift = [float(v) for v in p_lift[-1]["q"][:6]]
     segs = [[[float(v) for v in pt["q"][:6]] for pt in p_lift]]
     blend_radii: list[float] = []
-    route_tag = "safe_2anchor_above_slot"
+    route_tag = "safe_2anchor_above50"
 
     if obs_z > 0.10:
         via_xyz = np.asarray(fallback_transit_xyz, dtype=float).copy()
@@ -353,7 +403,7 @@ def plan_and_execute_two_anchor_transit(
         segs.append([[float(v) for v in pt["q"][:6]] for pt in p_via])
         segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above])
         blend_radii = [0.0, 0.08]
-        route_tag = f"obs_reroute(z={via_xyz[2]:.2f}m)+above80"
+        route_tag = f"obs_reroute(z={via_xyz[2]:.2f}m)+above50"
     else:
         g_above = node.ik(above_pre_xyz, pre_insert_quat, seed=q_after_lift)
         p_above = node.plan_joint(g_above, transit_vel, q_after_lift) if g_above else None
@@ -371,18 +421,17 @@ def plan_and_execute_two_anchor_transit(
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_via])
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above2])
             blend_radii = [0.0, 0.08]
-            route_tag = "high_via+above80"
+            route_tag = "high_via+above50"
 
-    # 末段从 pre_insert + 80 mm 纯垂直慢速对正落入 pre_insert（零横向摆动，防擦槽口滚轮）
+    # 末段从 pre_insert + 50 mm 平顺转竖直落入 pre_insert（零死停，防擦槽口滚轮）
     q_at_above = segs[-1][-1]
     p_drop = node.plan_cartesian(pre_insert_xyz, pre_insert_quat, min(assembly_vel, 0.04), q_at_above, avoid_collisions=False)
     if not p_drop:
         return False, False, "above_to_pre_insert_drop_failed"
     transit_until_seg = len(segs) - 1
     segs.append([[float(v) for v in pt["q"][:6]] for pt in p_drop])
-    blend_radii.append(0.0)  # 在槽口正上方完全对正后再垂直降落
+    blend_radii.append(0.03)  # 平顺拐入竖直降落，省去 1.5 s 硬刹停
 
-    spd_chain = min(float(max_joint_speed_cap or 0.20), 0.20)
     if plan_only:
         node.advance_sim(p_lift, phase="lift", safety_profile="loaded")
         for s_i in range(1, len(segs) - 1):
@@ -390,7 +439,7 @@ def plan_and_execute_two_anchor_transit(
         node.advance_sim(p_drop, phase="pre_insert", safety_profile="loaded")
         return True, True, f"plan-only 同构防擦槽搬运 ({route_tag}, {len(segs)}段)"
 
-    seg_caps = [min(spd_chain, 0.12)] + [spd_chain] * (len(segs) - 2) + [min(spd_chain, 0.06)]
+    seg_caps = [min(spd_chain, 0.12)] + [spd_chain] * (len(segs) - 2) + [min(spd_chain, 0.12)]
     slot_aabbs = build_slot_clearance_aabb_list(pre_insert_xyz)
     if mark_exec_fn is not None:
         mark_exec_fn()

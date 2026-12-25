@@ -1199,14 +1199,34 @@ def add_cell_environment(
     ss.size = [0.012, 0.012, 0.012]
     ss.rgba = [0.2, 0.9, 0.4, 0.9]
 
-    # 3. Overhead 60 fps USB eye-to-hand camera (covers both tables for global coarse localization & obstacle avoidance)
+    # 3. Overhead 60 fps USB eye-to-hand camera (synced 1:1 with real calibrated T_base_overhead & K_overhead!)
     if add_overhead_camera:
+        oh_pos = [0.97570, 0.11057, 2.17336]
+        oh_quat = [0.989479, 0.022087, 0.141614, 0.019701]
+        oh_fovy = 59.879
+        oh_yaml = REPO_ROOT / "config" / "real" / "overhead_usb_homography.yaml"
+        if oh_yaml.is_file():
+            try:
+                import cv2 as _cv2
+
+                _fs = _cv2.FileStorage(str(oh_yaml), _cv2.FILE_STORAGE_READ)
+                _T_bo = _fs.getNode("T_base_overhead").mat()
+                _K_oh = _fs.getNode("K_overhead").mat()
+                _fs.release()
+                if _T_bo is not None and _T_bo.shape == (4, 4):
+                    oh_pos = [float(v) for v in _T_bo[:3, 3]]
+                    # OpenCV optical (+X right, +Y down, +Z forward) -> MuJoCo camera (+X right, +Y up, -Z forward)
+                    _R_mj = _T_bo[:3, :3] @ np.diag([1.0, -1.0, -1.0])
+                    oh_quat = mat_to_wxyz(_R_mj)
+                if _K_oh is not None and _K_oh.shape == (3, 3) and float(_K_oh[1, 1]) > 50.0:
+                    oh_fovy = float(math.degrees(2.0 * math.atan(360.0 / float(_K_oh[1, 1]))))
+            except Exception:
+                pass
         oh = spec.worldbody.add_camera()
         oh.name = "overhead_usb"
-        # Mounted 1.90 m above workspace center (0.85, 0.35), looking straight down (-Z)
-        oh.pos = [0.85, 0.35, 1.95]
-        oh.quat = [1.0, 0.0, 0.0, 0.0]  # MuJoCo identity camera looks along -Z, +X right, +Y up!
-        oh.fovy = 58.0
+        oh.pos = oh_pos
+        oh.quat = oh_quat
+        oh.fovy = oh_fovy
 
         # Also add a side overview camera for crisp Studio/video inspection
         ov = spec.worldbody.add_camera()

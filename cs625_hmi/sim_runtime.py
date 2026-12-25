@@ -240,10 +240,12 @@ class MuJoCoSimRuntime:
         def _render_loop() -> None:
             r_main = None
             r_cam = None
+            r_oh = None
             try:
                 rdata = mujoco.MjData(model)
                 r_main = mujoco.Renderer(model, height=800, width=1280)
                 r_cam = mujoco.Renderer(model, height=720, width=960)
+                r_oh = mujoco.Renderer(model, height=540, width=960)
                 opt = mujoco.MjvOption()
                 opt.geomgroup[:] = 0
                 opt.geomgroup[0] = 1  # floor / tables / dynamic obstacles
@@ -310,8 +312,8 @@ class MuJoCoSimRuntime:
                                 ".jpg", cv2.cvtColor(rgb_w, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
                             )
 
-                            r_cam.update_scene(rdata, camera="overhead_usb", scene_option=opt)
-                            rgb_o = r_cam.render()
+                            r_oh.update_scene(rdata, camera="overhead_usb", scene_option=opt)
+                            rgb_o = r_oh.render()
                             ok_o, b_o = cv2.imencode(
                                 ".jpg", cv2.cvtColor(rgb_o, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 90]
                             )
@@ -332,7 +334,7 @@ class MuJoCoSimRuntime:
             except Exception as exc:  # noqa: BLE001
                 self._emit("WARN", f"MuJoCo 离屏渲染线程异常: {exc}")
             finally:
-                for rr in (r_main, r_cam):
+                for rr in (r_main, r_cam, r_oh):
                     if rr is not None:
                         try:
                             rr.close()

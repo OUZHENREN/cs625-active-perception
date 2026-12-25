@@ -61,7 +61,7 @@ def test_mujoco_self_clearance_catches_j5_141_and_passes_standby():
     assert clr_bad_mm < 20.0, f"Expected J5=141.36 deg to violate 20 mm clearance, got {clr_bad_mm:.1f} mm ({pair_bad})"
 
     # Verified standby_dual_table pose must have generous >= 20 mm clearance
-    data.qpos[qpos_idx] = np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0])
+    data.qpos[qpos_idx] = np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0])
     mujoco.mj_forward(model, data)
     clr_ok_mm, pair_ok = compute_tool_arm_min_clearance_mm(model, data)
     assert clr_ok_mm >= 20.0, f"standby_dual_table clearance too low: {clr_ok_mm:.1f} mm ({pair_ok})"
@@ -184,7 +184,7 @@ def test_cpp17_nbv_workpiece_slot_and_table_pca_performance():
 
     # 2. C++17 OpenMP dynamic slot_fine via pipeline wrapper (< 100 ms)
     xyz, quat, desc = pnbv.resolve_dynamic_slot_fine_pose(
-        q_current=np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0]),
+        q_current=np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0]),
         slot_origin_xyz=[0.84, -0.05, 0.35],
         slot_origin_quat=[0.0, 0.0, 0.0, 1.0],
         fallback_xyz=[0.56, -0.25, 0.92],

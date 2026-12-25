@@ -84,6 +84,62 @@ def load_stl_mesh(path: pathlib.Path) -> tuple[list[tuple[float, float, float]],
     return verts, tris
 
 
+def build_attached_workpiece_msg(
+    *,
+    detach: bool = False,
+    link_name: str = LINK,
+    use_mesh: bool = False,
+):
+    """构造与 `--attach/--detach` 完全一致的 MoveIt `AttachedCollisionObject`（供进程内并行预规划直接复用）。"""
+    from geometry_msgs.msg import Pose
+    from moveit_msgs.msg import AttachedCollisionObject, CollisionObject
+    from shape_msgs.msg import SolidPrimitive
+
+    lo, hi = mesh_bbox(STL)
+    size = hi - lo
+    centre_mesh = (lo + hi) / 2.0
+    t_w_tcp, q_w = workpiece_in_tcp()
+    link_to_tcp = tcp_offset_in_link(link_name)
+    t_w = t_w_tcp + link_to_tcp
+    Rw = R.from_quat(q_w).as_matrix()
+    centre_link = t_w + Rw @ centre_mesh
+
+    obj = AttachedCollisionObject()
+    obj.link_name = link_name
+    obj.object.id = ID
+    obj.object.header.frame_id = link_name
+    if detach:
+        obj.object.operation = CollisionObject.REMOVE
+    else:
+        obj.object.operation = CollisionObject.ADD
+        if use_mesh:
+            from geometry_msgs.msg import Point
+            from shape_msgs.msg import Mesh, MeshTriangle
+
+            mesh = Mesh()
+            verts, tris = load_stl_mesh(STL)
+            mesh.vertices = [Point(x=float(v[0]), y=float(v[1]), z=float(v[2])) for v in verts]
+            mesh.triangles = [MeshTriangle(vertex_indices=[int(i) for i in tri]) for tri in tris]
+            pose_mesh = Pose()
+            pose_mesh.position.x, pose_mesh.position.y, pose_mesh.position.z = [float(v) for v in t_w]
+            (pose_mesh.orientation.x, pose_mesh.orientation.y,
+             pose_mesh.orientation.z, pose_mesh.orientation.w) = [float(v) for v in q_w]
+            obj.object.meshes = [mesh]
+            obj.object.mesh_poses = [pose_mesh]
+        else:
+            box = SolidPrimitive()
+            box.type = SolidPrimitive.BOX
+            box.dimensions = [float(size[0]), float(size[1]), float(size[2])]
+            pose = Pose()
+            pose.position.x, pose.position.y, pose.position.z = [float(v) for v in centre_link]
+            (pose.orientation.x, pose.orientation.y,
+             pose.orientation.z, pose.orientation.w) = [float(v) for v in q_w]
+            obj.object.primitives = [box]
+            obj.object.primitive_poses = [pose]
+        obj.touch_links = list(TOUCH_LINKS)
+    return obj
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--attach", action="store_true")

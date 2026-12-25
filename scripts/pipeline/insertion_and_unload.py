@@ -61,8 +61,30 @@ def execute_withdraw_to_standby(
     start_q: list[float] | None = None,
     mark_exec_fn=None,
     plan_only: bool = False,
+    prefetched_plan: dict[str, Any] | None = None,
 ) -> tuple[bool, bool, str]:
-    """释放后纯直线撤爪 >= 150 mm (`blend_r=0.0`) + 单段平滑直返 `standby_dual_table`。"""
+    """释放后纯直线撤爪 >= 250 mm (`blend_r=0.0`) + 单段平滑直返 `standby_dual_table`。"""
+    if not plan_only and prefetched_plan and prefetched_plan.get("segs"):
+        segs = prefetched_plan["segs"]
+        seg_caps = prefetched_plan["seg_caps"]
+        blend_radii = prefetched_plan["blend_radii"]
+        parked_standby = bool(prefetched_plan.get("parked_standby", False))
+        if mark_exec_fn is not None:
+            mark_exec_fn()
+        used, ok, det = node._try_cpp_smooth_execute(
+            segs,
+            phase="withdraw->standby_dual_table" if parked_standby else "withdraw_linear",
+            speed_rad_s=max(seg_caps),
+            segment_speed_caps=seg_caps,
+            carrying=False,
+            safety_profile="unloaded_observe" if parked_standby else "loaded",
+            contact_guard=True,
+            skip_collision_check=False,
+            junction_blend_radii=blend_radii,
+            max_accel_rad_s2=0.45,
+        )
+        return used, ok, ("standby_parked: prefetched: " if parked_standby else "linear_only: prefetched: ") + det
+
     clear_m = max(float(safe_clear_mm) / 1000.0, 0.250)
     retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
     q_init = list(start_q) if start_q is not None else node.arm_positions()

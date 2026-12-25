@@ -169,7 +169,7 @@ class CS625MuJoCoCell:
         j_deg = sb.get("joints_deg")
         if isinstance(j_deg, (list, tuple)) and len(j_deg) == 6:
             return np.radians([float(v) for v in j_deg])
-        return np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0])
+        return np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0])
 
     def reset(self, q_arm_rad: np.ndarray | None = None, finger_q_m: float = 0.0) -> None:
         mujoco.mj_resetData(self.model, self.data)

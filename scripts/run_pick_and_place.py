@@ -4493,6 +4493,32 @@ def main() -> int:
     start_positions = lambda: list(node.sim_q) if plan_only and node.sim_q else None  # noqa: E731
     seated_by_admittance = False
     stitched_completed: set[str] = set()
+    from pipeline.moveit_prefetch import (
+        MoveItPrefetcher,
+        build_joint_prefetch_plan,
+        build_single_shot_pre_grasp_prefetch_plan,
+        build_two_anchor_transit_prefetch_plan,
+        build_withdraw_to_standby_prefetch_plan,
+        make_target_signature,
+    )
+    prefetcher = MoveItPrefetcher(
+        goal_joint_tolerance=cfg.goal_joint_tolerance,
+        enabled=(cfg.world == "real" and not plan_only),
+    )
+    prefetch_static_wp_active = [False]
+    _phase_names = [p[0] for p in phases]
+
+    def _has_upcoming(target_name: str, after_idx: int) -> bool:
+        return target_name in _phase_names[after_idx + 1:] and (not wanted or target_name in wanted)
+
+    def _cleanup_prefetch_static_wp() -> None:
+        if prefetch_static_wp_active[0]:
+            try:
+                from pipeline.grasp_and_transit import publish_static_workpiece_collision
+                publish_static_workpiece_collision(node, None, remove=True)
+            except Exception:
+                pass
+            prefetch_static_wp_active[0] = False
 
     for index, (name, kind) in enumerate(phases):
         if wanted and name not in wanted:
@@ -4544,6 +4570,51 @@ def main() -> int:
                     ready = node.ensure_gripper_initialized()
                     step(name, ready, "" if ready else "gripper init did not reach 5")
                 elif name == "grip":
+                    # 窗口 C 并行预规划：夹爪外撑 2.2s + 挂载切载 ~2.5s 期间机械臂静止于 q_grasp，
+                    # 后台用内嵌 attached workpiece 碰撞体预规划 lift(120mm)→above50→pre_insert，省 4–6 s
+                    if (cfg.world == "real" and not args.until
+                            and index + 4 < len(phases)
+                            and [phases[index + k][0] for k in range(1, 5)] == ["lift", "transit", "staging", "pre_insert"]
+                            and (not wanted or {"lift", "transit", "staging", "pre_insert"}.issubset(wanted))):
+                        try:
+                            _ch_c = reference_insert_chain()
+                            _pre_xyz_c, _pre_q_c = _ch_c.get("pre_insert", (cfg.pre_insert, cfg.pre_insert_q))
+                            _q_now_c = node.arm_positions()
+                            _here_c = current_tcp()
+                            _prof_tc = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.0, 1)
+                            import scene_attach_workpiece as _saw
+                            _aco_c = _saw.build_attached_workpiece_msg(detach=False)
+                            _sig_c = make_target_signature({
+                                "pre_xyz": np.asarray(_pre_xyz_c, dtype=float),
+                                "pre_q": [float(v) for v in _pre_q_c],
+                                "lift_clear_mm": 120.0,
+                                "above_mm": 50.0,
+                                "here_z": round(float(_here_c[2]), 3),
+                            })
+                            prefetcher.submit(
+                                "lift_two_anchor",
+                                _q_now_c,
+                                _sig_c,
+                                lambda pl, ht=_here_c.copy(), gq=tuple(float(v) for v in cfg.grasp_q),
+                                px=np.asarray(_pre_xyz_c, dtype=float), pq=tuple(float(v) for v in _pre_q_c),
+                                ft=np.asarray(cfg.transit, dtype=float), q0=list(_q_now_c),
+                                av=cfg.assembly_velocity_scale, tv=_prof_tc.velocity, aco=_aco_c: build_two_anchor_transit_prefetch_plan(
+                                    pl,
+                                    here_tcp=ht,
+                                    grasp_quat=gq,
+                                    pre_insert_xyz=px,
+                                    pre_insert_quat=pq,
+                                    fallback_transit_xyz=ft,
+                                    start_q=q0,
+                                    lift_clear_mm=120.0,
+                                    above_pre_insert_mm=50.0,
+                                    assembly_vel=av,
+                                    transit_vel=tv,
+                                    attached_objects=[aco],
+                                ),
+                            )
+                        except Exception as _pfc_exc:  # noqa: BLE001
+                            node.get_logger().warn(f"[prefetch:lift] 提交跳过: {_pfc_exc}")
                     # 涨紧夹持：init 已把手指闭合归零，进入抓取位后再张开到 grip_width，
                     # 靠"从内侧撑开"夹住手柄（示教模式的 [7] open to grip width 同义）。
                     gripped = node.grip_and_wait(cfg.grip_width_mm, cfg.grip_current)
@@ -4559,6 +4630,48 @@ def main() -> int:
                          f"张开涨紧 {cfg.grip_width_mm} mm（实测 {position} mm）"
                          if gripped else f"grip did not hold (position {position} mm)")
                 else:  # release — P0 Four-Gate Closed-Loop Release Interlock
+                    # 窗口 D 并行预规划：松爪卸件 ~1.8s + 摘除切载 ~2.2s 期间机械臂静止于槽底，
+                    # 后台按空载态预规划 withdraw(+250mm) → standby_dual_table，省 3–5 s
+                    if cfg.world == "real" and not args.until and _has_upcoming("withdraw", index):
+                        try:
+                            _ch_d = reference_insert_chain()
+                            _ins_d = np.asarray(_ch_d.get("insert", (cfg.insert, cfg.pre_insert_q))[0], float)
+                            if "pre_insert" in _ch_d and "insert" in _ch_d:
+                                _dv_d = _ins_d - np.asarray(_ch_d["pre_insert"][0], float)
+                                _dn_d = float(np.linalg.norm(_dv_d))
+                                _ax_d = (_dv_d / _dn_d) if _dn_d > 1e-9 else cfg.advance_axis
+                            else:
+                                _ax_d = cfg.advance_axis
+                            _wq_d = tuple(float(v) for v in (_ch_d["straighten"][1] if "straighten" in _ch_d else cfg.insert_q))
+                            _sb_d = (cfg.observe or {}).get("standby_dual_table")
+                            _q_now_d = node.arm_positions()
+                            _here_d = current_tcp()
+                            _sig_d = make_target_signature({
+                                "here": _here_d,
+                                "axis": _ax_d,
+                                "quat": _wq_d,
+                                "clear_mm": float(cfg.safe_clear_mm),
+                                "standby": (_sb_d or {}).get("xyz"),
+                            })
+                            prefetcher.submit(
+                                "withdraw_standby",
+                                _q_now_d,
+                                _sig_d,
+                                lambda pl, ht=_here_d.copy(), ax=np.asarray(_ax_d, float), wq=_wq_d,
+                                cm=cfg.safe_clear_mm, sb=_sb_d, cap=float(node.max_joint_speed_cap or 0.28),
+                                q0=list(_q_now_d): build_withdraw_to_standby_prefetch_plan(
+                                    pl,
+                                    here_tcp=ht,
+                                    active_axis=ax,
+                                    withdraw_quat=wq,
+                                    safe_clear_mm=cm,
+                                    standby_pose=sb,
+                                    max_joint_speed_cap=cap,
+                                    start_q=q0,
+                                ),
+                            )
+                        except Exception as _pfd_exc:  # noqa: BLE001
+                            node.get_logger().warn(f"[prefetch:withdraw] 提交跳过: {_pfd_exc}")
                     released, rel_detail = safe_release_workpiece_verified(
                         node, cfg, "release", allow_release=bool(getattr(args, "allow_release", False))
                     )
@@ -4646,6 +4759,22 @@ def main() -> int:
                             here_tcp, here_quat = (current_tcp(), grasp_quat) if plan_only else node.tcp_pose()
                         except Exception:  # noqa: BLE001
                             here_tcp, here_quat = current_tcp(), grasp_quat
+                        pf_pg = None
+                        if not plan_only:
+                            _cfg_a = cfg.approach_motion or {}
+                            _ha = np.asarray(pre, dtype=float).copy()
+                            _ha[2] = max(float(grasp_xyz[2]) + float(_cfg_a.get("pre_grasp_high_offset_m", 0.36) or 0.36),
+                                         float(_cfg_a.get("pre_grasp_min_high_z_m", 0.625) or 0.625))
+                            _sig_pg = make_target_signature({
+                                "grasp_xyz": grasp_xyz,
+                                "grasp_quat": [float(v) for v in grasp_quat],
+                                "pre_xyz": pre,
+                                "high_above": _ha,
+                            })
+                            pf_pg, _pf_pg_msg = prefetcher.consume("pre_grasp_single_shot", node.arm_positions(), _sig_pg)
+                            _cleanup_prefetch_static_wp()
+                            if pf_pg is not None:
+                                node.get_logger().info(f"[prefetch] pre_grasp {_pf_pg_msg}")
                         u_ss, ok_ss, det_ss = plan_and_execute_single_shot_pre_grasp(
                             node,
                             grasp_xyz=grasp_xyz,
@@ -4659,6 +4788,7 @@ def main() -> int:
                             max_joint_speed_cap=float(node.max_joint_speed_cap or 0.30),
                             mark_exec_fn=lambda: mark_exec(name),
                             plan_only=plan_only,
+                            prefetched_plan=pf_pg,
                         )
                         if u_ss:
                             if ok_ss:
@@ -4824,6 +4954,35 @@ def main() -> int:
                 )
                 if stamp_before > 0:
                     node.wait_camera_frame_after(stamp_before, timeout=12.0)
+                # 窗口 A 并行预规划：工件精测（采集+ICP ~5–8 s）期间机械臂静止于 NBV 位，
+                # 后台并行预规划下一阶段 observe:slot_fine，省 4–7 s
+                if target == "workpiece" and cfg.world == "real" and not plan_only and _has_upcoming("observe:slot_fine", index):
+                    try:
+                        _sf_pose = (cfg.observe or {}).get("slot_fine") or {}
+                        if _sf_pose.get("xyz") and _sf_pose.get("quat"):
+                            from pipeline.perception_nbv import resolve_dynamic_slot_fine_pose
+                            _s_xyz_a, _s_q_a, _ = latest_slot_pose()
+                            if _s_xyz_a is None:
+                                _c_raw_a = yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+                                _s_xyz_a = _c_raw_a.get("slot_origin")
+                                _s_q_a = _c_raw_a.get("slot_origin_q")
+                            _q_now_a = node.arm_positions()
+                            _tx_a, _tq_a, _ = resolve_dynamic_slot_fine_pose(
+                                _q_now_a, _s_xyz_a, _s_q_a,
+                                np.asarray(_sf_pose["xyz"], dtype=float),
+                                tuple(float(v) for v in _sf_pose["quat"]),
+                            )
+                            _prof_a = profile_for(cfg.speeds, "slot_fine", cfg.velocity_scale, cfg.time_scale, 3)
+                            _sig_a = make_target_signature({"xyz": _tx_a, "quat": [float(v) for v in _tq_a]})
+                            prefetcher.submit(
+                                "observe:slot_fine",
+                                _q_now_a,
+                                _sig_a,
+                                lambda pl, x=np.asarray(_tx_a, float), q=tuple(float(v) for v in _tq_a),
+                                v=_prof_a.velocity, q0=list(_q_now_a): build_joint_prefetch_plan(pl, x, q, v, q0),
+                            )
+                    except Exception as _pfa_exc:  # noqa: BLE001
+                        node.get_logger().warn(f"[prefetch:slot_fine] 提交跳过: {_pfa_exc}")
                 chk = run_observation_check_detailed(
                     check, {}, attempts=MEASURE_ATTEMPTS, ros_node=node)
                 step(name, chk["ok"], f"measure {target}: {chk['detail']}")
@@ -4976,9 +5135,19 @@ def main() -> int:
                 profile = profile_for(cfg.speeds, waypoint, cfg.velocity_scale,
                                       cfg.time_scale, 3)
                 camera_before = node.camera_stamp_ns()
-                goal = node.ik(xyz, quat, seed=start_positions())
-                points = (node.plan_joint(goal, profile.velocity, start_positions())
-                          if goal else None)
+                goal = None
+                points = None
+                if waypoint == "slot_fine" and cfg.world == "real" and not plan_only:
+                    _sig_sf = make_target_signature({"xyz": xyz, "quat": [float(v) for v in quat]})
+                    _pf_sf, _pf_sf_msg = prefetcher.consume("observe:slot_fine", node.arm_positions(), _sig_sf)
+                    if _pf_sf is not None:
+                        goal = _pf_sf["goal"]
+                        points = _pf_sf["points"]
+                        node.get_logger().info(f"[prefetch] observe:slot_fine {_pf_sf_msg}")
+                if points is None:
+                    goal = node.ik(xyz, quat, seed=start_positions())
+                    points = (node.plan_joint(goal, profile.velocity, start_positions())
+                              if goal else None)
                 if points:
                     mark_exec(name)
                 ok = deliver(points, profile)
@@ -5028,6 +5197,67 @@ def main() -> int:
                                               encoding="utf-8")
                     node.get_logger().info(f"[{name}] check {check} skipped in sim")
                 elif check:
+                    # 窗口 B 并行预规划：插槽精测（采集+ICP ~5–8 s）期间机械臂静止于 slot_fine，
+                    # 此时 workpiece_latest.json 已就绪，先注入实测工件静碰体再后台预规划整条 pre_grasp→grasp，省 5–7 s
+                    if (waypoint == "slot_fine" and cfg.world == "real" and not plan_only
+                            and _has_upcoming("pre_grasp", index)
+                            and _has_upcoming("gripper_init", index)
+                            and _has_upcoming("grasp", index)):
+                        try:
+                            _meas_b = measured_box_pose(
+                                str(getattr(cfg, "workpiece_measurement", "") or ""),
+                                getattr(cfg, "workpiece_frame_offset", None),
+                            )
+                            if _meas_b is not None:
+                                from pipeline.grasp_and_transit import publish_static_workpiece_collision
+                                _g_xyz_b, _g_q_b, _pre_b, _ = grip_targets()
+                                _cfg_ab = cfg.approach_motion or {}
+                                _ha_b = np.asarray(_pre_b, dtype=float).copy()
+                                _ha_b[2] = max(
+                                    float(_g_xyz_b[2]) + float(_cfg_ab.get("pre_grasp_high_offset_m", 0.36) or 0.36),
+                                    float(_cfg_ab.get("pre_grasp_min_high_z_m", 0.625) or 0.625),
+                                )
+                                _rc_b = _cfg_ab.get("graded_speed_caps_rad_s") or [0.28, 0.10, 0.045]
+                                _sg_b = float(node.max_joint_speed_cap or 0.30)
+                                _ch_b = min(float(_rc_b[0]) if len(_rc_b) > 0 else 0.28, _sg_b)
+                                _cm_b = min(float(_rc_b[1]) if len(_rc_b) > 1 else 0.10, _sg_b)
+                                _cl_b = min(float(_rc_b[2]) if len(_rc_b) > 2 else 0.045, _sg_b)
+                                _q_now_b = node.arm_positions()
+                                try:
+                                    _ht_b, _hq_b = node.tcp_pose()
+                                except Exception:  # noqa: BLE001
+                                    _ht_b, _hq_b = current_tcp(), _g_q_b
+                                if publish_static_workpiece_collision(node, _meas_b, remove=False):
+                                    prefetch_static_wp_active[0] = True
+                                _sig_b = make_target_signature({
+                                    "grasp_xyz": _g_xyz_b,
+                                    "grasp_quat": [float(v) for v in _g_q_b],
+                                    "pre_xyz": _pre_b,
+                                    "high_above": _ha_b,
+                                })
+                                prefetcher.submit(
+                                    "pre_grasp_single_shot",
+                                    _q_now_b,
+                                    _sig_b,
+                                    lambda pl, gx=_g_xyz_b.copy(), gq=tuple(float(v) for v in _g_q_b),
+                                    px=_pre_b.copy(), ha=_ha_b.copy(),
+                                    ht=_ht_b.copy() if _ht_b is not None else None, hq=_hq_b,
+                                    q0=list(_q_now_b), c1=_ch_b, c2=_cm_b, c3=_cl_b: build_single_shot_pre_grasp_prefetch_plan(
+                                        pl,
+                                        grasp_xyz=gx,
+                                        grasp_quat=gq,
+                                        pre_xyz=px,
+                                        high_above=ha,
+                                        here_tcp=ht,
+                                        here_quat=hq,
+                                        start_q=q0,
+                                        cap_high=c1,
+                                        cap_mid=c2,
+                                        cap_low=c3,
+                                    ),
+                                )
+                        except Exception as _pfb_exc:  # noqa: BLE001
+                            node.get_logger().warn(f"[prefetch:pre_grasp] 提交跳过: {_pfb_exc}")
                     chk = run_observation_check_detailed(
                         check, pose, attempts=MEASURE_ATTEMPTS, ros_node=node)
                     record[-1]["check"] = {
@@ -5164,9 +5394,22 @@ def main() -> int:
                             if not ok_kwr:
                                 step(name, False, f"KWR75_STATIC_OVERLOAD_BLOCKED: {kwr_msg}")
                                 break
-                            # 2026-12-25 两锚点自由轨迹优化：80 mm 纯垂直离桌 + 单段最短无碰撞 C++17 样条直达 pre_insert
+                            # 2026-12-25 四层防擦槽两锚点搬运：120 mm 离桌 + 槽顶 +50 mm 门廊（平顺转竖直 0.12 rad/s）+ C++17 插槽 AABB
                             prof_t = profile_for(cfg.speeds, "transit", cfg.velocity_scale, 1.0, 1)
                             from pipeline.grasp_and_transit import plan_and_execute_two_anchor_transit
+                            _pf_tr = None
+                            if not plan_only:
+                                _here_l = current_tcp()
+                                _sig_l = make_target_signature({
+                                    "pre_xyz": np.asarray(pre_xyz, dtype=float),
+                                    "pre_q": [float(v) for v in pre_q],
+                                    "lift_clear_mm": 120.0,
+                                    "above_mm": 50.0,
+                                    "here_z": round(float(_here_l[2]), 3),
+                                })
+                                _pf_tr, _pf_tr_msg = prefetcher.consume("lift_two_anchor", node.arm_positions(), _sig_l)
+                                if _pf_tr is not None:
+                                    node.get_logger().info(f"[prefetch] lift_two_anchor {_pf_tr_msg}")
                             used_cpp, ok_cpp, det_cpp = plan_and_execute_two_anchor_transit(
                                 node,
                                 here_tcp=current_tcp(),
@@ -5174,18 +5417,20 @@ def main() -> int:
                                 pre_insert_xyz=np.asarray(pre_xyz, dtype=float),
                                 pre_insert_quat=tuple(float(v) for v in pre_q),
                                 fallback_transit_xyz=t_xyz,
-                                lift_clear_mm=80.0,
+                                lift_clear_mm=120.0,
+                                above_pre_insert_mm=50.0,
                                 assembly_vel=speed,
                                 transit_vel=prof_t.velocity,
                                 max_joint_speed_cap=float(node.max_joint_speed_cap or 0.20),
                                 start_q=start_positions(),
                                 mark_exec_fn=lambda: mark_exec(name),
                                 plan_only=plan_only,
+                                prefetched_plan=_pf_tr,
                             )
                             if used_cpp:
                                 if ok_cpp:
                                     stitched_completed.update({"transit", "staging", "pre_insert"})
-                                    step(name, True, f"C++17 两锚点自由搬运直达 pre_insert (80mm 离桌 + 单段最短无碰撞样条): {det_cpp}")
+                                    step(name, True, f"C++17 四层防擦槽搬运直达 pre_insert (120mm 离桌 + 50mm 槽顶门廊): {det_cpp}")
                                     continue
                                 step(name, False, f"C++17 两锚点搬运执行失败: {det_cpp}")
                                 break
@@ -5273,6 +5518,19 @@ def main() -> int:
                         try:
                             from pipeline.insertion_and_unload import execute_withdraw_to_standby
                             standby_pose = (cfg.observe or {}).get("standby_dual_table")
+                            _pf_wd = None
+                            if not plan_only:
+                                _here_w = current_tcp()
+                                _sig_w = make_target_signature({
+                                    "here": _here_w,
+                                    "axis": active_axis,
+                                    "quat": tuple(float(v) for v in quat),
+                                    "clear_mm": float(cfg.safe_clear_mm),
+                                    "standby": (standby_pose or {}).get("xyz"),
+                                })
+                                _pf_wd, _pf_wd_msg = prefetcher.consume("withdraw_standby", node.arm_positions(), _sig_w)
+                                if _pf_wd is not None:
+                                    node.get_logger().info(f"[prefetch] withdraw_standby {_pf_wd_msg}")
                             u_w, ok_w, det_w = execute_withdraw_to_standby(
                                 node,
                                 here_tcp=current_tcp(),
@@ -5284,6 +5542,7 @@ def main() -> int:
                                 start_q=start_positions(),
                                 mark_exec_fn=lambda: mark_exec(name),
                                 plan_only=plan_only,
+                                prefetched_plan=_pf_wd,
                             )
                             if u_w:
                                 if ok_w:
@@ -5393,6 +5652,15 @@ def main() -> int:
             force_controller=args.force_controller,
             workpiece_pose_world=wp_pose_meta,
         )
+
+    _cleanup_prefetch_static_wp()
+    pf_stats = prefetcher.stats()
+    if pf_stats["hits"] > 0 or pf_stats["misses"] > 0:
+        node.get_logger().info(
+            f"[prefetch] 汇总: hits={pf_stats['hits']} misses={pf_stats['misses']} "
+            f"累计节省规划等待 {pf_stats['total_saved_s']:.2f} s"
+        )
+    prefetcher.shutdown()
 
     node.destroy_node()
     if rclpy.ok():
