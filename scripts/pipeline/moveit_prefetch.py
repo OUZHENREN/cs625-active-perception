@@ -590,13 +590,28 @@ def build_withdraw_to_standby_prefetch_plan(
     max_joint_speed_cap: float,
     start_q: list[float],
 ) -> dict[str, Any] | None:
+    from scipy.spatial.transform import Rotation as _R
     clear_m = max(float(safe_clear_mm) / 1000.0, 0.250)
-    retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
+    R_wd = _R.from_quat(np.asarray(withdraw_quat, dtype=float).reshape(4)).as_matrix()
+    backoff_xyz = np.asarray(here_tcp, dtype=float) + R_wd @ np.array([0.010, 0.0, 0.0], dtype=float)
+    retreat_xyz = backoff_xyz - np.asarray(active_axis, dtype=float) * clear_m
     q_init = [float(v) for v in start_q[:6]]
-    p_retreat = planner.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_init, avoid_collisions=False)
+    p_backoff = planner.plan_cartesian(backoff_xyz, withdraw_quat, 0.03, q_init, avoid_collisions=False)
+    q_after_bo = [float(v) for v in p_backoff[-1]["q"][:6]] if p_backoff else q_init
+    p_retreat = planner.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_after_bo, avoid_collisions=False)
+    if not p_retreat:
+        retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
+        p_backoff = None
+        p_retreat = planner.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_init, avoid_collisions=False)
     if not p_retreat:
         return None
-    segs = [[[float(v) for v in pt["q"][:6]] for pt in p_retreat]]
+    retreat_pts = (
+        [[float(v) for v in pt["q"][:6]] for pt in p_backoff]
+        + [[float(v) for v in pt["q"][:6]] for pt in p_retreat[1:]]
+        if p_backoff
+        else [[float(v) for v in pt["q"][:6]] for pt in p_retreat]
+    )
+    segs = [retreat_pts]
     seg_caps = [min(float(max_joint_speed_cap or 0.20), 0.12)]
     blend_radii: list[float] = []
     parked_standby = False
@@ -604,10 +619,10 @@ def build_withdraw_to_standby_prefetch_plan(
         q_after = [float(v) for v in p_retreat[-1]["q"][:6]]
         g_sb = _call_ik(planner, standby_pose["xyz"], standby_pose["quat"], q_after, "unloaded_observe")
         # Empty tool state (explicit attached_objects=[] ensures detached collision check during release)
-        p_sb = planner.plan_joint(g_sb, 0.25, q_after, attached_objects=[]) if g_sb else None
+        p_sb = planner.plan_joint(g_sb, 0.20, q_after, attached_objects=[]) if g_sb else None
         if p_sb:
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_sb])
-            seg_caps.append(min(float(max_joint_speed_cap or 0.28), 0.28))
+            seg_caps.append(min(float(max_joint_speed_cap or 0.20), 0.30))
             blend_radii.append(0.0)
             parked_standby = True
     return {

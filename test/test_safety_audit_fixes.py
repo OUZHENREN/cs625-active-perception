@@ -226,7 +226,11 @@ def test_apply_real_cell_scene_table_margin_lowers_top_keeping_bottom_fixed():
         cz0, sz0 = base[key]["pose"]["xyz"][2], base[key]["size"][2]
         cz1, sz1 = dropped[key]["pose"]["xyz"][2], dropped[key]["size"][2]
         assert math.isclose((cz0 - sz0 / 2.0), (cz1 - sz1 / 2.0), abs_tol=1e-6)
-        assert math.isclose((cz0 + sz0 / 2.0) - (cz1 + sz1 / 2.0), 0.020, abs_tol=1e-6)
+        if key == "real_cell_robot_base_counterweight":
+            # Solid counterweight obstacle must NEVER be lowered by table_margin_mm
+            assert math.isclose((cz0 + sz0 / 2.0) - (cz1 + sz1 / 2.0), 0.0, abs_tol=1e-6)
+        else:
+            assert math.isclose((cz0 + sz0 / 2.0) - (cz1 + sz1 / 2.0), 0.020, abs_tol=1e-6)
 
 
 def test_vscode_tasks_safety_smoke():

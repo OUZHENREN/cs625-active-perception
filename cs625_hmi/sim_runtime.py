@@ -886,7 +886,7 @@ class MuJoCoSimRuntime:
         mg_mm = 999.0
         mg_hit = ""
         is_contact_ok_mg = pl in (
-            "grasp", "grip", "release", "insert", "straighten",
+            "grasp", "grip", "release", "insert", "straighten", "withdraw", "d9a_withdraw",
             "d2b_entrance_tilted", "d2c_straighten", "d3b_grip", "d3c_pull_test",
             "d3e_return", "d4_tilt_for_removal", "d5_extract", "d7b_place_grasp", "d8_release",
         ) or pl.startswith("d5_extract")

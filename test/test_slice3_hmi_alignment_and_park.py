@@ -275,3 +275,56 @@ def test_15cm_foam_tray_open_table_park_and_inproc_payload_signature():
         assert tcp[1] >= 0.78
     finally:
         cell.close()
+
+
+def test_moveit_counterweight_box_and_withdraw_preview_no_false_block(tmp_path):
+    """Pre-hardware audit guard: MoveIt publishes exact 8.5 cm counterweight box & withdraw preview has zero false BLOCK."""
+    import apply_real_cell_scene as arcs
+    from scipy.spatial.transform import Rotation as R
+    from sim_mujoco.geometry_extract import pose_to_mat
+    from sim_mujoco.ik_trajectory import derive_live_insertion_chain
+
+    # 1. MoveIt body_specs includes real_cell_robot_base_counterweight matching common.yaml 8.5 cm height
+    cw = sl.load_counterweight_aabb_m()
+    specs = arcs.body_specs(arcs.load_scene(), table_margin_mm=20.0)
+    cw_specs = [s for s in specs if s["id"] == "real_cell_robot_base_counterweight"]
+    assert len(cw_specs) == 1
+    assert math.isclose(cw_specs[0]["size"][2], cw[5] - cw[2], abs_tol=1e-4)
+
+    # 2. Full straighten -> release -> withdraw (+10mm tool-X backoff) -> standby_dual_table MUST PASS verify_plan_file!
+    rt = MuJoCoSimRuntime()
+    cell = rt._ensure_cell()
+    try:
+        chain = derive_live_insertion_chain(cell.slot_origin_xyz, cell.slot_origin_xyzw)
+        str_pos, str_rot = chain["straighten"]
+        pi_pos, pi_rot = chain["pre_insert"]
+        q_sb = cell.standby_joints_rad()
+        ik_pi = solve_site_ik(cell.model, pi_pos, pi_rot, q_init=q_sb, mode="real_strict")
+        ik_str = solve_site_ik(cell.model, str_pos, str_rot, q_init=ik_pi.q, mode="real_strict")
+        wd_pos = str_pos + str_rot @ np.array([0.010, 0.0, 0.0]) + np.array([0.0, 0.0, 0.25])
+        ik_wd = solve_site_ik(cell.model, wd_pos, str_rot, q_init=ik_str.q, mode="real_strict")
+        assert ik_pi.success and ik_str.success and ik_wd.success
+
+        giw = cell.cfgs["common"]["grasp_in_workpiece_frame"]
+        T_str = np.eye(4); T_str[:3, :3] = str_rot; T_str[:3, 3] = str_pos
+        T_wp_seated = T_str @ np.linalg.inv(pose_to_mat(giw["translation"], giw["quaternion"]))
+        q_wp = R.from_matrix(T_wp_seated[:3, :3]).as_quat().tolist()
+        plan = {
+            "world": "real",
+            "scope": "load",
+            "workpiece_pose_world": {"translation": T_wp_seated[:3, 3].tolist(), "quaternion": q_wp},
+            "start_joints_rad": ik_str.q.tolist(),
+            "segments": [
+                {"phase": "straighten", "carrying": True, "points": [{"t": 0.0, "q": ik_str.q.tolist(), "span_mm": 292.0}]},
+                {"phase": "release", "carrying": True, "carrying_after": False, "points": [{"t": 0.0, "q": ik_str.q.tolist(), "span_mm": 240.0}]},
+                {"phase": "withdraw", "carrying": False, "points": [{"t": 0.0, "q": ik_str.q.tolist(), "span_mm": 240.0}, {"t": 2.0, "q": ik_wd.q.tolist(), "span_mm": 240.0}]},
+                {"phase": "standby_dual_table", "carrying": False, "safety_profile": "unloaded_observe", "points": [{"t": 0.0, "q": ik_wd.q.tolist(), "span_mm": 240.0}, {"t": 3.0, "q": q_sb.tolist(), "span_mm": 240.0}]},
+            ],
+        }
+        p_plan = tmp_path / "withdraw_pass.json"
+        p_plan.write_text(json.dumps(plan), encoding="utf-8")
+        verdict = rt.verify_plan_file(p_plan)
+        assert verdict["verdict"] == "PASS", f"Expected withdraw+standby PASS, got {verdict}"
+        assert verdict["collision_count"] == 0 and verdict["min_self_clearance_mm"] >= 20.0
+    finally:
+        rt.close()

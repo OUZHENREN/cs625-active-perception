@@ -128,6 +128,23 @@ def body_specs(scene: dict, table_margin_mm: float = 0.0) -> list[dict]:
                       "frame": WORLD_FRAME,
                       "pose": {"xyz": [cx, cy, cz], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]},
                       "size": [sx, sy, sz]})
+    # 2026-12-25: 同步发布底座银色配重块（单一权威 common.yaml:safety_limits.counterweight_aabb_m，8.5 cm 实测高度）
+    # 确保 MoveIt、C++17 执行器与 MuJoCo 三端配重块防碰完全同构
+    try:
+        import safety_limits as _sl
+        cw = _sl.load_counterweight_aabb_m()
+        specs.append({
+            "id": "real_cell_robot_base_counterweight",
+            "kind": "box",
+            "frame": WORLD_FRAME,
+            "pose": {
+                "xyz": [0.5 * (cw[0] + cw[3]), 0.5 * (cw[1] + cw[4]), 0.5 * (cw[2] + cw[5])],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+            },
+            "size": [max(0.01, cw[3] - cw[0]), max(0.01, cw[4] - cw[1]), max(0.01, cw[5] - cw[2])],
+        })
+    except Exception:  # noqa: BLE001
+        pass
     for key, name in (("fixture", "slot_fixture"), ("module", "shielding_module")):
         entry = scene.get(key) or {}
         pose = entry.get("pose_world")

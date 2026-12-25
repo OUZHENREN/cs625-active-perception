@@ -86,14 +86,30 @@ def execute_withdraw_to_standby(
         return used, ok, ("standby_parked: prefetched: " if parked_standby else "linear_only: prefetched: ") + det
 
     clear_m = max(float(safe_clear_mm) / 1000.0, 0.250)
-    retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
+    # 与 MuJoCo 及 pre_grasp 同构：松爪后先沿工具 +X 退让 10 mm 使电机保护座离开工件表面（0.9 → 10.9 mm），再直线退出 >=250 mm
+    R_wd = R.from_quat(np.asarray(withdraw_quat, dtype=float).reshape(4)).as_matrix()
+    backoff_xyz = np.asarray(here_tcp, dtype=float) + R_wd @ np.array([0.010, 0.0, 0.0], dtype=float)
+    retreat_xyz = backoff_xyz - np.asarray(active_axis, dtype=float) * clear_m
     q_init = list(start_q) if start_q is not None else node.arm_positions()
 
-    p_retreat = node.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_init, avoid_collisions=False)
+    p_backoff = node.plan_cartesian(backoff_xyz, withdraw_quat, 0.03, q_init, avoid_collisions=False)
+    q_after_bo = [float(v) for v in p_backoff[-1]["q"][:6]] if p_backoff else q_init
+    p_retreat = node.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_after_bo, avoid_collisions=False)
+    if not p_retreat:
+        # 兜底直接沿轴退出
+        retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
+        p_backoff = None
+        p_retreat = node.plan_cartesian(retreat_xyz, withdraw_quat, 0.05, q_init, avoid_collisions=False)
     if not p_retreat:
         return False, False, "withdraw_linear_plan_failed"
 
-    segs = [[[float(v) for v in pt["q"][:6]] for pt in p_retreat]]
+    retreat_pts = (
+        [[float(v) for v in pt["q"][:6]] for pt in p_backoff]
+        + [[float(v) for v in pt["q"][:6]] for pt in p_retreat[1:]]
+        if p_backoff
+        else [[float(v) for v in pt["q"][:6]] for pt in p_retreat]
+    )
+    segs = [retreat_pts]
     seg_caps = [min(float(max_joint_speed_cap or 0.20), 0.12)]
     blend_radii: list[float] = []
     parked_standby = False
