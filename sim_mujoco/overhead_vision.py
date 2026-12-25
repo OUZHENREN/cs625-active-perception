@@ -201,7 +201,7 @@ class OverheadMuJoCoObserver:
         known_prefixes = (
             "base_", "shoulder_", "upperarm_", "forearm_", "wrist_", "upper_adapter",
             "ft_sensor", "tool0", "gripper_", "finger_", "shielding_module", "mod_",
-            "slot_", "workpiece_table", "robot_base_table", "cell_floor",
+            "slot_", "workpiece_table", "robot_base_", "cell_floor",
         )
         gids = seg[v_v.astype(int), u_v.astype(int), 0]
         gtypes = seg[v_v.astype(int), u_v.astype(int), 1]

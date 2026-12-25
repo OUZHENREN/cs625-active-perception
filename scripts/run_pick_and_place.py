@@ -94,12 +94,65 @@ _PAYLOAD = {"profile": "empty"}
 PAYLOAD_SWITCH_PHASES = {"grip": "workpiece", "release": "empty"}
 
 
-def sync_attached_workpiece(profile: str) -> bool:
-    """抓取后把工件挂进规划场景，释放后摘下（2026-12-15 所有者要求）。
+def sync_attached_workpiece(profile: str, node=None) -> bool:
+    """抓取后把工件挂进规划场景，释放后摘下（2026-12-15 所有者要求；2026-12-25 进程内提速）。
 
     工件 454.6×131×465 mm 挂在爪上，不在场景里时 J4 转动扫过插槽会"校验通过"却不报警。
+    传入运行中的 ROS 2 `node` 时直接进程内调用 `/apply_planning_scene`（省去冷启动子进程 4-6 s）；
+    无节点或服务暂不可用时自动退回子进程 `scene_attach_workpiece.py`。
     """
-    flag = "--attach" if profile == "workpiece" else "--detach"
+    attach = (profile == "workpiece")
+    if node is not None and hasattr(node, "create_client"):
+        try:
+            import scene_attach_workpiece as _saw
+            from moveit_msgs.msg import CollisionObject, PlanningScene
+            from moveit_msgs.srv import ApplyPlanningScene
+
+            cli = getattr(node, "_apply_scene_cli", None)
+            if cli is None:
+                cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+                setattr(node, "_apply_scene_cli", cli)
+            if cli.wait_for_service(timeout_sec=2.0):
+                obj = _saw.build_attached_workpiece_msg(detach=(not attach))
+                steps: list[tuple[str, PlanningScene]] = []
+                if attach:
+                    wr = CollisionObject()
+                    wr.id = _saw.ID
+                    wr.header.frame_id = "world"
+                    wr.operation = CollisionObject.REMOVE
+                    sc_rm = PlanningScene(is_diff=True)
+                    sc_rm.world.collision_objects = [wr]
+                    steps.append(("world_remove", sc_rm))
+                sc_att = PlanningScene(is_diff=True)
+                sc_att.robot_state.is_diff = True
+                sc_att.robot_state.attached_collision_objects = [obj]
+                steps.append(("attach" if attach else "detach", sc_att))
+                if not attach:
+                    wr2 = CollisionObject()
+                    wr2.id = _saw.ID
+                    wr2.header.frame_id = "world"
+                    wr2.operation = CollisionObject.REMOVE
+                    sc_rm2 = PlanningScene(is_diff=True)
+                    sc_rm2.world.collision_objects = [wr2]
+                    steps.append(("world_remove_after_detach", sc_rm2))
+                all_ok = True
+                for lbl, sc in steps:
+                    req = ApplyPlanningScene.Request()
+                    req.scene = sc
+                    fut = cli.call_async(req)
+                    rclpy.spin_until_future_complete(node, fut, timeout_sec=5.0)
+                    res = fut.result()
+                    if res is None or not bool(getattr(res, "success", False)):
+                        all_ok = False
+                        print(f"[scene:inproc:{lbl}] {'超时' if res is None else '被拒绝'}")
+                        break
+                if all_ok:
+                    print(f"[scene] 工件模型 {'--attach' if attach else '--detach'} OK (in-process)")
+                    return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"[scene] 进程内挂载回退子进程: {exc}")
+
+    flag = "--attach" if attach else "--detach"
     run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "scene_attach_workpiece.py"), flag],
                          capture_output=True, text=True, timeout=120)
     ok = run.returncode == 0
@@ -382,29 +435,77 @@ def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
     return ok, before, after
 
 
-def switch_payload(profile: str) -> bool:
-    """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 30 N·m。"""
+def switch_payload(profile: str, node=None) -> bool:
+    """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 45 N·m。
+
+    传入运行中的 ROS 2 `node` 时优先进程内调用 `/io_and_status_controller/set_payload`
+    与进程内 `/apply_planning_scene`，避免 `grip` 阶段两次冷启动 Python+rclpy 子进程（将 17 s 压至 ~5 s）；
+    无节点或服务不可用时自动退回原 `set_payload.py` 子进程。
+    """
     if _PAYLOAD["profile"] == profile:
         return True
     import time as _time
-    run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
-                          "--profile", profile], capture_output=True, text=True, timeout=120)
-    ok = run.returncode == 0
-    attempts = 1
-    # 2026-12-18：控制器忙时 set_payload 响应会超时（日志里
-    # "failed to send response to /io_and_status_controller/set_payload (timeout)"），
-    # 负载档没切过去，抬升就会撞 empty 档 25 N·m 的力矩上限。这里重试。
-    while not ok and attempts < 3:
-        attempts += 1
-        print(f"[payload] → {profile} 重试 {attempts}/3（上一次: {(run.stdout or '').strip()[-100:]}）")
-        _time.sleep(2.0)
+
+    ok = False
+    used_inproc = False
+    if node is not None and hasattr(node, "create_client"):
+        try:
+            import yaml as _yaml
+            from eli_common_interface.srv import SetPayload
+
+            cfg_d = _yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}
+            if profile == "workpiece":
+                mass = float(cfg_d["tool_payload_with_workpiece_kg"])
+                cog_mm = [float(v) for v in cfg_d["tool_payload_with_workpiece_cog_mm"]]
+            else:
+                mass = float(cfg_d["tool_payload_empty_kg"])
+                cog_mm = [float(v) for v in cfg_d["tool_payload_empty_cog_mm"]]
+            cli = getattr(node, "_set_payload_cli", None)
+            if cli is None:
+                cli = node.create_client(SetPayload, "/io_and_status_controller/set_payload")
+                setattr(node, "_set_payload_cli", cli)
+            if cli.wait_for_service(timeout_sec=2.0):
+                used_inproc = True
+                for attempt in range(1, 4):
+                    req = SetPayload.Request()
+                    req.mass = mass
+                    req.center_of_gravity.x = cog_mm[0] / 1000.0
+                    req.center_of_gravity.y = cog_mm[1] / 1000.0
+                    req.center_of_gravity.z = cog_mm[2] / 1000.0
+                    fut = cli.call_async(req)
+                    rclpy.spin_until_future_complete(node, fut, timeout_sec=8.0)
+                    res = fut.result()
+                    ok = bool(res is not None and getattr(res, "success", False))
+                    if ok:
+                        _time.sleep(0.25)
+                        break
+                    if attempt < 3:
+                        print(f"[payload:inproc] → {profile} 重试 {attempt + 1}/3")
+                        _time.sleep(1.0)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[payload] 进程内切载回退子进程: {exc}")
+            used_inproc = False
+
+    if not used_inproc:
         run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
                               "--profile", profile], capture_output=True, text=True, timeout=120)
         ok = run.returncode == 0
-    print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-160:]}")
+        attempts = 1
+        # 2026-12-18：控制器忙时 set_payload 响应会超时，重试最多 3 次
+        while not ok and attempts < 3:
+            attempts += 1
+            print(f"[payload] → {profile} 重试 {attempts}/3（上一次: {(run.stdout or '').strip()[-100:]}）")
+            _time.sleep(2.0)
+            run = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"),
+                                  "--profile", profile], capture_output=True, text=True, timeout=120)
+            ok = run.returncode == 0
+        print(f"[payload] → {profile} {'OK' if ok else 'FAIL: ' + (run.stdout or '')[-160:]}")
+    else:
+        print(f"[payload] → {profile} {'OK (in-process)' if ok else 'FAIL (in-process)'}")
+
     if ok:
         _PAYLOAD["profile"] = profile
-        sync_attached_workpiece(profile)
+        sync_attached_workpiece(profile, node=node)
     else:
         print("[payload] ✗ 负载档未切换成功：继续抬升会因 empty 档力矩上限被拦，本阶段按失败处理")
     return ok
@@ -2818,7 +2919,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
         if not should_skip("d3b_grip"):
             if not node.grip_and_wait(cfg.grip_width_mm, getattr(cfg, "grip_current", 0.1)):
                 return step("d3b_grip", False, "grip did not settle") and record
-            switch_payload("workpiece")
+            switch_payload("workpiece", node=node)
             step("d3b_grip", True, f"{cfg.grip_width_mm} mm")
     # D3c small pull test along the axis to confirm the workpiece follows
     if not should_skip("d3c_pull_test"):
@@ -3676,8 +3777,8 @@ def safe_release_workpiece_verified(
 
     # Gate 4: Switch controller payload back to empty (6.409 kg) & detach MoveIt workpiece model
     if is_real:
-        sw_fn = payload_switch_fn or switch_payload
-        det_fn = detach_fn or sync_attached_workpiece
+        sw_fn = payload_switch_fn or (lambda prof: switch_payload(prof, node=node))
+        det_fn = detach_fn or (lambda prof: sync_attached_workpiece(prof, node=node))
         if not sw_fn("empty"):
             return False, f"RELEASE_INTERLOCK_BLOCK[{phase_name}]: switch_payload('empty') failed — REFUSING WITHDRAW"
         det_fn("empty")
@@ -4365,7 +4466,7 @@ def main() -> int:
     def step(name: str, ok: bool, detail: str = "") -> None:
         # 抓取成功后切带件档、释放成功后切空载档（所有者 2026-12-15 要求接进任务程序）
         if ok and not plan_only and cfg.world == "real" and name in PAYLOAD_SWITCH_PHASES:
-            switch_payload(PAYLOAD_SWITCH_PHASES[name])
+            switch_payload(PAYLOAD_SWITCH_PHASES[name], node=node)
             try:
                 from pipeline.carry_trace import mark_carry_trace_released, start_carry_trace
                 if name == "grip":
@@ -4732,13 +4833,13 @@ def main() -> int:
                         if _rv.code == "NEEDS_STARTUP_RECONCILE":
                             _tgt_prof = str(_rv.details.get("recommended_profile") or "empty")
                             node.get_logger().warn(f"[payload] {_rv.reason} → 自动切至 {_tgt_prof}")
-                            switch_payload(_tgt_prof)
+                            switch_payload(_tgt_prof, node=node)
                     except Exception as _r4_exc:  # noqa: BLE001
                         node.get_logger().warn(f"[payload] 四方对账降级：{_r4_exc}")
                         if _PAYLOAD["profile"] == "workpiece":
                             fn_live = _peek_kwr75_force_norm(node)
                             if fn_live is not None and fn_live < 90.0:
-                                switch_payload("empty")
+                                switch_payload("empty", node=node)
                 # 抓取点先算出来：压垂直 + 沿工具 x 回退（与示教流程一致），
                 # 预抓取点取"正上方 150 mm + 10 mm 保护座避让"。
                 grasp_xyz, grasp_quat, pre, note = grip_targets()

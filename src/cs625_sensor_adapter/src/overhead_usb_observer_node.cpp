@@ -1100,8 +1100,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.50, 0.41, 1.50, table_z_, table_z_ + 0.50, cols, rows);
     // 2. Slot table volume
     slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.48, cols, rows);
-    // 3. Robot base table rear silver counterweight exclusion zone (common.yaml:counterweight_aabb_m)
-    counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.10, 0.36, 0.12, 0.43, 0.00, 0.34, cols, rows);
+    // 3. Robot base table rear silver counterweight exclusion zone (common.yaml:counterweight_aabb_m, ~8 cm height)
+    counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.10, 0.36, 0.12, 0.43, 0.00, 0.095, cols, rows);
     // 4. Strict inter-table air corridor ROI (disjoint from workpiece table interior & floor reflections!)
     corridor_poly_uv_ = project_aabb_to_poly_uv(0.48, 1.06, 0.14, 0.42, 0.02, 0.48, cols, rows);
   }

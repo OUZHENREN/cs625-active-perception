@@ -15,7 +15,7 @@ two pieces of ground truth that are already in view, so nothing has to be moved:
   1. the workpiece's own size -- its unknown pose does not matter, only the
      metric extent of its face, which is 114 x 441 x 465 mm;
   2. the table it stands on -- a horizontal plane whose height was measured
-     before (the table band used by scripts/build_environment_collision.py,
+     before (the table band used by scripts/model_environment.py,
      z = -0.13 .. -0.07 m).
 
 Checks and what a failure means
@@ -33,7 +33,7 @@ Checks and what a failure means
                 or a re-mounted camera.
 
 It also prints the workpiece centroid in the base frame, which is the number the
-coarse stage of scripts/coarse_to_fine_pose.py feeds into planning.
+coarse stage of scripts/perception_6dof.py feeds into planning.
 
 Usage
 -----

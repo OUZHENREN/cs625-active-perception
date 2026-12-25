@@ -556,10 +556,41 @@
         if (estop) {
           btn.textContent = "已急停（请先解除急停）";
         } else if (state.action === "plan-only") {
-          btn.textContent = `运行${scopeZh} 3D 预演`;
+          btn.textContent = `③ 仅运行${scopeZh} 3D 预演`;
         } else {
-          btn.textContent = `真机确认执行${scopeZh}`;
+          btn.textContent = `③ 全流程直跑${scopeZh}（确认执行）`;
         }
+      }
+      // Sync 3-step guided buttons (① Perceive+Preview, ② Confirm Manip locked by PASS verdict)
+      const gate = t.real_preview_gate || {};
+      const btnP1 = $("#btnRealPerceivePreview");
+      const btnP2 = $("#btnRealExecPreview");
+      const vPill = $("#realPreviewVerdictPill");
+      const mLine = $("#realPreviewMetrics");
+      const gBox = $("#realPreviewGateBox");
+      if (btnP1) btnP1.disabled = busy || estop;
+      if (btnP2) btnP2.disabled = busy || estop || !gate.ready;
+      if (vPill && gBox) {
+        const vd = String(gate.verdict || "NONE");
+        const mapTxt = {
+          NONE: ["未预演", "pill", ""],
+          RUNNING: ["预演中...", "pill pill-warn", "running"],
+          PASS: ["PASS 放行", "pill pill-ok", "pass"],
+          BLOCK: ["BLOCK 拦截", "pill pill-bad", "block"],
+          STALE: ["已过期", "pill pill-warn", "block"],
+          CONSUMED: ["已执行", "pill pill-info", ""],
+        };
+        const [txt, cls, boxCls] = mapTxt[vd] || [vd, "pill", ""];
+        vPill.textContent = txt;
+        vPill.className = cls;
+        gBox.className = "preview-gate-box " + boxCls;
+      }
+      if (mLine) {
+        const fmtMm = (v) => (v != null && Number(v) < 900 ? `${Number(v).toFixed(1)}mm` : "--");
+        const ageTxt = gate.age_s != null && gate.verdict === "PASS" ? ` · ${Math.round(gate.age_s)}s前` : "";
+        mLine.textContent = gate.collision_detail
+          ? `拦截: ${gate.collision_detail}`
+          : `自间隙 ${fmtMm(gate.min_self_clearance_mm)} · 护罩 ${fmtMm(gate.min_motor_guard_clearance_mm)} · 工件 ${fmtMm(gate.min_workpiece_slot_clearance_mm)}${ageTxt}`;
       }
     }
 
@@ -925,6 +956,51 @@
         moves_robot: true,
         confirm_needed: true,
       });
+    });
+  }
+
+  if ($("#btnRealPerceivePreview")) {
+    $("#btnRealPerceivePreview").addEventListener("click", async () => {
+      if (state.source !== "ros2") return;
+      if (state.scope !== "unload") {
+        if (!window.confirm("步骤 ① 将先在真机执行视觉感知（不动夹爪/不抓不插），完成后自动规划抓插轨迹并播放 3D 碰撞预演，确认开始？")) return;
+      }
+      setViewportCamera("overview");
+      setFeedback($("#missionFeedback"), "① 正在执行现场感知并在完成后自动生成 3D 碰撞预演...", false);
+      const r = await apiJson("/api/mission/perceive_and_preview", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: state.scope,
+          speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+          nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
+          max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
+          reuse_slot_pose: Boolean($("#chkReuseSlotPose")?.checked),
+          controller_mode: state.controllerMode,
+          replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
+        }),
+      });
+      if (r.ok && r.data.ok) {
+        setFeedback($("#missionFeedback"), "① 已启动：先采现场实测位姿，随后自动 3D 预演并校验 465 mm 包络净空", false);
+      } else {
+        setFeedback($("#missionFeedback"), r.data.error || r.data.message || "步骤 ① 启动失败", true);
+      }
+    });
+  }
+
+  if ($("#btnRealExecPreview")) {
+    $("#btnRealExecPreview").addEventListener("click", async () => {
+      if (state.source !== "ros2") return;
+      if (!window.confirm("步骤 ② 将复用刚刚 3D 预演通过的实测位姿，直接执行真机抓取与插装（不重拍），确认周边安全？")) return;
+      setFeedback($("#missionFeedback"), "② 正在下发抓插执行...", false);
+      const r = await apiJson("/api/mission/execute_after_preview", {
+        method: "POST",
+        body: JSON.stringify({ confirmed: true, scope: state.scope, controller_mode: state.controllerMode }),
+      });
+      if (r.ok && r.data.ok) {
+        setFeedback($("#missionFeedback"), `② 已启动抓插执行（力控 ${state.controllerMode}），请持续监控`, false);
+      } else {
+        setFeedback($("#missionFeedback"), r.data.error || r.data.message || "步骤 ② 被拦截或启动失败", true);
+      }
     });
   }
 
@@ -2046,7 +2122,7 @@
       if (pr.summary) {
         $("#demoSummaryLine").textContent = pr.summary;
       } else {
-        $("#demoSummaryLine").textContent = "就绪 · 真机 ROS 2 模式，请先确认四门全绿后点击左侧【3D 预演】或【确认执行】。";
+        $("#demoSummaryLine").textContent = "就绪 · 真机 ROS 2 模式，请先点击【① 感知并预演】或确认四门全绿后执行。";
       }
     } else if (t.demo_last_result) {
       const dr = t.demo_last_result;
@@ -2061,6 +2137,8 @@
       } else {
         $("#demoSummaryLine").textContent = `最近仿真已中止: ${dr.reason || dr.insert_state}`;
       }
+    } else {
+      $("#demoSummaryLine").textContent = "就绪 · 当前为 MuJoCo 实时物理仿真，点击左侧主按钮直接运行闭环演示。";
     }
 
     // Console tail + recent events

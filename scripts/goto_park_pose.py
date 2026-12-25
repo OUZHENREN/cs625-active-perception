@@ -153,7 +153,7 @@ def record_pose() -> int:
 PROFILE_META = {
     "long_term": (
         "long_term_park_pose",
-        "长期断电首选（木桌上方竖直需垫块位：KWR75 0° 弯矩 0.24 N·m、收肘 J3 抱闸 43.3 N·m、离插槽 785 mm，默认夹爪底距木桌 10.8 cm；垫块高度变动可加 --pad-height-cm）",
+        "长期断电首选（开阔木桌 15 cm 异形海绵托盘竖直位：TCP Y=0.809 m 距木桌前缘 404 mm、距配重块 241 mm、KWR75 0°、默认工具底距木桌 155.7 mm；换垫块高度可加 --pad-height-cm）",
     ),
     "suspended": (
         "long_term_suspended_pose",
@@ -199,11 +199,11 @@ def solve_vertical_pad_park_deg(
     # Empirical offset between cs625_fk TCP_z and MuJoCo lowest tool geom_z at vertical 0° is 130.0 mm
     target_gap_mm = float(pad_height_cm) * 10.0 + float(clearance_margin_cm) * 10.0
     target_tcp_z = table_z + (target_gap_mm + 130.0) / 1000.0
-    seed = list(base_joints_deg or [90.0, -105.0, -148.0, -17.0, 90.0, 90.0])
+    seed = list(base_joints_deg or [78.0, -116.0, -117.0, -37.0, 90.0, 78.0])
     j1 = float(seed[0])
     best: tuple[float, list[float], float] | None = None
-    for j2 in range(-120, -78):
-        for j3 in range(-152, -105):
+    for j2 in range(-125, -78):
+        for j3 in range(-152, -98):
             j4 = -270 - j2 - j3
             if not (-120 <= j4 <= 120):
                 continue
@@ -211,11 +211,11 @@ def solve_vertical_pad_park_deg(
             if not all(ABSOLUTE_LIMITS_DEG[jn][0] <= v <= ABSOLUTE_LIMITS_DEG[jn][1] for jn, v in zip(JOINT_ORDER, qd)):
                 continue
             tcp = rrai.cs625_fk(np.radians(qd))["T_tcp"][:3, 3]
-            if not (0.50 <= float(tcp[1]) <= 0.78):
+            if not (0.76 <= float(tcp[1]) <= 0.96):
                 continue
             err_mm = abs((float(tcp[2]) - target_tcp_z) * 1000.0)
-            # Prefer compact elbow (large |J3|) & close to target height
-            cost = err_mm * 3.0 + abs(j3 + 148) * 0.15
+            # Stay on open wooden table (Y ~0.81 m, far from rear counterweight) and close to target height
+            cost = err_mm * 3.0 + abs(float(tcp[1]) - 0.81) * 15.0 + abs(j3 + 117) * 0.10
             gap_mm = (float(tcp[2]) - 0.130 - table_z) * 1000.0
             if best is None or cost < best[0]:
                 best = (cost, qd, gap_mm)
@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         return 5
     print(f"\n已回到目标位姿 ({args.profile})。")
     if args.profile == "long_term":
-        print("提示：夹爪当前正位于平坦木桌正中上方（默认底端距木桌 10.8 cm），断电前请在夹爪下方塞入约 10 cm 软海绵/木块托底（如垫块略高/矮可垫软海绵找平或用 --pad-height-cm 微调），再关闭电源。")
+        print("提示：夹爪当前正位于开阔木桌上方（TCP Y=0.81 m，距配重块 24 cm，默认底端距木桌 15.6 cm），断电前请在夹爪下方平放 15 cm 白色海绵托盘托底（更换垫块高度可用 --pad-height-cm 微调），再关闭电源。")
     return 0
 
 

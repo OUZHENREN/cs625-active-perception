@@ -149,7 +149,7 @@ def load_counterweight_aabb_m(path: pathlib.Path = COMMON_YAML) -> list[float]:
     raw = sec.get("counterweight_aabb_m")
     if isinstance(raw, (list, tuple)) and len(raw) == 6:
         return [float(v) for v in raw]
-    return [-0.08, 0.14, 0.00, 0.34, 0.41, 0.30]
+    return [-0.08, 0.14, 0.00, 0.34, 0.41, 0.085]
 
 
 # KWR75D static gravity bending-moment guard (rated Mx/My/Mz = +-18.0 N*m).

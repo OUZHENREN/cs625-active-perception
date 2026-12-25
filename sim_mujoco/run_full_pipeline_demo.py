@@ -84,7 +84,7 @@ def _step_joint_move_with_cb(
     target_pos: np.ndarray,
     target_rot: np.ndarray,
     *,
-    max_joint_speed_rad_s: float = 0.50,
+    max_joint_speed_rad_s: float = 0.20,
     settle_s: float = 0.12,
     phase: str = "",
     carrying: bool = False,
@@ -184,7 +184,7 @@ def _run_unload_stage(
     *,
     target_table_xyz: np.ndarray,
     target_table_rot: np.ndarray,
-    transit_speed_rad_s: float = 0.50,
+    transit_speed_rad_s: float = 0.20,
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -226,15 +226,20 @@ def _run_unload_stage(
         on_step=on_step, stop_event=stop_event,
     )
 
-    # 1. d1_staging (upright 0° at +10 mm tool-X clear & +300 mm above handle so motor guard stays >= 31 mm above
-    #    workpiece top Z=0.451 m from ANY prior state including scope="full" withdraw!)
-    #    -> pure vertical 0° descent keeping motor guard >= 12 mm clear -> horizontal slide-in to +1.5 mm safe grasp!
+    # 1. d1_staging (upright 0° at +backoff tool-X clear & +300 mm above handle so motor guard stays clear of
+    #    workpiece top from ANY prior state including scope="full" withdraw!)
+    #    -> pure vertical 0° descent keeping motor guard clear -> horizontal slide-in to +1.5 mm safe grasp!
+    am_cfg = common.get("approach_motion") or {}
+    mg_backoff_m = float(am_cfg.get("motor_guard_backoff_tool_x_m", 0.010))
+    hc_cfg = (common.get("safety_limits") or {}).get("high_corridor") or {}
+    hc_via_xyz = [float(v) for v in hc_cfg.get("via_tcp_xyz_m", [0.76, 0.48, 0.90])]
+    hc_obs_max_z = float(hc_cfg.get("obs_reroute_max_z_m", 0.98))
     grasp_safe_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0015, 0.0, 0.0])
-    grasp_backoff_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0100, 0.0, 0.0])
+    grasp_backoff_pos = slot_grasp_pos + slot_grasp_rot @ np.array([mg_backoff_m, 0.0, 0.0])
     slot_above_upright = grasp_backoff_pos + np.array([0.0, 0.0, 0.30])
     _, d1 = _step_joint_move_with_cb(
         cell, slot_above_upright, slot_grasp_rot,
-        max_joint_speed_rad_s=max(0.35, transit_speed_rad_s),
+        max_joint_speed_rad_s=float(transit_speed_rad_s),
         phase="d1_staging", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
     _, d2c_down = _step_cart_move_with_cb(
@@ -386,19 +391,19 @@ def _run_unload_stage(
         phase="d6a_lift", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
     )
 
-    # 7. d6b_transit (upright 0.0°) -> d7a_place_pre_grasp (vertical 220 mm hover) -> d7b_place_grasp (pure vertical 0°)
+    # 7. d6b_transit (upright 0.0°, unified common.yaml high corridor) -> d7a_place_pre_grasp -> d7b_place_grasp
     T_w_place_mod = np.eye(4); T_w_place_mod[:3, :3] = target_table_rot; T_w_place_mod[:3, 3] = target_table_xyz
     T_w_place_tcp = T_w_place_mod @ pose_to_mat(giw["translation"], giw["quaternion"])
     place_pos, place_rot = T_w_place_tcp[:3, 3], T_w_place_tcp[:3, :3]
     place_above = place_pos + np.array([0.0, 0.0, 0.22])
-    via_z_unload = 0.92
+    via_z_unload = float(hc_via_xyz[2])
     try:
         det_u = OverheadMuJoCoObserver(cell).detect_dynamic_obstacle()
         if det_u.detected:
-            via_z_unload = float(np.clip(max(0.92, det_u.top_z_m + 0.65), 0.92, 1.06))
+            via_z_unload = float(np.clip(max(via_z_unload, det_u.top_z_m + 0.65), via_z_unload, hc_obs_max_z))
     except Exception:
         pass
-    via_pos = np.array([0.96, 0.28, via_z_unload])
+    via_pos = np.array([hc_via_xyz[0], hc_via_xyz[1], via_z_unload], dtype=float)
 
     _, d_tr1 = _step_joint_move_with_cb(
         cell, via_pos, place_rot, max_joint_speed_rad_s=transit_speed_rad_s,
@@ -418,8 +423,8 @@ def _run_unload_stage(
         on_step=on_step, stop_event=stop_event,
     )
     cell.step_hold(0.35)
-    # Retract +10 mm along tool +X before ascending so motor guard stays >= 10 mm clear of workpiece face
-    place_clear = place_pos + place_rot @ np.array([0.0100, 0.0, 0.0])
+    # Retract +mg_backoff_m along tool +X before ascending so motor guard stays clear of workpiece face
+    place_clear = place_pos + place_rot @ np.array([mg_backoff_m, 0.0, 0.0])
     _, d_wd_x = _step_cart_move_with_cb(
         cell, place_clear, place_rot, linear_speed_m_s=0.03, settle_s=0.06,
         phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
@@ -433,7 +438,7 @@ def _run_unload_stage(
     d_sb = 0.0
     if stop_event is None or not stop_event.is_set():
         traj_sb, dur_sb = minimum_jerk_trajectory(
-            cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), dt=0.02
+            cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=float(transit_speed_rad_s), dt=0.02
         )
         sub_sb = max(1, int(round(0.02 / cell.dt)))
         for idx_sb, qk in enumerate(traj_sb):
@@ -475,7 +480,7 @@ def run_full_thesis_pipeline(
     slot_dx_mm: float = -1.5,
     slot_dy_mm: float = 1.2,
     slot_dyaw_deg: float = 0.4,
-    transit_speed_rad_s: float = 0.50,
+    transit_speed_rad_s: float = 0.20,
     controller_mode: str = "B",
     real_lag_mirror: bool = False,
     floor_dz_mm: float = 0.0,
@@ -559,7 +564,7 @@ def run_full_thesis_pipeline(
             trial_id=0,
             max_views=3,
             min_views=1,
-            transit_vmax_rad_s=max(0.35, transit_speed_rad_s),
+            transit_vmax_rad_s=float(transit_speed_rad_s),
             animate_views=(on_step is not None),
             on_view_step=on_step,
             stop_event=stop_event,
@@ -576,7 +581,7 @@ def run_full_thesis_pipeline(
                 sf_rot = R.from_quat(np.array(obs_slot["quat"], dtype=float)).as_matrix()
                 ok_sf, _ = _step_joint_move_with_cb(
                     cell, sf_pos, sf_rot,
-                    max_joint_speed_rad_s=max(0.45, transit_speed_rad_s), settle_s=0.08,
+                    max_joint_speed_rad_s=float(transit_speed_rad_s), settle_s=0.08,
                     phase="observe:slot_fine", carrying=False, payload_profile="empty",
                     on_step=on_step, stop_event=stop_event,
                 )
@@ -589,7 +594,16 @@ def run_full_thesis_pipeline(
                             s_info["log"] = "插槽精观测复核完成：已校验 slot_origin 并推导实时插装位姿链"
                         on_step(cell, s_info)
 
-        # Stage 2: Motor-Guard-Safe Top-Down Grasp (+10 mm tool-X offset descent -> horizontal seat-in to +1.5 mm)
+        # Stage 2: Motor-Guard-Safe Top-Down Grasp (unified common.yaml backoff + high_corridor!)
+        am_cfg = common.get("approach_motion") or {}
+        mg_backoff_m = float(am_cfg.get("motor_guard_backoff_tool_x_m", 0.010))
+        hc_cfg = (common.get("safety_limits") or {}).get("high_corridor") or {}
+        hc_lift_z = float(hc_cfg.get("lift_min_tcp_z_m", 0.60))
+        hc_lift_mm = float(hc_cfg.get("lift_min_clear_mm", 280.0))
+        hc_via_xyz = [float(v) for v in hc_cfg.get("via_tcp_xyz_m", [0.76, 0.48, 0.90])]
+        hc_obs_max_z = float(hc_cfg.get("obs_reroute_max_z_m", 0.98))
+        hc_above_mm = float(hc_cfg.get("above_pre_insert_mm", 80.0))
+
         est_pos = np.array(nbv_res.est_pos, dtype=float)
         est_rot = R.from_quat(nbv_res.est_quat_xyzw).as_matrix()
         T_w_mod_est = np.eye(4); T_w_mod_est[:3, :3] = est_rot; T_w_mod_est[:3, 3] = est_pos
@@ -597,29 +611,30 @@ def run_full_thesis_pipeline(
         T_w_grasp = T_w_mod_est @ pose_to_mat(giw["translation"], giw["quaternion"])
         grasp_raw_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
 
-        # Tool +X points AWAY from workpiece front plate (+10 mm keeps motor guard >= 10.9 mm clear during descent;
+        # Tool +X points AWAY from workpiece front plate (+mg_backoff_m keeps motor guard >= 10.9 mm clear during descent;
         # +1.5 mm at grasp keeps motor guard >= 2.4 mm clear while centering 24 mm tongue inside the D-handle eye!).
-        grasp_backoff_pos = grasp_raw_pos + grasp_rot @ np.array([0.0100, 0.0, 0.0])
+        grasp_backoff_pos = grasp_raw_pos + grasp_rot @ np.array([mg_backoff_m, 0.0, 0.0])
         grasp_pos = grasp_raw_pos + grasp_rot @ np.array([0.0015, 0.0, 0.0])
 
-        # High clearance point strictly ABOVE the +10 mm backed-off descent column
+        # High clearance point strictly ABOVE the backed-off descent column
         high_clear_z = max(float(grasp_backoff_pos[2]) + 0.24, 0.72)
         cur_p_nbv, _ = cell.get_tcp_pose()
         safe_lift_nbv = np.array([cur_p_nbv[0], cur_p_nbv[1], max(float(cur_p_nbv[2]), high_clear_z)])
         pre_grasp_pos = np.array([grasp_backoff_pos[0], grasp_backoff_pos[1], high_clear_z])
         pre_lift_pos = grasp_pos + np.array([0.0, 0.0, 0.006])
-        lift_pos = grasp_pos + np.array([0.0, 0.0, 0.165])
+        lift_z_target = max(float(grasp_pos[2]) + hc_lift_mm / 1000.0, hc_lift_z)
+        lift_pos = np.array([float(grasp_pos[0]), float(grasp_pos[1]), lift_z_target], dtype=float)
 
-        # 2a. Lift clear of NBV stance -> hover vertically at +10 mm tool-X backoff -> descend vertically keeping
-        #     motor guard >= 10 mm clear -> short horizontal -8.5 mm slide-in along tool -X to safe grasp pose!
+        # 2a. Lift clear of NBV stance -> hover vertically at +backoff tool-X -> descend vertically keeping
+        #     motor guard clear -> short horizontal slide-in along tool -X to safe grasp pose!
         ok0, d0 = _step_joint_move_with_cb(
             cell, safe_lift_nbv, grasp_rot,
-            max_joint_speed_rad_s=max(0.40, transit_speed_rad_s), settle_s=0.05,
+            max_joint_speed_rad_s=float(transit_speed_rad_s), settle_s=0.05,
             phase="pre_grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
         ok1, d1 = _step_joint_move_with_cb(
             cell, pre_grasp_pos, grasp_rot,
-            max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), settle_s=0.10,
+            max_joint_speed_rad_s=float(transit_speed_rad_s), settle_s=0.10,
             phase="pre_grasp", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
         min_mg_clearance_mm = cell.get_motor_guard_clearance_mm()
@@ -666,7 +681,7 @@ def run_full_thesis_pipeline(
         obstacle_detected = False
         obstacle_avoided = False
         obstacle_top_z = 0.0
-        via_z = 0.90
+        via_z = float(hc_via_xyz[2])
         obs_mid = -1
         if inject_obstacle:
             obs_mid = cell.model.body("dynamic_obstacle").mocapid[0]
@@ -677,7 +692,7 @@ def run_full_thesis_pipeline(
             obstacle_detected = det.detected
             obstacle_top_z = det.top_z_m
             if det.detected:
-                via_z = float(np.clip(max(0.90, det.top_z_m + 0.65), 0.90, 1.06))
+                via_z = float(np.clip(max(via_z, det.top_z_m + 0.65), via_z, hc_obs_max_z))
                 obstacle_avoided = True
             if on_step:
                 on_step(cell, {"phase": "transit", "carrying": True, "payload_profile": "workpiece", "obstacle_detected": obstacle_detected})
@@ -704,8 +719,8 @@ def run_full_thesis_pipeline(
         R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", -10.0, degrees=True).as_matrix()
         T_entry = T_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
 
-        via_pos = np.array([0.96, 0.28, via_z])
-        above_entry = T_entry[:3, 3] + np.array([0.0, 0.0, 0.060])
+        via_pos = np.array([hc_via_xyz[0], hc_via_xyz[1], via_z], dtype=float)
+        above_entry = T_entry[:3, 3] + np.array([0.0, 0.0, hc_above_mm / 1000.0])
         ok4a, d4a = _step_joint_move_with_cb(
             cell, via_pos, grasp_rot, max_joint_speed_rad_s=transit_speed_rad_s,
             phase="transit", carrying=True, payload_profile="workpiece", on_step=on_step, stop_event=stop_event,
@@ -847,7 +862,7 @@ def run_full_thesis_pipeline(
         if scope == "load" and (stop_event is None or not stop_event.is_set()):
             q_sb = cell.standby_joints_rad()
             traj_sb, dur_sb = minimum_jerk_trajectory(
-                cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), dt=0.02
+                cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=float(transit_speed_rad_s), dt=0.02
             )
             sub_sb = max(1, int(round(0.02 / cell.dt)))
             for idx_sb, qk in enumerate(traj_sb):
@@ -867,6 +882,7 @@ def run_full_thesis_pipeline(
 
         expected_depth_mm = 449.64 - float(cell.floor_dz_mm)
         bottom_err_mm = round(abs(phys_depth_mm - expected_depth_mm), 2)
+        cycle_budget_s = 120.0 if float(transit_speed_rad_s) >= 0.30 else 185.0
         load_passed = bool(
             nbv_res.pos_err_mm < 5.0
             and nbv_res.yaw_err_deg < 1.5
@@ -878,7 +894,7 @@ def run_full_thesis_pipeline(
             and ctrl.state == ContactState.SEATED
             and bottom_err_mm <= 2.5
             and final_tilt_deg <= 1.0
-            and t_cycle < 120.0
+            and t_cycle < cycle_budget_s
         )
 
         unload_res = None
@@ -943,7 +959,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scope", choices=("load", "unload", "full"), default="load")
     ap.add_argument("--controller", choices=("B", "C_RL"), default="B")
     ap.add_argument("--floor-dz-mm", type=float, default=0.0)
-    ap.add_argument("--speed", type=float, default=0.50)
+    ap.add_argument("--speed", type=float, default=0.20)
     args = ap.parse_args(argv)
     res = run_full_thesis_pipeline(
         scope=args.scope,

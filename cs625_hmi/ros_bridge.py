@@ -305,7 +305,7 @@ class Ros2TelemetryBridge:
     def get_wrist_jpeg(self) -> tuple[bytes, bool]:
         now = time.time()
         with self._lock:
-            fresh = bool(self.camera_jpeg) and (now - self.last_color_ts) < 3.0
+            fresh = bool(self.camera_jpeg) and (now - self.last_color_ts) < 6.0
             return (self.camera_jpeg if fresh else self._offline_wrist_jpg), fresh
 
     def get_overhead_jpeg(self) -> tuple[bytes, bool]:
@@ -532,9 +532,10 @@ class Ros2TelemetryBridge:
             node.create_subscription(RosString, "/cs625/grasp_state_event", _on_grasp_event, 10, callback_group=cb_group)
             node.create_subscription(RosString, "/ft_sensor/diagnostics", _on_diag, 10, callback_group=cb_group)
             node.create_subscription(RosString, "/force_control/state", _on_fc, 10, callback_group=cb_group)
-            node.create_subscription(Image, "/camera/color/image_raw", _on_color, qos_profile_sensor_data, callback_group=cb_group)
+            wrist_img_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+            node.create_subscription(Image, "/camera/color/image_raw", _on_color, wrist_img_qos, callback_group=cb_group)
             node.create_subscription(CameraInfo, "/camera/color/camera_info", _on_cam_info, 10, callback_group=cb_group)
-            node.create_subscription(Image, "/camera/depth/image_raw", _on_depth, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(Image, "/camera/depth/image_raw", _on_depth, wrist_img_qos, callback_group=cb_group)
             node.create_subscription(Image, "/overhead_usb/image_raw", _on_overhead, qos_profile_sensor_data, callback_group=cb_group)
             node.create_subscription(Image, "/overhead_usb/image_overlay", _on_overhead_overlay, qos_profile_sensor_data, callback_group=cb_group)
             node.create_subscription(CompressedImage, "/overhead_usb/image_raw/compressed", _on_overhead_jpg, qos_profile_sensor_data, callback_group=cb_group)
@@ -603,8 +604,8 @@ class Ros2TelemetryBridge:
                 if not fc_fresh:
                     fc_retained["protect_alive"] = False
                     fc_retained["rate_hz"] = 0.0
-            color_fresh = self.last_color_ts > 0.0 and (now - self.last_color_ts) < 3.0
-            depth_fresh = self.last_depth_ts > 0.0 and (now - self.last_depth_ts) < 3.0
+            color_fresh = self.last_color_ts > 0.0 and (now - self.last_color_ts) < 6.0
+            depth_fresh = self.last_depth_ts > 0.0 and (now - self.last_depth_ts) < 6.0
             overhead_fresh = self.last_overhead_ts > 0.0 and (now - self.last_overhead_ts) < 3.0
 
             fps = 0.0

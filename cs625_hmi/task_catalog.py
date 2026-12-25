@@ -130,12 +130,12 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "hint": "回到双桌日常待命基准位 standby_dual_table（不遮顶置 USB、距双桌最近；仅限通电日常作业间待机）",
     },
     "goto_park_pose": {
-        "label": "回长期停机位(需垫块)",
+        "label": "回长期停机位(15cm海绵托盘)",
         "group": "quick",
         "moves_robot": True,
         "confirm_needed": True,
         "cmd": [sys.executable, "scripts/goto_park_pose.py", "--profile", "long_term", "--execute"],
-        "hint": "过年/长假断电首选 [90,-105,-148,-17,90,90]°（位于平坦木桌正中上方、离插槽 78.5 cm、J3 抱闸 43.3 N·m、KWR75 竖直 0° 弯矩 0.24 N·m；夹爪底距木桌 10.8 cm，适配 ~10 cm 软海绵/木块，现场垫块变动可加 --pad-height-cm 微调）",
+        "hint": "过年/长假断电首选 [78,-116,-117,-37,90,78]°（开阔木桌 Y=0.809 m，可平放 530×767×150 mm 白色海绵托盘；距银色配重块 24.1 cm、KWR75 竖直 0°、工具底距木桌 15.6 cm；换垫块可用 --pad-height-cm 微调）",
     },
     "goto_park_suspended": {
         "label": "回长期悬空停机位(免垫块)",

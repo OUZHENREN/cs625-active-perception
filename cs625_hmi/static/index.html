@@ -161,6 +161,19 @@
                 <span>60 min 内复用插槽测量（省 ~11 s）</span>
               </label>
 
+              <!-- 3-Step Real Workflow: ① Perceive + 3D Preview -> ② Confirm Manip (PASS-locked) -> ③ Full Direct -->
+              <div class="preview-gate-box" id="realPreviewGateBox">
+                <div class="preview-gate-head">
+                  <strong>实测 3D 预演校核</strong>
+                  <span class="pill" id="realPreviewVerdictPill">未预演</span>
+                </div>
+                <div class="preview-gate-metrics mono" id="realPreviewMetrics">自间隙 -- · 护罩 -- · 带件-插槽 --</div>
+                <div class="btn-row" style="gap:6px; margin-top:4px;">
+                  <button class="btn btn-primary btn-sm" id="btnRealPerceivePreview" style="flex:1.25; height:32px;">① 感知并预演</button>
+                  <button class="btn btn-ok-outline btn-sm" id="btnRealExecPreview" style="flex:1; height:32px;" disabled title="须先完成【① 感知并预演】且 3D 碰撞校核为 PASS（15 min 内）方可解锁">② 确认执行抓插</button>
+                </div>
+              </div>
+
               <div class="cycle-timer-bar">
                 <span>总预估 <strong class="mono" id="estTotalText">~76 s</strong></span>
                 <span>已用 <strong class="mono" id="elapsedTotalText">0.0 s</strong></span>
@@ -607,7 +620,7 @@
             <div class="form-inline" style="margin-top:4px;">
               <select class="input-ctrl" id="previewPresetSel" style="flex:1;">
                 <option value="35,-55,-115,-70,115,75">双桌日常基准位 (standby_dual_table)</option>
-                <option value="90,-105,-148,-17,90,90">长期断电停机位 (木桌竖直·需垫块)</option>
+                <option value="78,-116,-117,-37,90,78">长期断电停机位 (开阔木桌·15cm海绵托盘)</option>
                 <option value="35,-80,-135,-75,90,35">长期悬空停机位 (免垫块折中)</option>
                 <option value="-15,-90,-110,-68,90,-15">槽前预插入位姿</option>
                 <option value="25,-105,-100,-65,90,25">工件粗观测位姿</option>

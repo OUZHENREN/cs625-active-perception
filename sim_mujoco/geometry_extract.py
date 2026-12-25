@@ -205,6 +205,8 @@ def configure_base_spec(name: str = "cs625_cell", timestep: float = 0.002) -> mu
     _mat("workpiece_mat", [0.76, 0.79, 0.82, 1.0], spec_v=0.85, shininess=0.85, refl=0.15)
     _mat("slot_fixture_mat", [0.28, 0.34, 0.40, 1.0], spec_v=0.5, shininess=0.5)
     _mat("table_mat", [0.38, 0.41, 0.45, 1.0], spec_v=0.15, shininess=0.2)
+    _mat("counterweight_mat", [0.78, 0.81, 0.85, 1.0], spec_v=0.65, shininess=0.6)
+    _mat("counterweight_tag_mat", [0.16, 0.44, 0.86, 1.0], spec_v=0.25, shininess=0.3)
     _mat("collision_debug_mat", [0.95, 0.45, 0.15, 0.28], spec_v=0.1, shininess=0.1)
 
     # Studio 3-point lighting
@@ -909,6 +911,34 @@ def add_cell_environment(
         g.solref = [0.004, 1.0]
         g.solimp = [0.95, 0.995, 0.001, 0.5, 2.0]
         g.material = "table_mat"
+
+    # 1b. Measured silver rear counterweight block on robot_base_table (~8 cm height, single source from common.yaml)
+    cw_aabb = (common.get("safety_limits") or {}).get("counterweight_aabb_m") or [-0.08, 0.14, 0.00, 0.34, 0.41, 0.085]
+    if len(cw_aabb) == 6:
+        cw_pos = [0.5 * (float(cw_aabb[i]) + float(cw_aabb[i + 3])) for i in range(3)]
+        cw_size = [max(0.5 * (float(cw_aabb[i + 3]) - float(cw_aabb[i])), 1e-3) for i in range(3)]
+        cw_g = spec.worldbody.add_geom()
+        cw_g.name = "robot_base_counterweight"
+        cw_g.type = mujoco.mjtGeom.mjGEOM_BOX
+        cw_g.pos = cw_pos
+        cw_g.size = cw_size
+        cw_g.group = 0
+        cw_g.contype = 1
+        cw_g.conaffinity = 15
+        cw_g.friction = [0.35, 0.005, 0.0005]
+        cw_g.solref = [0.004, 1.0]
+        cw_g.solimp = [0.95, 0.995, 0.001, 0.5, 2.0]
+        cw_g.material = "counterweight_mat"
+
+        cw_tag = spec.worldbody.add_geom()
+        cw_tag.name = "robot_base_counterweight_tag"
+        cw_tag.type = mujoco.mjtGeom.mjGEOM_BOX
+        cw_tag.pos = [cw_pos[0], cw_pos[1], float(cw_aabb[5]) + 0.002]
+        cw_tag.size = [min(0.075, cw_size[0] * 0.45), min(0.060, cw_size[1] * 0.45), 0.002]
+        cw_tag.group = 2
+        cw_tag.contype = 0
+        cw_tag.conaffinity = 0
+        cw_tag.material = "counterweight_tag_mat"
 
     # 2. Slot fixture aligned to slot_origin (visual STL + smooth multi-slab 444.6 mm wedge cavity)
     s_xyz = slot_origin_xyz if slot_origin_xyz is not None else common["slot_origin"]

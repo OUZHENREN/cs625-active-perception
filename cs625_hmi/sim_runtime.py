@@ -152,6 +152,8 @@ class MuJoCoSimRuntime:
         self.plan_replay_info: dict[str, Any] = {
             "running": False,
             "available": PLAN_TRAJECTORY_PATH.is_file(),
+            "verdict": "NONE",
+            "verified_at_ts": 0.0,
             "phase": "",
             "phase_index": 0,
             "phase_total": 0,
@@ -159,6 +161,12 @@ class MuJoCoSimRuntime:
             "speed_mult": 4.0,
             "total_duration_s": 0.0,
             "limit_violations": 0,
+            "clearance_violations": 0,
+            "collision_count": 0,
+            "collision_detail": "",
+            "min_self_clearance_mm": 999.0,
+            "min_motor_guard_clearance_mm": 999.0,
+            "min_workpiece_slot_clearance_mm": 999.0,
             "world": "",
             "scope": "",
             "summary": "",
@@ -513,6 +521,8 @@ class MuJoCoSimRuntime:
         q_rad: np.ndarray,
         span_mm: float = 240.0,
         carrying: bool = False,
+        *,
+        force: bool = False,
     ) -> None:
         """Mirror live ROS 2 joint angles + carrying workpiece attachment into MuJoCo twin & Studio :8766."""
         cell = self._ensure_cell()
@@ -520,7 +530,8 @@ class MuJoCoSimRuntime:
         span_eff = 292.0 if carrying else float(span_mm)
         with self._lock:
             if (
-                self._last_ros_q is not None
+                not force
+                and self._last_ros_q is not None
                 and float(np.max(np.abs(q_arr - self._last_ros_q))) < 0.001
                 and bool(carrying) == self._last_ros_carrying
                 and abs(span_eff - self._last_ros_span) < 0.5
@@ -616,7 +627,7 @@ class MuJoCoSimRuntime:
         self,
         *,
         scope: str = "load",
-        speed_rad_s: float = 0.50,
+        speed_rad_s: float = 0.20,
         inject_obstacle: bool = True,
         pose_id: str | None = None,
         controller_mode: str = "B",
@@ -823,11 +834,246 @@ class MuJoCoSimRuntime:
     def stop_plan_replay(self) -> None:
         self._plan_stop.set()
 
-    def start_plan_replay(self, *, speed_mult: float = 4.0, path: pathlib.Path | None = None) -> dict[str, Any]:
-        """Animate MoveIt `--plan-only` joint trajectories in the 3D MuJoCo viewport + Studio :8766."""
+    def _collect_replay_geom_groups(self, cell: CS625MuJoCoCell) -> dict[str, list[int]]:
+        """Collect MuJoCo collision geom IDs for motor-guard, carried 465 mm workpiece, tables, counterweight, and slot."""
+        mg_gids: list[int] = []
+        wp_gids: list[int] = []
+        slot_gids: list[int] = []
+        env_static_gids: list[int] = []
+        table_gids: list[int] = []
+        cw_gids: list[int] = []
+        for gid in range(cell.model.ngeom):
+            if int(cell.model.geom_contype[gid]) == 0:
+                continue
+            gname = (cell.model.geom(gid).name or "").lower()
+            bid = int(cell.model.geom_bodyid[gid])
+            bname = (mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_BODY, bid) or "").lower()
+            if "motor_guard" in gname:
+                mg_gids.append(gid)
+            elif bid == int(cell.mod_bid) or "shielding_module" in bname:
+                wp_gids.append(gid)
+            elif "slot_fixture" in bname or gname.startswith(("slot_wall", "slot_floor", "slot_groove", "slot_upper", "slot_outer")):
+                slot_gids.append(gid)
+                env_static_gids.append(gid)
+            elif "counterweight" in gname:
+                cw_gids.append(gid)
+                env_static_gids.append(gid)
+            elif gname in ("workpiece_table", "slot_table", "robot_base_table"):
+                table_gids.append(gid)
+                env_static_gids.append(gid)
+        return {
+            "mg": mg_gids,
+            "wp": wp_gids,
+            "slot": slot_gids,
+            "tables": table_gids,
+            "cw": cw_gids,
+            "env": env_static_gids,
+        }
+
+    def _evaluate_replay_frame_clearances_locked(
+        self,
+        cell: CS625MuJoCoCell,
+        gids: dict[str, list[int]],
+        *,
+        phase_name: str,
+        carrying: bool,
+    ) -> tuple[float, float, float, str]:
+        """Compute (self_clr_mm, motor_guard_clr_mm, carried_wp_clr_mm, collision_reason) at current MuJoCo state."""
+        pl = phase_name.lower()
+        self_mm, self_pair = compute_tool_arm_min_clearance_mm(cell.model, cell.data)
+
+        # 1. Motor-guard clearance vs tables / counterweight / slot_fixture (and vs stationary workpiece when unloaded)
+        mg_mm = 999.0
+        mg_hit = ""
+        is_contact_ok_mg = pl in (
+            "grasp", "grip", "release", "insert", "straighten",
+            "d2b_entrance_tilted", "d2c_straighten", "d3b_grip", "d3c_pull_test",
+            "d3e_return", "d4_tilt_for_removal", "d5_extract", "d7b_place_grasp", "d8_release",
+        ) or pl.startswith("d5_extract")
+        mg_targets = list(gids["tables"]) + list(gids["cw"])
+        if not is_contact_ok_mg:
+            mg_targets += list(gids["slot"])
+            if not carrying:
+                mg_targets += list(gids["wp"])
+        for g_a in gids["mg"]:
+            for g_b in mg_targets:
+                d_mm = float(mujoco.mj_geomDistance(cell.model, cell.data, g_a, g_b, 1.5, None) * 1000.0)
+                if d_mm < mg_mm:
+                    mg_mm = d_mm
+                    if d_mm < 1.0:
+                        mg_hit = f"{phase_name}: motor_guard↔{cell.model.geom(g_b).name} ({d_mm:.1f}mm)"
+
+        # 2. Carried 465 mm workpiece clearance vs slot_fixture / counterweight / tables during air transit
+        wp_mm = 999.0
+        wp_hit = ""
+        in_slot_or_table_contact = pl in (
+            "grasp", "grip", "insert", "straighten", "release",
+            "d2a_pre_insert", "d2b_entrance_tilted", "d2c_straighten",
+            "d3a_gripper_init", "d3b_grip", "d3c_pull_test", "d3d_pull_check", "d3e_return",
+            "d4_tilt_for_removal", "d5_extract", "d7b_place_grasp", "d8_release",
+        ) or pl.startswith("d5_extract")
+        if carrying and not in_slot_or_table_contact and gids["wp"]:
+            # Always check slot_fixture & counterweight; check tables once lifted >= 25 mm off table top
+            wp_targets = list(gids["slot"]) + list(gids["cw"])
+            if pl not in ("lift", "d6a_lift", "d7a_place_pre_grasp"):
+                wp_targets += list(gids["tables"])
+            for g_a in gids["wp"]:
+                for g_b in wp_targets:
+                    d_mm = float(mujoco.mj_geomDistance(cell.model, cell.data, g_a, g_b, 1.5, None) * 1000.0)
+                    if d_mm < wp_mm:
+                        wp_mm = d_mm
+                        if d_mm < 1.5:
+                            wp_hit = f"{phase_name}: workpiece(465mm)↔{cell.model.geom(g_b).name} ({d_mm:.1f}mm)"
+
+        hit_reason = wp_hit or mg_hit
+        if not hit_reason and self_mm < float(sl.load_min_self_clearance_mm()):
+            hit_reason = f"{phase_name}: self_collision {self_pair} ({self_mm:.1f}mm)"
+        return self_mm, mg_mm, wp_mm, hit_reason
+
+    def verify_plan_file(self, path: pathlib.Path | None = None) -> dict[str, Any]:
+        """Synchronously audit a saved MoveIt `--plan-only` trajectory in MuJoCo (limits + self + motor-guard + 465mm workpiece)."""
         plan_path = path or PLAN_TRAJECTORY_PATH
         if not plan_path.is_file():
-            return {"ok": False, "error": "尚无已保存的预演轨迹，请先点击【3D 预演】生成轨迹"}
+            return {"ok": False, "verdict": "BLOCK", "error": "plan file missing"}
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        segments = plan.get("segments") or []
+        if not segments:
+            return {"ok": False, "verdict": "BLOCK", "error": "empty plan"}
+
+        cell = self._ensure_cell()
+        joint_lims_loaded = sl.load_joint_limits_rad(profile="loaded")
+        joint_lims_obs = sl.load_joint_limits_rad(profile="unloaded_observe")
+        min_clr_req_mm = float(sl.load_min_self_clearance_mm())
+        limit_violations = 0
+        clearance_violations = 0
+        collision_count = 0
+        collision_detail = ""
+        min_self = 999.0
+        min_mg = 999.0
+        min_wp = 999.0
+        T_tcp_wp: np.ndarray | None = None
+        was_carrying = False
+
+        with self._lock:
+            gids = self._collect_replay_geom_groups(cell)
+            mujoco.mj_resetData(cell.model, cell.data)
+            wp_meta = plan.get("workpiece_pose_world")
+            if isinstance(wp_meta, dict) and len(wp_meta.get("translation") or []) == 3 and len(wp_meta.get("quaternion") or []) == 4:
+                qx, qy, qz, qw = [float(v) for v in wp_meta["quaternion"]]
+                cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = wp_meta["translation"]
+                cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = [qw, qx, qy, qz]
+            else:
+                cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = cell.workpiece_init_xyz
+                cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = cell.workpiece_init_wxyz
+            if cell.model.nmocap > 0:
+                mid = cell.model.body("dynamic_obstacle").mocapid[0]
+                cell.data.mocap_pos[mid] = np.array([0.95, 0.28, -5.0])
+            q0 = plan.get("start_joints_rad")
+            if isinstance(q0, list) and len(q0) == 6:
+                cell.data.qpos[cell.arm_qpos_idx] = np.asarray(q0, dtype=float)
+            mujoco.mj_forward(cell.model, cell.data)
+
+            def _tcp_T() -> np.ndarray:
+                p, r = cell.get_tcp_pose()
+                T = np.eye(4, dtype=float); T[:3, :3] = r; T[:3, 3] = p
+                return T
+
+            def _wp_T() -> np.ndarray:
+                p = cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3].copy()
+                qwxyz = cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7]
+                T = np.eye(4, dtype=float)
+                T[:3, :3] = R.from_quat([qwxyz[1], qwxyz[2], qwxyz[3], qwxyz[0]]).as_matrix()
+                T[:3, 3] = p
+                return T
+
+            for seg in segments:
+                pts = seg.get("points") or []
+                if not pts:
+                    continue
+                phase_name = str(seg.get("phase", "move"))
+                seg_carrying = bool(seg.get("carrying", False))
+                seg_prof = str(seg.get("safety_profile") or "")
+                if not seg_prof:
+                    seg_prof = (
+                        "unloaded_observe"
+                        if (not seg_carrying and (phase_name.startswith(("observe:", "nbv:")) or phase_name in ("baseline", "standby", "standby_dual_table")))
+                        else "loaded"
+                    )
+                active_lims = joint_lims_obs if seg_prof == "unloaded_observe" else joint_lims_loaded
+                step_stride = max(1, len(pts) // 20)
+                sample_idxs = sorted(set(list(range(0, len(pts), step_stride)) + [len(pts) - 1]))
+                for idx in sample_idxs:
+                    q_pt = np.asarray(pts[idx]["q"], dtype=float)
+                    span_mm = float(pts[idx].get("span_mm", seg.get("gripper_span_mm", 240.0)))
+                    for j_idx, (_jn, lo, hi) in enumerate(active_lims):
+                        if not (lo - 1e-3 <= float(q_pt[j_idx]) <= hi + 1e-3):
+                            limit_violations += 1
+                            if not collision_detail:
+                                collision_detail = f"{phase_name}: J{j_idx + 1} 越限"
+                            break
+                    q_f = float(np.clip((span_mm - 240.0) / 2000.0, 0.0, 0.030))
+                    cell.data.qpos[cell.arm_qpos_idx] = q_pt
+                    cell.data.qpos[cell.j_fl] = q_f
+                    cell.data.qpos[cell.j_fr] = q_f
+                    mujoco.mj_forward(cell.model, cell.data)
+                    if seg_carrying and not was_carrying:
+                        T_tcp_wp = np.linalg.inv(_tcp_T()) @ _wp_T()
+                        was_carrying = True
+                    elif not seg_carrying and was_carrying:
+                        was_carrying = False
+                        T_tcp_wp = None
+                    if seg_carrying and T_tcp_wp is not None:
+                        T_w_wp = _tcp_T() @ T_tcp_wp
+                        q_xyzw = R.from_matrix(T_w_wp[:3, :3]).as_quat()
+                        cell.data.qpos[cell.mod_jnt_qpos : cell.mod_jnt_qpos + 3] = T_w_wp[:3, 3]
+                        cell.data.qpos[cell.mod_jnt_qpos + 3 : cell.mod_jnt_qpos + 7] = [q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]]
+                        mujoco.mj_forward(cell.model, cell.data)
+                    s_mm, mg_mm, wp_mm, hit = self._evaluate_replay_frame_clearances_locked(
+                        cell, gids, phase_name=phase_name, carrying=seg_carrying
+                    )
+                    min_self = min(min_self, s_mm)
+                    min_mg = min(min_mg, mg_mm)
+                    min_wp = min(min_wp, wp_mm)
+                    if s_mm < min_clr_req_mm:
+                        clearance_violations += 1
+                    if hit:
+                        collision_count += 1
+                        if not collision_detail:
+                            collision_detail = hit
+                if "carrying_after" in seg:
+                    nxt = bool(seg["carrying_after"])
+                    if nxt and not was_carrying:
+                        T_tcp_wp = np.linalg.inv(_tcp_T()) @ _wp_T()
+                        was_carrying = True
+                    elif not nxt:
+                        was_carrying = False
+                        T_tcp_wp = None
+
+        passed = (limit_violations == 0 and clearance_violations == 0 and collision_count == 0)
+        return {
+            "ok": True,
+            "verdict": "PASS" if passed else "BLOCK",
+            "verified_at_ts": time.time(),
+            "limit_violations": limit_violations,
+            "clearance_violations": clearance_violations,
+            "collision_count": collision_count,
+            "collision_detail": collision_detail,
+            "min_self_clearance_mm": round(min_self, 1),
+            "min_motor_guard_clearance_mm": round(min_mg, 1),
+            "min_workpiece_slot_clearance_mm": round(min_wp, 1),
+        }
+
+    def start_plan_replay(
+        self,
+        *,
+        speed_mult: float = 4.0,
+        path: pathlib.Path | None = None,
+        on_finish=None,
+    ) -> dict[str, Any]:
+        """Animate MoveIt `--plan-only` joint trajectories in 3D MuJoCo + Studio :8766 with full 465 mm collision verdict."""
+        plan_path = path or PLAN_TRAJECTORY_PATH
+        if not plan_path.is_file():
+            return {"ok": False, "error": "尚无已保存的预演轨迹，请先点击【① 感知并预演】或【3D 预演】生成轨迹"}
         try:
             plan = json.loads(plan_path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
@@ -850,6 +1096,8 @@ class MuJoCoSimRuntime:
             self.plan_replay_info = {
                 "running": True,
                 "available": True,
+                "verdict": "RUNNING",
+                "verified_at_ts": 0.0,
                 "phase": str(segments[0].get("phase", "")),
                 "phase_index": 1,
                 "phase_total": len(segments),
@@ -857,10 +1105,15 @@ class MuJoCoSimRuntime:
                 "speed_mult": spd,
                 "total_duration_s": float(plan.get("total_duration_s", 0.0)),
                 "limit_violations": 0,
+                "clearance_violations": 0,
+                "collision_count": 0,
+                "collision_detail": "",
                 "min_self_clearance_mm": 999.0,
+                "min_motor_guard_clearance_mm": 999.0,
+                "min_workpiece_slot_clearance_mm": 999.0,
                 "world": str(plan.get("world", "real")),
                 "scope": str(plan.get("scope", "load")),
-                "summary": "正在加载 3D MoveIt 预演轨迹...",
+                "summary": "正在加载 3D MoveIt 预演轨迹并校验 465 mm 包络净空...",
             }
 
         def _replay_worker() -> None:
@@ -871,9 +1124,14 @@ class MuJoCoSimRuntime:
             seg_total = len(segments)
             limit_violations = 0
             clearance_violations = 0
+            collision_count = 0
+            collision_detail = ""
             min_self_clr_mm = 999.0
+            min_mg_clr_mm = 999.0
+            min_wp_clr_mm = 999.0
             T_tcp_wp: np.ndarray | None = None
             was_carrying = False
+            gids = self._collect_replay_geom_groups(cell)
 
             def _set_workpiece_freejoint(pos_w: np.ndarray, rot_w: np.ndarray) -> None:
                 q_xyzw = R.from_matrix(rot_w).as_quat()
@@ -930,7 +1188,7 @@ class MuJoCoSimRuntime:
                 self._emit(
                     "INFO",
                     f"开始 3D 轨迹预演动画（{plan.get('world', 'real')}/{plan.get('scope', 'load')} · "
-                    f"共 {seg_total} 段 · {spd:.1f}× 播放，:8766 独立窗同步）",
+                    f"共 {seg_total} 段 · {spd:.1f}× 播放，同步校核 465 mm 包络与护罩净空）",
                 )
 
                 for s_idx, seg in enumerate(segments):
@@ -976,6 +1234,8 @@ class MuJoCoSimRuntime:
                         for j_idx, (_jn, lo, hi) in enumerate(active_lims):
                             if not (lo - 1e-3 <= float(q_interp[j_idx]) <= hi + 1e-3):
                                 limit_violations += 1
+                                if not collision_detail:
+                                    collision_detail = f"{phase_name}: J{j_idx + 1} 越限"
                                 break
 
                         with self._lock:
@@ -984,12 +1244,6 @@ class MuJoCoSimRuntime:
                             cell.data.qpos[cell.j_fl] = q_f
                             cell.data.qpos[cell.j_fr] = q_f
                             mujoco.mj_forward(cell.model, cell.data)
-                            if f_idx % 3 == 0 or f_idx == n_frames:
-                                clr_mm, _ = compute_tool_arm_min_clearance_mm(cell.model, cell.data)
-                                if clr_mm < min_self_clr_mm:
-                                    min_self_clr_mm = clr_mm
-                                if clr_mm < min_clr_req_mm:
-                                    clearance_violations += 1
 
                             if seg_carrying and not was_carrying:
                                 T_tcp_wp = np.linalg.inv(_get_tcp_T()) @ _get_workpiece_T()
@@ -1002,6 +1256,20 @@ class MuJoCoSimRuntime:
                                 T_w_wp = _get_tcp_T() @ T_tcp_wp
                                 _set_workpiece_freejoint(T_w_wp[:3, 3], T_w_wp[:3, :3])
                                 mujoco.mj_forward(cell.model, cell.data)
+
+                            if f_idx % 2 == 0 or f_idx == n_frames:
+                                clr_mm, mg_mm, wp_mm, hit_msg = self._evaluate_replay_frame_clearances_locked(
+                                    cell, gids, phase_name=phase_name, carrying=seg_carrying
+                                )
+                                min_self_clr_mm = min(min_self_clr_mm, clr_mm)
+                                min_mg_clr_mm = min(min_mg_clr_mm, mg_mm)
+                                min_wp_clr_mm = min(min_wp_clr_mm, wp_mm)
+                                if clr_mm < min_clr_req_mm:
+                                    clearance_violations += 1
+                                if hit_msg:
+                                    collision_count += 1
+                                    if not collision_detail:
+                                        collision_detail = hit_msg
 
                             tcp_p, _ = cell.get_tcp_pose()
                             piv_p, _ = cell.get_pivot_pose()
@@ -1020,8 +1288,15 @@ class MuJoCoSimRuntime:
                                 "progress_pct": prog,
                                 "limit_violations": limit_violations,
                                 "clearance_violations": clearance_violations,
+                                "collision_count": collision_count,
+                                "collision_detail": collision_detail,
                                 "min_self_clearance_mm": round(min_self_clr_mm, 1),
-                                "summary": f"预演 [{s_idx + 1}/{seg_total}] {phase_name} ({prog:.0f}% · 超限 {limit_violations} · 最小自间隙 {min_self_clr_mm:.1f} mm)",
+                                "min_motor_guard_clearance_mm": round(min_mg_clr_mm, 1),
+                                "min_workpiece_slot_clearance_mm": round(min_wp_clr_mm, 1),
+                                "summary": (
+                                    f"预演 [{s_idx + 1}/{seg_total}] {phase_name} ({prog:.0f}% · "
+                                    f"自间隙 {min_self_clr_mm:.1f}mm · 护罩 {min_mg_clr_mm:.1f}mm · 碰撞 {collision_count})"
+                                ),
                             })
                             self._publish_render_snapshot(cell)
                         time.sleep(0.032)
@@ -1037,26 +1312,46 @@ class MuJoCoSimRuntime:
                             T_tcp_wp = None
 
                 stopped = self._plan_stop.is_set()
-                total_issues = limit_violations + clearance_violations
+                total_issues = limit_violations + clearance_violations + collision_count
+                verdict = "BLOCK" if (stopped or total_issues > 0) else "PASS"
+                wp_str = f"{min_wp_clr_mm:.1f}mm" if min_wp_clr_mm < 900.0 else "无带件段"
                 done_msg = (
-                    f"3D 预演已停止（停在第 {self.plan_replay_info['phase_index']}/{seg_total} 段）"
+                    f"3D 预演已停止（BLOCK · 停在第 {self.plan_replay_info['phase_index']}/{seg_total} 段）"
                     if stopped
-                    else f"3D 预演完成：共 {seg_total} 段，理论时长 {plan.get('total_duration_s', 0)} s，超限 {limit_violations}，最小自间隙 {min_self_clr_mm:.1f} mm"
+                    else (
+                        f"3D 预演 {verdict}：共 {seg_total} 段 ({plan.get('total_duration_s', 0)} s) · "
+                        f"自间隙 {min_self_clr_mm:.1f}mm · 护罩 {min_mg_clr_mm:.1f}mm · 工件净空 {wp_str}"
+                        + (f" · 拦截: {collision_detail}" if collision_detail else "")
+                    )
                 )
-                self._emit("INFO" if total_issues == 0 else "WARN", done_msg)
+                self._emit("INFO" if verdict == "PASS" else "WARN", done_msg)
                 with self._lock:
                     self.active_phase = "IDLE"
                     self.carrying_workpiece = False
                     self.plan_replay_info.update({
                         "running": False,
+                        "verdict": verdict,
+                        "verified_at_ts": time.time(),
                         "progress_pct": 100.0 if not stopped else self.plan_replay_info.get("progress_pct", 0.0),
                         "limit_violations": limit_violations,
                         "clearance_violations": clearance_violations,
+                        "collision_count": collision_count,
+                        "collision_detail": collision_detail,
                         "min_self_clearance_mm": round(min_self_clr_mm, 1),
+                        "min_motor_guard_clearance_mm": round(min_mg_clr_mm, 1),
+                        "min_workpiece_slot_clearance_mm": round(min_wp_clr_mm, 1),
                         "summary": done_msg,
                     })
+                    snap_info = dict(self.plan_replay_info)
+                if on_finish is not None:
+                    try:
+                        on_finish(snap_info)
+                    except Exception:
+                        pass
             except Exception as exc:  # noqa: BLE001
                 self._emit("WARN", f"3D 预演播放异常: {exc}")
+                with self._lock:
+                    self.plan_replay_info.update({"verdict": "BLOCK", "collision_detail": str(exc)})
             finally:
                 with self._lock:
                     self.plan_replay_running = False
@@ -1097,9 +1392,13 @@ class MuJoCoSimRuntime:
             return self._studio_handle is not None
 
     def start_studio(self, use_ros2: bool = False) -> dict[str, Any]:
-        self._ensure_cell()
+        cell = self._ensure_cell()
+        with self._lock:
+            # Force-publish current live joint pose before Studio binds so :8766 never flashes [0,0,0,0,0,0]!
+            self._publish_render_snapshot(cell)
         with self._studio_lock:
             if self._studio_handle is not None:
+                self._studio_synced_version = -1
                 return {"ok": True, "running": True, "url": f"http://127.0.0.1:{self.studio_port}/"}
             try:
                 from mujoco.studio import launch_web, viewer_protocol

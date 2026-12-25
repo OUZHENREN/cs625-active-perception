@@ -164,7 +164,7 @@ def test_standby_dual_table_fov_workspace_and_real_overhead_sync():
         ]
         for pname, qd in (
             ("standby", [35, -55, -115, -70, 115, 75]),
-            ("long_term", [90, -105, -148, -17, 90, 90]),
+            ("long_term", [78, -116, -117, -37, 90, 78]),
             ("suspended", [35, -80, -135, -75, 90, 35]),
         ):
             cell.set_arm_joints_immediate(np.radians(qd))
@@ -174,12 +174,15 @@ def test_standby_dual_table_fov_workspace_and_real_overhead_sync():
             )
             assert min_mm >= 50.0, f"{pname} too close to enlarged real tables: {min_mm:.1f} mm"
             if pname == "long_term":
-                # Must sit squarely over wooden workpiece_table (~107.8 mm gap for ~10 cm pad block) & far from slot
+                # Must sit over open wooden workpiece_table (~155.7 mm gap for 15 cm white foam tray) & far from counterweight
                 wp_gid = cell.model.geom("workpiece_table").id
+                cw_gid = cell.model.geom("robot_base_counterweight").id
                 wp_gap = min(float(mujoco.mj_geomDistance(cell.model, cell.data, wp_gid, g, 1.0, None) * 1000.0) for g in tool_gids)
-                assert 100.0 <= wp_gap <= 116.0, f"long_term wooden-table gap out of 10 cm pad window: {wp_gap:.1f} mm"
+                cw_gap = min(float(mujoco.mj_geomDistance(cell.model, cell.data, cw_gid, g, 2.0, None) * 1000.0) for g in tool_gids)
+                assert 150.0 <= wp_gap <= 165.0, f"long_term wooden-table gap out of 15 cm foam-tray window: {wp_gap:.1f} mm"
+                assert cw_gap >= 200.0, f"long_term too close to silver counterweight: {cw_gap:.1f} mm"
                 tcp_lt, _ = cell.get_tcp_pose()
-                assert tables["workpiece_table"]["xy_min"][1] + 0.10 <= tcp_lt[1] <= tables["workpiece_table"]["xy_max"][1] - 0.10
+                assert tables["workpiece_table"]["xy_min"][1] + 0.35 <= tcp_lt[1] <= tables["workpiece_table"]["xy_max"][1] - 0.15
 
         # 6. Asymmetric J1 [-110, +150] synced across common.yaml, safety_limits.py, and C++17 admittance_math.hpp
         lim_l = sl.load_joint_limits_deg(profile="loaded")["shoulder_pan_joint"]

@@ -378,9 +378,9 @@ inline bool cs625_check_tool_envelope(
     return false;
   }
 
-  // Built-in rear silver counterweight on robot_base_table (synced with common.yaml:counterweight_aabb_m)
+  // Built-in rear silver counterweight on robot_base_table (synced with common.yaml:counterweight_aabb_m, ~8 cm height)
   static const AabbObstacle kCounterweightAabb{
-      "counterweight", Vec3(-0.08, 0.14, 0.00), Vec3(0.34, 0.41, 0.30)};
+      "counterweight", Vec3(-0.08, 0.14, 0.00), Vec3(0.34, 0.41, 0.085)};
 
   const Cs625FkResult fk = cs625_fk(q);
   const Mat3 R_t = fk.T_ft.block<3, 3>(0, 0);

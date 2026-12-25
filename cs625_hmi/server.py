@@ -114,6 +114,25 @@ class HMIController:
         self.events: deque[dict[str, Any]] = deque(maxlen=100)
         self._dirty_cache_ts: float = 0.0
         self._dirty_cache_files: list[str] = []
+        self.real_preview_gate: dict[str, Any] = {
+            "ready": False,
+            "verdict": "NONE",
+            "verified_at_ts": 0.0,
+            "scope": "load",
+            "controller_mode": "B",
+            "speed_tier_rad_s": 0.20,
+            "nbv_mode": "fisher_active",
+            "reuse_slot_pose": False,
+            "max_depth_mm": 0.0,
+            "manip_phases": [],
+            "min_self_clearance_mm": None,
+            "min_motor_guard_clearance_mm": None,
+            "min_workpiece_slot_clearance_mm": None,
+            "limit_violations": 0,
+            "collision_count": 0,
+            "collision_detail": "",
+            "summary": "尚未执行【① 感知并预演】",
+        }
 
         self.sim = MuJoCoSimRuntime(studio_port=studio_port)
         self.sim.set_event_callback(self.log_event)
@@ -249,6 +268,58 @@ class HMIController:
     def append_console(self, line: str) -> None:
         self.console_lines.append(line.rstrip("\r\n"))
 
+    def get_real_preview_gate_snapshot(self) -> dict[str, Any]:
+        """Return live real-mode post-perception 3D preview gate status (15 min expiry, E-stop invalidation)."""
+        g = dict(self.real_preview_gate)
+        age_s = round(max(0.0, time.time() - float(g.get("verified_at_ts") or 0.0)), 1) if g.get("verified_at_ts") else None
+        g["age_s"] = age_s
+        if g.get("verdict") == "PASS":
+            if self.estop_active:
+                g["verdict"] = "BLOCK"
+                g["ready"] = False
+                g["summary"] = "急停已触发，预演校验已失效，请重新执行【① 感知并预演】"
+            elif age_s is not None and age_s > 900.0:
+                g["verdict"] = "STALE"
+                g["ready"] = False
+                g["summary"] = f"预演已过期（{age_s / 60.0:.1f} min > 15 min），请重新执行【① 感知并预演】"
+            else:
+                g["ready"] = True
+        else:
+            g["ready"] = False
+        return g
+
+    def _update_preview_gate_from_replay(self, info: dict[str, Any]) -> None:
+        v = str(info.get("verdict") or "BLOCK")
+        self.real_preview_gate.update({
+            "ready": (v == "PASS" and not self.estop_active),
+            "verdict": v,
+            "verified_at_ts": float(info.get("verified_at_ts") or time.time()),
+            "min_self_clearance_mm": info.get("min_self_clearance_mm"),
+            "min_motor_guard_clearance_mm": info.get("min_motor_guard_clearance_mm"),
+            "min_workpiece_slot_clearance_mm": info.get("min_workpiece_slot_clearance_mm"),
+            "limit_violations": int(info.get("limit_violations") or 0),
+            "collision_count": int(info.get("collision_count") or 0),
+            "collision_detail": str(info.get("collision_detail") or ""),
+            "summary": str(info.get("summary") or ""),
+        })
+
+    def _force_sync_ros_to_twin(self) -> bool:
+        """Immediately push live ROS 2 joint angles into MuJoCo & Studio :8766 (eliminates zero-pose startup)."""
+        if self.source != "ros2":
+            return False
+        snap = self.ros.snapshot()
+        if not snap.get("js_fresh"):
+            return False
+        q_deg = snap.get("joints_deg")
+        if not isinstance(q_deg, list) or len(q_deg) != 6:
+            return False
+        q_rad = np.radians(np.asarray(q_deg, dtype=float))
+        inferred = snap.get("inferred_carrying")
+        carrying = self.carrying_workpiece if inferred is None else bool(inferred)
+        span_mm = 292.0 if carrying else self.sim.gripper_span_mm
+        self.sim.sync_from_ros_joints(q_rad, span_mm=span_mm, carrying=carrying, force=True)
+        return True
+
     def set_source(self, mode: str) -> dict[str, Any]:
         if mode not in ("sim", "ros2"):
             return {"ok": False, "error": "invalid source"}
@@ -256,6 +327,7 @@ class HMIController:
         self.sim.set_ros_mode(mode == "ros2")
         if mode == "ros2":
             ok = self.ros.start()
+            self._force_sync_ros_to_twin()
             self.log_event("INFO" if ok else "WARN", f"切换至真机 ROS 2 模式（rclpy={'在线' if ok else self.ros.error}）")
         else:
             self.log_event("INFO", "切换至 MuJoCo 仿真模式")
@@ -532,6 +604,7 @@ class HMIController:
             "demo_last_result": self.sim.demo_last_result,
             "plan_replay": dict(self.sim.plan_replay_info),
             "plan_available": self.sim.has_saved_plan(),
+            "real_preview_gate": self.get_real_preview_gate_snapshot(),
             "proc_running": proc_running,
             "proc_label": proc_label,
             "proc_elapsed_s": proc_elapsed,
@@ -1066,7 +1139,11 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         return JSONResponse({"ok": ok, "obstacle_visible": ctrl.sim.obstacle_visible})
 
     async def api_studio_start(_req: Request):
+        if ctrl.source == "ros2":
+            ctrl._force_sync_ros_to_twin()
         res = await asyncio.to_thread(ctrl.sim.start_studio, ctrl.source == "ros2")
+        if ctrl.source == "ros2":
+            ctrl._force_sync_ros_to_twin()
         return JSONResponse(res, status_code=200 if res.get("ok") else 500)
 
     async def api_studio_stop(_req: Request):
@@ -1161,13 +1238,206 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             })
 
         on_done = (
-            (lambda rc, _lbl: ctrl.sim.start_plan_replay(speed_mult=replay_speed) if rc == 0 else None)
+            (
+                lambda rc, _lbl: (
+                    ctrl.sim.start_plan_replay(
+                        speed_mult=replay_speed,
+                        on_finish=ctrl._update_preview_gate_from_replay,
+                    )
+                    if rc == 0
+                    else None
+                )
+            )
             if action == "plan-only"
             else None
         )
         ok, msg = ctrl.start_subprocess(
             f"效率主线 ({scope}/{world}/{ctrl_mode}/{action})", cmd, on_complete=on_done
         )
+        return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
+
+    async def api_mission_perceive_and_preview(req: Request):
+        """Real-Mode Step ①: Perceive live workpiece/slot -> automatically plan-only manip -> 3D collision preview (PASS/BLOCK)."""
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停"}, status_code=409)
+        if not ctrl.ros.running:
+            ctrl.ros.start()
+        mv_ok, mv_missing = await asyncio.to_thread(ctrl.ros.is_moveit_available)
+        if not mv_ok:
+            miss_txt = ", ".join(mv_missing[:3])
+            msg = f"真机 MoveIt 服务未在线（缺少 {miss_txt}），请先运行 bash scripts/start_real_stack.sh 启动驱动与 MoveIt"
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
+
+        scope = str(body.get("scope", "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
+        real_cap = float(np.clip(speed_tier, 0.05, 0.30))
+        if speed_tier > 0.30 + 1e-6:
+            real_cap = 0.20
+        ctrl.speed_tier_rad_s = real_cap
+        ctrl_mode = str(body.get("controller_mode", "B"))
+        if ctrl_mode not in ("B", "C_RL", "legacy"):
+            ctrl_mode = "B"
+        nbv_mode = str(body.get("nbv_mode", ctrl.nbv_mode or "fisher_active"))
+        if nbv_mode not in ("fisher_active", "fisher_local", "station"):
+            nbv_mode = "fisher_active"
+        ctrl.nbv_mode = nbv_mode
+        max_depth_mm = float(body.get("max_depth_mm", 0.0) or 0.0)
+        reuse_slot_pose = bool(body.get("reuse_slot_pose", False))
+        replay_speed = float(body.get("replay_speed_mult", ctrl.sim.plan_replay_speed))
+
+        all_phases = load_scope_phases(scope)
+        percept_phases = [
+            p["key"] for p in all_phases
+            if p["group"] in ("感知", "建模") and not (reuse_slot_pose and p["key"] == "observe:slot_fine")
+        ]
+        manip_phases = [p["key"] for p in all_phases if p["group"] not in ("感知", "建模")]
+
+        def _base_cmd(action_flag: str, ph_list: list[str]) -> list[str]:
+            c = [
+                sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
+                "--scope", scope, "--mode", "efficient", "--world", "real",
+                "--nbv-mode", nbv_mode, "--force-controller", ctrl_mode,
+                action_flag, "--max-joint-speed", f"{real_cap:.3f}",
+            ]
+            if real_cap > 0.20 + 1e-6:
+                c.append("--allow-fast-unloaded")
+            if max_depth_mm > 0.0:
+                c += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
+            if reuse_slot_pose:
+                c.append("--reuse-slot-pose")
+            if ph_list:
+                c += ["--phases", ",".join(ph_list)]
+            return c
+
+        ctrl.real_preview_gate.update({
+            "ready": False,
+            "verdict": "RUNNING",
+            "verified_at_ts": 0.0,
+            "scope": scope,
+            "controller_mode": ctrl_mode,
+            "speed_tier_rad_s": real_cap,
+            "nbv_mode": nbv_mode,
+            "reuse_slot_pose": reuse_slot_pose,
+            "max_depth_mm": max_depth_mm,
+            "manip_phases": list(manip_phases),
+            "collision_count": 0,
+            "collision_detail": "",
+            "summary": "① 正在执行现场感知并在完成后自动生成 3D 抓插预演...",
+        })
+
+        plan_cmd = _base_cmd("--plan-only", manip_phases)
+
+        def _launch_plan_and_replay() -> tuple[bool, str]:
+            def _on_plan_done(rc_p: int, _lbl_p: str) -> None:
+                if rc_p != 0:
+                    ctrl.real_preview_gate.update({
+                        "ready": False,
+                        "verdict": "BLOCK",
+                        "verified_at_ts": time.time(),
+                        "summary": f"抓插规划失败 (exit={rc_p})，已锁定执行按钮",
+                    })
+                    return
+                res_rp = ctrl.sim.start_plan_replay(
+                    speed_mult=replay_speed,
+                    on_finish=ctrl._update_preview_gate_from_replay,
+                )
+                if not res_rp.get("ok"):
+                    ctrl.real_preview_gate.update({
+                        "ready": False,
+                        "verdict": "BLOCK",
+                        "verified_at_ts": time.time(),
+                        "summary": str(res_rp.get("error") or "3D 预演回放启动失败"),
+                    })
+
+            return ctrl.start_subprocess(
+                f"① 抓插轨迹 3D 预演规划 ({scope}/real/{ctrl_mode})", plan_cmd, on_complete=_on_plan_done
+            )
+
+        if percept_phases:
+            percept_cmd = _base_cmd("--confirm", percept_phases)
+
+            def _on_percept_done(rc_obs: int, _lbl_obs: str) -> None:
+                if rc_obs != 0:
+                    ctrl.real_preview_gate.update({
+                        "ready": False,
+                        "verdict": "BLOCK",
+                        "verified_at_ts": time.time(),
+                        "summary": f"现场感知未通过 (exit={rc_obs})，已中止后续抓插预演",
+                    })
+                    return
+                ctrl.log_event("INFO", "现场感知完成，自动衔接 MoveIt 抓插轨迹规划与 3D 碰撞预演...")
+                _launch_plan_and_replay()
+
+            ok, msg = ctrl.start_subprocess(
+                f"① 感知并预演·视觉采集 ({scope}/real/{nbv_mode})", percept_cmd, on_complete=_on_percept_done
+            )
+            return JSONResponse(
+                {"ok": ok, "message": msg, "percept_phases": percept_phases, "manip_phases": manip_phases},
+                status_code=200 if ok else 409,
+            )
+
+        ok, msg = _launch_plan_and_replay()
+        return JSONResponse(
+            {"ok": ok, "message": msg, "percept_phases": [], "manip_phases": manip_phases},
+            status_code=200 if ok else 409,
+        )
+
+    async def api_mission_execute_after_preview(req: Request):
+        """Real-Mode Step ②: Execute ONLY manipulation phases after verified PASS 3D preview (409 hard interlock otherwise)."""
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，禁止执行抓插"}, status_code=409)
+        if not bool(body.get("confirmed", False)):
+            return JSONResponse({"ok": False, "error": "真机执行抓插必须提交显式二次确认"}, status_code=400)
+        gate = ctrl.get_real_preview_gate_snapshot()
+        if not gate.get("ready"):
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": f"PREVIEW_GATE_BLOCKED ({gate.get('verdict')}): {gate.get('summary') or '请先完成【① 感知并预演】并确认 3D 碰撞检查 PASS'}",
+                    "gate": gate,
+                },
+                status_code=409,
+            )
+        if not ctrl.ros.running:
+            ctrl.ros.start()
+        mv_ok, mv_missing = await asyncio.to_thread(ctrl.ros.is_moveit_available)
+        if not mv_ok:
+            miss_txt = ", ".join(mv_missing[:3])
+            msg = f"真机 MoveIt 服务未在线（缺少 {miss_txt}），请先启动真机栈"
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
+
+        scope = str(gate.get("scope") or body.get("scope") or "load")
+        ctrl_mode = str(gate.get("controller_mode") or body.get("controller_mode") or "B")
+        nbv_mode = str(gate.get("nbv_mode") or ctrl.nbv_mode or "fisher_active")
+        real_cap = float(np.clip(float(gate.get("speed_tier_rad_s") or 0.20), 0.05, 0.30))
+        max_depth_mm = float(gate.get("max_depth_mm") or 0.0)
+        manip_phases = list(gate.get("manip_phases") or [])
+        if not manip_phases:
+            manip_phases = [p["key"] for p in load_scope_phases(scope) if p["group"] not in ("感知", "建模")]
+
+        cmd = [
+            sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
+            "--scope", scope, "--mode", "efficient", "--world", "real",
+            "--nbv-mode", nbv_mode, "--force-controller", ctrl_mode,
+            "--confirm", "--max-joint-speed", f"{real_cap:.3f}",
+            "--phases", ",".join(manip_phases),
+        ]
+        if real_cap > 0.20 + 1e-6:
+            cmd.append("--allow-fast-unloaded")
+        if max_depth_mm > 0.0:
+            cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
+
+        ok, msg = ctrl.start_subprocess(f"② 确认执行抓插 ({scope}/real/{ctrl_mode})", cmd)
+        if ok:
+            ctrl.real_preview_gate["ready"] = False
+            ctrl.real_preview_gate["verdict"] = "CONSUMED"
+            ctrl.real_preview_gate["summary"] = "已按本次预演结果下发抓插执行"
         return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
 
     async def api_task_stop(_req: Request):
@@ -1285,6 +1555,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/studio/start", api_studio_start, methods=["POST"]),
             Route("/api/studio/stop", api_studio_stop, methods=["POST"]),
             Route("/api/mission/dry_run", api_mission_dry_run, methods=["POST"]),
+            Route("/api/mission/perceive_and_preview", api_mission_perceive_and_preview, methods=["POST"]),
+            Route("/api/mission/execute_after_preview", api_mission_execute_after_preview, methods=["POST"]),
             Route("/api/task/stop", api_task_stop, methods=["POST"]),
             Route("/api/console/clear", api_console_clear, methods=["POST"]),
             Route("/api/maintenance/run", api_maintenance_run, methods=["POST"]),

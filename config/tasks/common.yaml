@@ -358,32 +358,35 @@ j4_park_pose:
   note: J4 停车位姿：J4 转轴与重力平行，断电后重力不会带动 J4；
     一键回位见 scripts/goto_park_pose.py（VS Code 任务 ⑪）。
 
-# 2026-12-25 力学实算定案：过年/长期（数周~1个月）断电停机位（兼顾 KWR75 零偏心蠕变与维修后 J4 抱闸防下坠）
+# 2026-12-25 力学实算定案：过年/长期（数周~1个月）断电停机位（开阔木桌 15 cm 白色异形海绵托盘 + 远离配重块 + KWR75 竖直 0°）
 long_term_park_pose:
-  recorded_at: "2026-12-25T14:30"
+  recorded_at: "2026-12-25T20:00"
   joints_deg:
-  - 90.0       # shoulder_pan_joint
-  - -105.0     # shoulder_lift_joint
-  - -148.0     # elbow_joint
-  - -17.0      # wrist_1_joint
+  - 78.0       # shoulder_pan_joint
+  - -116.0     # shoulder_lift_joint
+  - -117.0     # elbow_joint
+  - -37.0      # wrist_1_joint
   - 90.0       # wrist_2_joint
-  - 90.0       # wrist_3_joint
+  - 78.0       # wrist_3_joint
   tcp:
-  - 0.1711
-  - 0.5348
-  - 0.1331
+  - 0.3404
+  - 0.8086
+  - 0.1810
   table: workpiece_table
-  clearance_above_table_mm: 107.8
-  slot_clearance_mm: 785.0
-  kwr75_static_moment_nm: 0.24
+  pad_height_cm: 15.0
+  clearance_above_table_mm: 155.7
+  counterweight_clearance_mm: 245.0
+  slot_clearance_mm: 950.0
+  kwr75_static_moment_nm: 1.16
   kwr75_axis_tilt_deg: 0.0
-  j2_static_torque_nm: 102.6
-  j3_static_torque_nm: 43.3
-  j4_static_torque_free_nm: 12.50
+  j2_static_torque_nm: 176.4
+  j3_static_torque_nm: 76.0
+  j4_static_torque_free_nm: 12.47
   self_clearance_mm: 94.7
-  note: 长期断电首选（木桌上方竖直需垫块卸荷位）：位于 workpiece_table 平坦木桌正中上方（距前缘 130 mm、离插槽 785 mm），
-    KWR75 轴线严格竖直 0°、弯矩仅 0.24 N·m（1.3% 满程），收肘后 J3 抱闸静矩较铝桌方案低 35.5%（43.3 N·m）；
-    夹爪最底端距木桌 107.8 mm（适配约 10 cm 软海绵/木块，现场垫块高度微调可用 --pad-height-cm <cm> 或垫软海绵找平）。
+  note: 长期断电首选（开阔木桌 15 cm 白色成型海绵托盘竖直卸荷位）：位于 workpiece_table 开阔区（TCP Y=0.809 m，距木桌前缘 404 mm，
+    可平放 530×767×150 mm 白色异形海绵块；距底座银色配重块实测表面净空 241 mm、离插槽 >950 mm）；
+    KWR75 轴线严格竖直 0°、自碰净空 94.7 mm、工具最低点距木桌 155.7 mm（预留 +5.7 mm 轻松塞入 15 cm 海绵托盘；
+    更换不同高度垫块可用 --pad-height-cm <cm> 自动重算）。
 
 # 免垫块悬空长期断电折中位（现场不便放支撑块时一键切换 --profile suspended）
 long_term_suspended_pose:
@@ -883,8 +886,8 @@ safety_limits:
     obs_reroute_max_z_m: 0.98      # 走廊遇障碍绕高上限（防止 1.06 m 撞 elbow=-45° 限位）
     above_pre_insert_mm: 80.0      # 插槽正上方门廊高度（pre_insert + 80 mm），再以 <=0.10 rad/s 纯竖直落入
     loaded_transit_accel_rad_s2: 0.20  # 16.26 kg 带件平滑加速度上限（杜绝 PATH_TOLERANCE_VIOLATED err=-4）
-  # 底座桌后缘实测银色配重块（带蓝色三角贴纸）统一碰撞禁区 AABB（base_link 系，m），真机 C++17 与 MuJoCo 共用
-  counterweight_aabb_m: [-0.08, 0.14, 0.00, 0.34, 0.41, 0.30]
+  # 底座桌后缘实测银色配重块（带蓝色三角贴纸，实高 ~8 cm + 5 mm 裕度 = 0.085 m）统一碰撞禁区 AABB（base_link 系，m），真机 C++17 与 MuJoCo 共用
+  counterweight_aabb_m: [-0.08, 0.14, 0.00, 0.34, 0.41, 0.085]
 
 slot_collision_body_only: false
 
