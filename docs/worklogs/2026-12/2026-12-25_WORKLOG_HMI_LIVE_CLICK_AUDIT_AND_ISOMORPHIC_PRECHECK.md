@@ -60,3 +60,14 @@
   2. `retreat_from_insert_trace.py` 升级为精确 6 轴关节线段投影倒放（旧轨迹自动回退 TCP-IK），补齐急停冷却、陈旧轨迹拒止与 `verify_carrying_workpiece_for_retreat()` 空爪防倾转物理互锁；
   3. `carry_trace.py` 升级为连续关节线段投影匹配，消除急停在 MoveIt 稀疏航点中段时的误拒；
   4. `return_workpiece_to_table.py` 与 HMI 按严格两段分工落地：槽内（`depth > 5 mm`）误点【② 沿原轨迹放回桌面】直接返回 `BLOCKED_IN_SLOT`（exit 11）提示先点【① 沿插入轨迹安全退槽】退至 `pre_insert` 目视确认脱槽，再放回桌面。
+
+## 20:00 阶段 8：晚间 4 组真机事故复盘、5 切片全栈整改与 C_RL_v6 24 核重训收口
+
+- **晚间真机 4 组归档（`180255 / 180525 / 181018 / 181223`）暴露的根因**：默认速度抬升至 `0.30 rad/s` 过快、C++17 执行器只检工具前端漏检 `465 mm` 携带工件在低空扫掠插槽、`carry_trace` 跨次重试拼出 `1263 mm` 瞬移跳变致落桌后二次强抬、非定向 STL 反向法线拉低单次 ICP 精度（WP `3.41 mm` / Slot `2.84 mm`）、顶置绿偏置 AWB 误报障碍、槽内偏 Y 挤阻叠加 `STRAIGHTEN` 锁死 Y 及 `B_y=3200` 过硬，以及底座银色配重块实际高度约 `8 cm`（原 `30 cm` 建模过高）。按「小步可回滚独立提交 + 零自证 mock 终验」原则拆为 5 个切片逐片提交验收：
+- **Slice 1（`5d0f75d`）速度安全、465 mm 携带包络与零二次抬升退回**：全仓默认恢复 `0.20 rad/s`（保留显式 `--allow-fast-unloaded` / 手动 `0.30` 空载档，带件 C++17 速度 `≤0.20 rad/s` / 加速度 `≤0.20 rad/s²`）；C++17 `admittance_math.hpp` 与 `persistent_planner_executor.cpp` 补齐 `465 mm` 携带工件包络、分层 125 Hz 看门狗与共享高位走廊 `[0.76,0.48,0.90]`；`carry_trace.py` 改为重试前向截断 + 触桌即止并通过真实 `execute_assembly_chunks.py` 解析器终验。
+- **Slice 2（`3adce4a`）亚毫米 C++17 感知与顶置三桌 ROI**：在 `fast_cad_icp_capi.cpp` 上线 Stage-3 `obs→vis_CAD` 半球一致解析法线 RGB-D ICP（WP `180542` 由 `3.41 mm → 1.13 mm / 2.87 px`，平壁中值 `0.45 mm`；Slot `180554` 由 `2.84 mm → 0.95 mm / 2.87 px`；3 组实拍重复性 `<0.06 mm`）；`overhead_usb_observer_node.cpp` 升级三桌 3D 投影多边形 ROI + 灰度世界 WB 中和（绿偏置 `FP=0`，走廊纸箱 `3979 px` 正检）。
+- **Slice 3（`a0181b4`）仿真/真机全对齐、三步工作台与 15 cm 停机位**：全栈同步 `0.20 rad/s` 默认与 `8.5 cm`（`z_max=0.085 m`）底座银色配重块碰撞体；Web HMI 上线真机三步流（`① 感知并预演 → ② 确认执行抓插 [409 PASS 互锁] → ③ 全流程直跑`）、`verify_plan_file()` 完整 `465 mm` 碰撞判定、`:8766` 实时强制同步、`switch_payload` 进程内秒级切换及腕部 `RELIABLE` QoS；重算开阔木桌 15 cm 白色海绵托盘长期停机位 `[78,-116,-117,-37,90,78]°`（距木桌 `155.7 mm`、距 8.5 cm 配重 `248.5 mm`、KWR75 `0.0°`、自间隙 `94.7 mm`），并完成真实浏览器逐按钮点击验收。
+- **Slice 4（`3577cf9`）槽内偏 Y 居中微调与 423 参 `C_RL_v6` 24 核重训**：`common.yaml` 降 `B_y: 3200→1400`；Python 与 C++17 同步落地中段 `[140,360) mm` 偏 Y 居中（`0.5 mm/步, ±2.0 mm` 上限，含防双推 `|Fy|≤9 N` 与防滚转串扰 `|Mx|≤2.2 N·m` 闸）+ `STRAIGHTEN` 解冻 Y 与紧化 `back_wall_flush`（`≤1.2°`）；升级 X/Y 解耦 7 输出 `C_RL_v6`（423 参），24 核 3 种子重训并归档 `docs/evidence/thesis_mujoco_benchmarks_20261225/`：
+  - 6 组独立配对 CRN 基准（`180` 次试跑）总通过 **`177/180 (98.3%)`**，全部 6 组平均腕力矩 `M_raw` 均低于 `B_v6`（`13.01 / 14.15 / 15.08 / 12.81 / 13.73 / 13.86 N·m`），新增 `eccentric_y_binding_n30`（1.3–1.8 mm 侧隙 + 高摩擦 + 真机滞后）`30/30` 且 `My` 较旧锁 Y 版下降 `12.3%`（`3.82 → 3.35 N·m`）；
+  - `±8 mm / ±2.5° + 220 ms` 极限压力 `N=30` 达 **`24/30 (80.0%)` vs `B_v6 18/30 (60.0%)`**（`±8 mm Y-Rim 10/10`、`±2.5° Roll 9/10`）；编译版 `test_admittance_cpp --eval-json` 与 Python 实测最大偏差 **`2.895×10⁻¹¹`**。
+- **Slice 5（收口终验）今晚真机场景 6 闸端到端预演**：新增 `scripts/rehearse_real_scene_e2e.py` 直接消费 `180542 / 180554` 实拍数据集与 `overhead_sync.jpg`，`21.83 s` 全通过 6 项无 mock 实测并生成 6 张实景核验图（`docs/evidence/rehearsal_20261225/`，全部目视复核通过），清理 `/tmp` 临时文件并通过全量 `pytest` / `check_docs.py` / `contract_checks.py` 本地提交。

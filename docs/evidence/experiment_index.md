@@ -96,3 +96,9 @@
 | 20261224_220755_real_load_efficient | 2026-12-24 | real | load | efficient | 33.57 | ok | /home/oy/cs625_experiment_archive/20261224_220755_real_load_efficient |
 | 20261224_221149_real_load_efficient | 2026-12-24 | real | load | efficient | 42.85 | ok | /home/oy/cs625_experiment_archive/20261224_221149_real_load_efficient |
 | 20261224_222335_real_load_efficient | 2026-12-24 | real | load | efficient | 45.56 | ok | /home/oy/cs625_experiment_archive/20261224_222335_real_load_efficient |
+| 20261225_180255_real_load_efficient | 2026-12-25 | real | load | efficient | 15.06 | ok | /home/oy/cs625_experiment_archive/20261225_180255_real_load_efficient |
+| 20261225_180525_real_load_efficient | 2026-12-25 | real | load | efficient | 72.00 | ok | /home/oy/cs625_experiment_archive/20261225_180525_real_load_efficient |
+| 20261225_181018_real_load_efficient | 2026-12-25 | real | load | efficient | 10.10 | ok | /home/oy/cs625_experiment_archive/20261225_181018_real_load_efficient |
+| 20261225_181223_real_load_efficient | 2026-12-25 | real | load | efficient | 15.45 | ok | /home/oy/cs625_experiment_archive/20261225_181223_real_load_efficient |
+| 2026-12-25_crl_v6_6suite_n180_and_stress_n30 | 2026-12-25 | mujoco | force_crl_v6_6suite | 3seed_decoupled_xy | 2714.31 | ok | docs/evidence/thesis_mujoco_benchmarks_20261225 |
+| 2026-12-25_e2e_real_scene_rehearsal_6gates | 2026-12-25 | sim_real_replay | e2e_rehearsal | 180542_180554_all6 | 21.83 | ok | docs/evidence/rehearsal_20261225 |
