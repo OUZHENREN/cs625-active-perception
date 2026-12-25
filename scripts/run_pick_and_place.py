@@ -199,8 +199,9 @@ def _admittance_cfg() -> dict:
 def _resolve_rl_policy_path() -> pathlib.Path | None:
     """Resolve authoritative trained RL policy (.npz) for Controller C_RL."""
     for cand in (
-        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
         REPO / "runtime" / "sim_mujoco" / "rl_passive_mlp_policy.npz",
+        REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
         REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
         REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
     ):

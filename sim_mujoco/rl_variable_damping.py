@@ -52,18 +52,18 @@ DEFAULT_POLICY_PATH = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_passive_mlp_pol
 
 
 class PassiveMLPAdmittancePolicy:
-    """2-layer bounded MLP passive variable-admittance policy (18 -> 16 tanh -> 6 tanh = 406 params).
+    """2-layer bounded MLP passive variable-admittance policy v6 (18 -> 16 tanh -> 7 tanh = 423 params).
 
-    Splits alpha_rx (compliant bottom-roller-axle leveling) from alpha_rz (deep-slot anti-pingpong
-    yaw damping) while adding v_rx as the 18th input feature. Zero-initialized output layer produces
-    exact identity [alpha_xy=1, alpha_z=1, alpha_ry=1, alpha_rx=1, alpha_rz=1, beta_v=1],
-    matching the verified analytical baseline B before RL refinement.
+    Decouples alpha_x (along -10.5 deg wedge groove) from alpha_y (1-2 mm in-slot lateral Y-centering
+    against unilateral inner-wall binding), alongside independent alpha_z, alpha_ry, alpha_rx, alpha_rz,
+    and bounded feed modulation beta_v. Zero-initialized output layer produces exact identity
+    [alpha_x=1, alpha_y=1, alpha_z=1, alpha_ry=1, alpha_rx=1, alpha_rz=1, beta_v=1] (= analytical B).
     """
 
     OBS_DIM = 22
     IN_DIM = 18
     HIDDEN_DIM = 16
-    OUT_DIM = 6
+    OUT_DIM = 7
     ALPHA_MIN = 0.35
     ALPHA_MAX = 3.00
     BETA_MIN = 0.35
@@ -83,22 +83,23 @@ class PassiveMLPAdmittancePolicy:
             + self.HIDDEN_DIM
             + self.OUT_DIM * self.HIDDEN_DIM
             + self.OUT_DIM
-        )  # 288 + 16 + 96 + 6 = 406
+        )  # 288 + 16 + 112 + 7 = 423
         if flat_weights is None:
             self.weights = np.zeros(self.param_dim, dtype=float)
         else:
             w = np.asarray(flat_weights, dtype=float).copy()
             if w.shape == (308,):
-                # Backward-compatible lift: legacy v2 (14->16->4, 308) -> v3 (373) -> v4 (406)
-                w = self._lift_v3_weights(self._lift_v2_to_v3(w))
+                # Backward-compatible lift: v2 (308) -> v3 (373) -> v4/v5 (406) -> v6 (423)
+                w = self._lift_v4_to_v6(self._lift_v3_to_v4(self._lift_v2_to_v3(w)))
             elif w.shape == (373,):
-                # Backward-compatible lift: v3 (17->16->5, 373) -> v4 (18->16->6, 406)
-                w = self._lift_v3_weights(w)
+                w = self._lift_v4_to_v6(self._lift_v3_to_v4(w))
+            elif w.shape == (406,):
+                w = self._lift_v4_to_v6(w)
             if w.shape != (self.param_dim,):
-                raise ValueError(f"Expected {self.param_dim} (or legacy 308/373) weights, got {w.shape}")
+                raise ValueError(f"Expected {self.param_dim} (or legacy 308/373/406) weights, got {w.shape}")
             self.weights = w
         self._unpack()
-        self._last_alpha = np.ones(5, dtype=float)
+        self._last_alpha = np.ones(6, dtype=float)
         self._last_beta = 1.0
         self.max_observed_rate_per_s = 0.0
         self.min_observed_alpha = 1.0
@@ -127,19 +128,17 @@ class PassiveMLPAdmittancePolicy:
         return np.concatenate([W1_v3.ravel(), b1_old, W2_v3.ravel(), b2_v3])
 
     @classmethod
-    def _lift_v3_weights(cls, w_v3: np.ndarray) -> np.ndarray:
+    def _lift_v3_to_v4(cls, w_v3: np.ndarray) -> np.ndarray:
         """Lift a 373-param (17->16->5) v3 checkpoint into (18->16->6, 406 params) preserving exact behavior."""
         H = cls.HIDDEN_DIM
         W1_old = w_v3[: H * 17].reshape(H, 17)
         b1_old = w_v3[H * 17 : H * 17 + H]
         W2_old = w_v3[H * 17 + H : H * 17 + H + 5 * H].reshape(5, H)
         b2_old = w_v3[H * 17 + H + 5 * H :]
-        # Zero-pad 18th column (vrx)
         W1_new = np.zeros((H, cls.IN_DIM), dtype=float)
         W1_new[:, :17] = W1_old
-        # Duplicate shared alpha_rxz row (idx 3) into both alpha_rx (idx 3) and alpha_rz (idx 4), shift beta to idx 5
-        W2_new = np.zeros((cls.OUT_DIM, H), dtype=float)
-        b2_new = np.zeros(cls.OUT_DIM, dtype=float)
+        W2_new = np.zeros((6, H), dtype=float)
+        b2_new = np.zeros(6, dtype=float)
         W2_new[0:3] = W2_old[0:3]
         b2_new[0:3] = b2_old[0:3]
         W2_new[3] = W2_old[3]
@@ -151,9 +150,35 @@ class PassiveMLPAdmittancePolicy:
         return np.concatenate([W1_new.ravel(), b1_old, W2_new.ravel(), b2_new])
 
     @classmethod
+    def _lift_v4_to_v6(cls, w_v4: np.ndarray) -> np.ndarray:
+        """Lift a 406-param (18->16->6) v4/v5.1 checkpoint into (18->16->7, 423 params) decoupling alpha_x & alpha_y."""
+        H = cls.HIDDEN_DIM
+        n1 = H * cls.IN_DIM
+        n2 = n1 + H
+        W1_old = w_v4[:n1].reshape(H, cls.IN_DIM)
+        b1_old = w_v4[n1:n2]
+        W2_old = w_v4[n2 : n2 + 6 * H].reshape(6, H)
+        b2_old = w_v4[n2 + 6 * H :]
+        # Duplicate shared alpha_xy row (idx 0) into both alpha_x (idx 0) and alpha_y (idx 1), shift remaining rows +1
+        W2_new = np.zeros((cls.OUT_DIM, H), dtype=float)
+        b2_new = np.zeros(cls.OUT_DIM, dtype=float)
+        W2_new[0] = W2_old[0]
+        b2_new[0] = b2_old[0]
+        W2_new[1] = W2_old[0]
+        b2_new[1] = b2_old[0]
+        W2_new[2:7] = W2_old[1:6]
+        b2_new[2:7] = b2_old[1:6]
+        return np.concatenate([W1_old.ravel(), b1_old, W2_new.ravel(), b2_new])
+
+    @classmethod
+    def _lift_v3_weights(cls, w_v3: np.ndarray) -> np.ndarray:
+        """Backward-compatible helper: lift 373-param v3 weights directly to current 423-param v6 layout."""
+        return cls._lift_v4_to_v6(cls._lift_v3_to_v4(w_v3))
+
+    @classmethod
     def _lift_v2_weights(cls, w_v2: np.ndarray) -> np.ndarray:
-        """Backward-compatible helper: lift 308-param v2 weights directly to current 406-param v4 layout."""
-        return cls._lift_v3_weights(cls._lift_v2_to_v3(w_v2))
+        """Backward-compatible helper: lift 308-param v2 weights directly to current 423-param v6 layout."""
+        return cls._lift_v4_to_v6(cls._lift_v3_to_v4(cls._lift_v2_to_v3(w_v2)))
 
     def _unpack(self) -> None:
         n1 = self.HIDDEN_DIM * self.IN_DIM
@@ -165,7 +190,7 @@ class PassiveMLPAdmittancePolicy:
         self.b2 = self.weights[n3:]
 
     def reset(self) -> None:
-        self._last_alpha = np.ones(5, dtype=float)
+        self._last_alpha = np.ones(6, dtype=float)
         self._last_beta = 1.0
         self.max_observed_rate_per_s = 0.0
         self.min_observed_alpha = 1.0
@@ -189,15 +214,15 @@ class PassiveMLPAdmittancePolicy:
             dtype=float,
         )
 
-    def __call__(self, obs: np.ndarray, dt: float = 0.02) -> tuple[float, float, float, float, float, float]:
+    def __call__(self, obs: np.ndarray, dt: float = 0.02) -> tuple[float, float, float, float, float, float, float]:
         phi = self.extract_features(obs)
         h = np.tanh(self.W1 @ phi + self.b1)
         raw = np.tanh(self.W2 @ h + self.b2)
 
         # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0
-        alphas = np.empty(5, dtype=float)
+        alphas = np.empty(6, dtype=float)
         max_da = self.MAX_RATE_PER_S * max(dt, 1e-4)
-        for i in range(5):
+        for i in range(6):
             r = float(raw[i])
             target = 1.0 + (2.0 * r if r >= 0.0 else 0.65 * r)
             target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
@@ -210,7 +235,7 @@ class PassiveMLPAdmittancePolicy:
             self._last_alpha[i] = a
             alphas[i] = a
 
-        rb = float(raw[5])
+        rb = float(raw[6])
         beta_target = 1.0 + (0.35 * rb if rb >= 0.0 else 0.65 * rb)
         beta_target = float(np.clip(beta_target, self.BETA_MIN, self.BETA_MAX))
         max_db = 3.0 * max(dt, 1e-4)
@@ -222,6 +247,7 @@ class PassiveMLPAdmittancePolicy:
             float(alphas[2]),
             float(alphas[3]),
             float(alphas[4]),
+            float(alphas[5]),
             beta,
         )
 
@@ -229,7 +255,7 @@ class PassiveMLPAdmittancePolicy:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(
             path,
-            policy_type="passive_mlp_v5_1",
+            policy_type="passive_mlp_v6",
             weights=self.weights,
             in_dim=self.IN_DIM,
             hidden_dim=self.HIDDEN_DIM,
@@ -238,11 +264,11 @@ class PassiveMLPAdmittancePolicy:
         )
 
     def export_json(self, path: pathlib.Path) -> str:
-        """Export exact 406-param weights to JSON for C++17 125 Hz RealtimeAdmittanceNode."""
+        """Export exact 423-param v6 weights to JSON for C++17 125 Hz RealtimeAdmittanceNode."""
         import hashlib
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "policy_type": "passive_mlp_v5_1",
+            "policy_type": "passive_mlp_v6",
             "in_dim": self.IN_DIM,
             "hidden_dim": self.HIDDEN_DIM,
             "out_dim": self.OUT_DIM,
@@ -270,8 +296,9 @@ PassiveVariableDampingPolicy = PassiveMLPAdmittancePolicy
 
 def load_trained_rl_policy(path: pathlib.Path | None = None) -> PassiveMLPAdmittancePolicy | None:
     candidates = [pathlib.Path(path)] if path is not None else [
-        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
         DEFAULT_POLICY_PATH,
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
     ]
@@ -292,15 +319,17 @@ _WORKER_CELL: CS625MuJoCoCell | None = None
 _WORKER_SLOT_WALL_GIDS: list[int] = []
 _WORKER_SLOT_ROLLER_GIDS: list[int] = []
 _WORKER_FLOOR_Z_GIDS: list[tuple[int, float]] = []
+_WORKER_YWALL_GIDS: list[tuple[int, float, float]] = []  # (gid, base_y, inward_sign: +1 for y_neg, -1 for y_pos)
 
 
 def _get_worker_cell() -> CS625MuJoCoCell:
-    global _WORKER_CELL, _WORKER_SLOT_WALL_GIDS, _WORKER_SLOT_ROLLER_GIDS, _WORKER_FLOOR_Z_GIDS
+    global _WORKER_CELL, _WORKER_SLOT_WALL_GIDS, _WORKER_SLOT_ROLLER_GIDS, _WORKER_FLOOR_Z_GIDS, _WORKER_YWALL_GIDS
     if _WORKER_CELL is None:
         cell = CS625MuJoCoCell(slot_friction_mu=0.12, slot_solref=(0.0012, 1.0), floor_dz_mm=0.0)
         _WORKER_SLOT_WALL_GIDS = []
         _WORKER_SLOT_ROLLER_GIDS = []
         _WORKER_FLOOR_Z_GIDS = []
+        _WORKER_YWALL_GIDS = []
         for gid in range(cell.model.ngeom):
             gname = mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
             if not gname.startswith("slot_"):
@@ -311,17 +340,31 @@ def _get_worker_cell() -> CS625MuJoCoCell:
                 _WORKER_SLOT_WALL_GIDS.append(gid)
             if gname in ("slot_floor_bottom", "slot_groove_left_seat", "slot_groove_right_seat"):
                 _WORKER_FLOOR_Z_GIDS.append((gid, float(cell.model.geom_pos[gid, 2])))
+            if gname in ("slot_wall_y_neg", "slot_wall_y_neg_chamfer"):
+                _WORKER_YWALL_GIDS.append((gid, float(cell.model.geom_pos[gid, 1]), +1.0))
+            elif gname in ("slot_wall_y_pos", "slot_wall_y_pos_chamfer"):
+                _WORKER_YWALL_GIDS.append((gid, float(cell.model.geom_pos[gid, 1]), -1.0))
         _WORKER_CELL = cell
     return _WORKER_CELL
 
 
-def _apply_dr_in_place(cell: CS625MuJoCoCell, *, floor_dz_mm: float, slot_mu: float, solref_timeconst: float) -> None:
-    """Mutate slot floor/roller-pocket height, wall friction, and aluminum stiffness in-place (zero recompilation)."""
+def _apply_dr_in_place(
+    cell: CS625MuJoCoCell,
+    *,
+    floor_dz_mm: float,
+    slot_mu: float,
+    solref_timeconst: float,
+    narrow_y_mm: float = 0.0,
+) -> None:
+    """Mutate slot floor/roller-pocket height, wall friction, stiffness, and Y side-wall clearance in-place."""
     dz_m = float(floor_dz_mm) / 1000.0
+    dy_in_m = float(narrow_y_mm) / 1000.0
     cell.floor_dz_mm = float(floor_dz_mm)
     cell.slot_floor_z_m = -0.45964 + dz_m
     for gid, base_z in _WORKER_FLOOR_Z_GIDS:
         cell.model.geom_pos[gid, 2] = base_z + dz_m
+    for gid, base_y, sgn in _WORKER_YWALL_GIDS:
+        cell.model.geom_pos[gid, 1] = base_y + sgn * dy_in_m
     for gid in _WORKER_SLOT_WALL_GIDS:
         cell.model.geom_friction[gid, 0] = float(slot_mu)
         cell.model.geom_solref[gid, 0] = float(solref_timeconst)
@@ -347,6 +390,7 @@ def evaluate_insertion_episode(
     floor_dz_mm: float = 0.0,
     slot_mu: float = 0.12,
     solref_tc: float = 0.0012,
+    narrow_y_mm: float = 0.0,
     delay_ms: float = 40.0,
     servo_tau_s: float = 0.0,
     ft_rate_hz: float = 0.0,
@@ -359,7 +403,7 @@ def evaluate_insertion_episode(
     """Run one complete 444.6 mm rigid-aluminum slot insertion rollout under specified DR + real-lag scenario."""
     cell = cell_override if cell_override is not None else _get_worker_cell()
     if cell_override is None:
-        _apply_dr_in_place(cell, floor_dz_mm=floor_dz_mm, slot_mu=slot_mu, solref_timeconst=solref_tc)
+        _apply_dr_in_place(cell, floor_dz_mm=floor_dz_mm, slot_mu=slot_mu, solref_timeconst=solref_tc, narrow_y_mm=narrow_y_mm)
     cell.reset()
 
     s_pos_true = cell.slot_origin_xyz.copy()
@@ -503,7 +547,7 @@ def evaluate_insertion_episode(
             feed_throttle=feed_throttle_now,
         )
         max_rim_attempts = max(max_rim_attempts, int(out.rim_search_attempts))
-        action_hist.append((*out.damping_scales_xy_z_ry_rx_rz, out.feed_scale))
+        action_hist.append((*out.damping_scales_x_y_z_ry_rx_rz, out.feed_scale))
         if out.aborted:
             aborted = True
             abort_reason = out.abort_reason
@@ -568,7 +612,7 @@ def evaluate_insertion_episode(
 
     success = bool(seated and bot_err_mm <= 2.0 and tilt_deg <= 1.5 and peak_fz <= params.abort_force_n + 3.0)
     sim_s = steps * ctrl_dt
-    act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 6))
+    act_arr = np.asarray(action_hist, dtype=float) if action_hist else np.ones((1, 7))
     act_jerk = float(np.mean(np.abs(np.diff(act_arr, axis=0)))) if len(act_arr) > 1 else 0.0
 
     # C_RL_v5.1 survival-first balanced reward:
@@ -610,6 +654,8 @@ def evaluate_insertion_episode(
         "end_roll_err_deg": round(end_roll_err_deg, 3),
         "mean_deep_roll_err_deg": round(mean_deep_roll_err_deg, 3),
         "rim_search_attempts": int(max_rim_attempts),
+        "in_slot_y_center_steps": int(getattr(ctrl, "_inslot_y_steps_count", 0)),
+        "straighten_y_center_steps": int(getattr(ctrl, "_str_y_steps_count", 0)),
         "peak_fx_n": round(peak_fx, 2),
         "peak_fz_n": round(peak_fz, 2),
         "peak_fy_n": round(peak_fy, 2),
@@ -649,6 +695,7 @@ def _eval_candidate_batch(args) -> tuple[int, float, float, float]:
             floor_dz_mm=sc["floor_dz_mm"],
             slot_mu=sc["slot_mu"],
             solref_tc=sc["solref_tc"],
+            narrow_y_mm=sc.get("narrow_y_mm", 0.0),
             delay_ms=sc["delay_ms"],
             servo_tau_s=sc.get("servo_tau_s", 0.0),
             ft_rate_hz=sc.get("ft_rate_hz", 0.0),
@@ -675,6 +722,7 @@ def _eval_single_star(args) -> dict[str, Any]:
         floor_dz_mm=sc["floor_dz_mm"],
         slot_mu=sc["slot_mu"],
         solref_tc=sc["solref_tc"],
+        narrow_y_mm=sc.get("narrow_y_mm", 0.0),
         delay_ms=sc["delay_ms"],
         servo_tau_s=sc.get("servo_tau_s", 0.0),
         ft_rate_hz=sc.get("ft_rate_hz", 0.0),
@@ -700,6 +748,7 @@ def _eval_b_params_batch(args) -> tuple[int, float, float, float, float, int]:
             floor_dz_mm=sc["floor_dz_mm"],
             slot_mu=sc["slot_mu"],
             solref_tc=sc["solref_tc"],
+            narrow_y_mm=sc.get("narrow_y_mm", 0.0),
             delay_ms=sc["delay_ms"],
             servo_tau_s=sc.get("servo_tau_s", 0.0),
             ft_rate_hz=sc.get("ft_rate_hz", 0.0),
@@ -719,6 +768,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
     phase2 = gen >= int(total_gens * 0.40)
     scenarios: list[dict[str, Any]] = []
     for bi in range(batch_size):
+        narrow_y = 0.0
         tid = 50000 + seed_tag * 10000 + gen * 32 + bi
         mode = bi % 5
         if not phase2:
@@ -820,17 +870,21 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 tau_s = float(rng.choice([0.18, 0.22]))
                 ft_hz = float(rng.choice([32.0, 50.0]))
             else:
-                dx = float(rng.uniform(-4.2, 4.2))
-                dy = float(rng.uniform(-3.5, 3.5))
-                dyaw = float(rng.uniform(-1.2, 1.2))
-                dpitch = float(rng.uniform(-2.0, 2.0))
-                droll = float(rng.uniform(-1.2, 1.2))
-                fdz = float(rng.uniform(-4.0, 4.0))
-                mu = float(rng.uniform(0.14, 0.30))
-                solref = float(rng.uniform(0.0010, 0.0018))
-                delay = float(rng.choice([40.0, 60.0, 60.0]))
-                tau_s = float(rng.choice([0.0, 0.18, 0.25]))
-                ft_hz = float(rng.choice([0.0, 32.0, 50.0, 100.0]))
+                # Mode 4 (2026-12-25 real-trace anchored): tight 1.3-1.8 mm side clearance + unilateral eccentric Y
+                # progressive binding & straighten side-wall pinch (mirrors real 203431 / 171638 / 183142 / 114948 logs!)
+                sign_y = 1.0 if ((bi + gen) % 2 == 0) else -1.0
+                dx = float(rng.uniform(-3.0, 3.0))
+                dy = float(sign_y * rng.uniform(1.8, 3.4))
+                dyaw = float(sign_y * rng.uniform(0.55, 1.25))
+                dpitch = float(rng.uniform(-1.3, 1.3))
+                droll = float(rng.uniform(-1.0, 1.0))
+                fdz = float(rng.uniform(-3.5, 3.5))
+                mu = float(rng.uniform(0.26, 0.38))
+                solref = float(rng.uniform(0.0010, 0.0016))
+                delay = float(rng.choice([40.0, 60.0]))
+                tau_s = float(rng.uniform(0.18, 0.26))
+                ft_hz = float(rng.choice([32.0, 50.0]))
+                narrow_y = float(rng.uniform(0.9, 1.4))
         scenarios.append(
             {
                 "trial_id": tid,
@@ -842,6 +896,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 "floor_dz_mm": fdz,
                 "slot_mu": mu,
                 "solref_tc": solref,
+                "narrow_y_mm": narrow_y,
                 "delay_ms": delay,
                 "servo_tau_s": tau_s,
                 "ft_rate_hz": ft_hz,
@@ -972,6 +1027,31 @@ def build_heldout_suites(
     return std_suite, ood_suite, wide_suite, reallag_suite, rim_roll_suite
 
 
+def build_eccentric_y_binding_suite(eval_trials: int = 30) -> list[dict[str, Any]]:
+    """6th held-out paired CRN suite anchored to real traces (203431/171638/183142/114948):
+    tight 1.3-1.8 mm side clearance + unilateral in-slot Y eccentricity (1.8..3.4 mm) + high wall friction (0.26..0.38) + real lag."""
+    rng_ey = np.random.default_rng(20261225)
+    suite: list[dict[str, Any]] = []
+    for i in range(eval_trials):
+        sign_y = 1.0 if (i % 2 == 0) else -1.0
+        suite.append({
+            "trial_id": 6000 + i,
+            "dx_mm": float(rng_ey.uniform(-3.0, 3.0)),
+            "dy_mm": float(sign_y * rng_ey.uniform(1.8, 3.4)),
+            "dyaw_deg": float(sign_y * rng_ey.uniform(0.55, 1.25)),
+            "dpitch_deg": float(rng_ey.uniform(-1.2, 1.2)),
+            "droll_deg": float(rng_ey.uniform(-1.0, 1.0)),
+            "floor_dz_mm": float(rng_ey.uniform(-3.0, 3.0)),
+            "slot_mu": float(rng_ey.uniform(0.26, 0.38)),
+            "solref_tc": 0.0012,
+            "narrow_y_mm": float(rng_ey.uniform(0.9, 1.4)),
+            "delay_ms": float(rng_ey.choice([40.0, 60.0])),
+            "servo_tau_s": float(rng_ey.uniform(0.18, 0.26)),
+            "ft_rate_hz": float(rng_ey.choice([32.0, 50.0])),
+        })
+    return suite
+
+
 def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
     succ = sum(1 for r in rows if r["success"])
     return {
@@ -987,6 +1067,10 @@ def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_deep_roll_err_deg": round(float(np.mean([r.get("mean_deep_roll_err_deg", 0.0) for r in rows])), 3),
         "mean_rim_search_attempts": round(float(np.mean([r.get("rim_search_attempts", 0) for r in rows])), 2),
         "rim_search_triggered_count": int(sum(1 for r in rows if r.get("rim_search_attempts", 0) > 0)),
+        "mean_in_slot_y_steps": round(float(np.mean([r.get("in_slot_y_center_steps", 0) for r in rows])), 2),
+        "in_slot_y_triggered_count": int(sum(1 for r in rows if r.get("in_slot_y_center_steps", 0) > 0)),
+        "mean_straighten_y_steps": round(float(np.mean([r.get("straighten_y_center_steps", 0) for r in rows])), 2),
+        "straighten_y_triggered_count": int(sum(1 for r in rows if r.get("straighten_y_center_steps", 0) > 0)),
         "mean_peak_fx_n": round(float(np.mean([r.get("peak_fx_n", 0.0) for r in rows])), 2),
         "mean_peak_fz_n": round(float(np.mean([r["peak_fz_n"] for r in rows])), 2),
         "max_peak_fz_n": round(float(np.max([r["peak_fz_n"] for r in rows])), 2),
@@ -1051,9 +1135,10 @@ def _train_single_seed(
 
     if init_weights is not None:
         mu = np.asarray(init_weights, dtype=float).copy()
-        sigma_base = np.full(dim, 0.06, dtype=float)
-        sigma_base[n_hid_end:] = 0.16
-        lr = 0.035
+        # Surgical warm-start fine-tuning (v5.1 -> v6 decoupled X/Y): gentle sigma preserves 99%+ safety while unlocking alpha_x != alpha_y!
+        sigma_base = np.full(dim, 0.030, dtype=float)
+        sigma_base[n_hid_end:] = 0.085
+        lr = 0.022
         init_r, init_succ, init_fz = _eval_val_parallel(pool, mu, val_scenarios, True)
         if init_r >= base_val_r:
             best_w = mu.copy()
@@ -1061,9 +1146,6 @@ def _train_single_seed(
         else:
             best_w = np.zeros(dim, dtype=float)
             best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
-        # Re-center search around neutral/fast beta_v & positive alpha_rz while keeping strict elitism on best_w
-        mu[-1] = max(float(mu[-1]), 0.05)
-        mu[-2] = max(float(mu[-2]), 0.05)
     else:
         # Identity-centered Xavier initialization:
         # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
@@ -1124,10 +1206,11 @@ def _train_single_seed(
         anneal = 0.35 + 0.65 * (1.0 - gen / max(1, generations))
         sigma = sigma_base * anneal
 
-        # Every 5 generations (and final gen), evaluate current mu + top candidate in parallel on fixed validation anchor!
+        # Periodically (and final gen), evaluate current mu + top candidate in parallel on fixed validation anchor!
         val_r_log = None
         val_succ_log = None
-        if (gen + 1) % 5 == 0 or gen == generations - 1:
+        val_every = 3 if init_weights is not None else 5
+        if (gen + 1) % val_every == 0 or gen == generations - 1:
             top_ci = int(np.argmax(rewards))
             for vi, vc in enumerate((mu.copy(), cands[top_ci].copy())):
                 vr, vs, vfz = _eval_val_parallel(pool, vc, val_scenarios, True)
@@ -1192,13 +1275,12 @@ def train_and_evaluate(
     if init_policy_path is not None and init_policy_path.exists():
         init_weights = PassiveMLPAdmittancePolicy.load(init_policy_path).weights.copy()
         print(f"Warm-starting 3-seed RL fine-tuning from {init_policy_path}", flush=True)
-    # Stratified 20-scenario internal validation anchor (strictly disjoint from held-out eval):
-    # 8 Stage-1 nominal/moderate-lag cases (enforcing fast cycle time + low force + 0 Mz flips)
-    # + 12 Stage-2 extreme rim/roll/real-lag stress cases (enforcing harsh survival & roll leveling).
+    # Stratified 24-scenario internal validation anchor (strictly disjoint from held-out eval, 1 exact wave on 24 cores!):
+    # 9 Stage-1 nominal/moderate-lag cases + 15 Stage-2 balanced rim/roll/real-lag/eccentric-Y cases (3 of each Mode 0..4).
     val_rng = np.random.default_rng(999999)
     val_scenarios = (
-        _sample_curriculum_batch(val_rng, 8, 0, generations, 98)
-        + _sample_curriculum_batch(val_rng, 12, generations - 1, generations, 99)
+        _sample_curriculum_batch(val_rng, 9, 0, generations, 98)
+        + _sample_curriculum_batch(val_rng, 15, generations - 1, generations, 99)
     )
 
     seed_runs = []
@@ -1230,9 +1312,10 @@ def train_and_evaluate(
         legacy_p = REPO_ROOT / "runtime" / "sim_mujoco" / "rl_variable_damping_policy.npz"
         policy.save(legacy_p)
 
-        # Strictly disjoint held-out CRN evaluation: 5 suites including Rim-Collision + Roll-Skew (N=30 each)
+        # Strictly disjoint held-out CRN evaluation: 6 suites including Rim+Roll and Eccentric-Y Binding (N=30 each)
         std_suite, ood_suite, wide_suite, reallag_suite, rim_roll_suite = build_heldout_suites(eval_trials=eval_trials)
-        print("\n=== Running Held-Out Paired CRN Evaluation (5 Suites x N=%d) ===" % eval_trials, flush=True)
+        ecc_y_suite = build_eccentric_y_binding_suite(eval_trials=eval_trials)
+        print("\n=== Running Held-Out Paired CRN Evaluation (6 Suites x N=%d) ===" % eval_trials, flush=True)
         std_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in std_suite]))
         std_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in std_suite]))
         ood_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ood_suite]))
@@ -1252,6 +1335,14 @@ def train_and_evaluate(
         rim_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_no_rim_ov}) for sc in rim_roll_suite]))
         rim_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in rim_roll_suite]))
         rim_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in rim_roll_suite]))
+        legacy_frozen_y_ov = {
+            "B_xyz": (820.0, 3200.0, 726.9),
+            "in_slot_y_center_enabled": False,
+            "straighten_y_center_enabled": False,
+        }
+        ecc_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_frozen_y_ov}) for sc in ecc_y_suite]))
+        ecc_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ecc_y_suite]))
+        ecc_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in ecc_y_suite]))
 
     # Aggregate 3-seed learning curves (mean +- std per generation) for Thesis Ch. 5.5
     mean_curve = []
@@ -1282,10 +1373,13 @@ def train_and_evaluate(
     agg_rim_legacy = _aggregate_eval(rim_legacy_b)
     agg_rim_fixed = _aggregate_eval(rim_fixed)
     agg_rim_rl = _aggregate_eval(rim_rl)
+    agg_ecc_legacy = _aggregate_eval(ecc_legacy_b)
+    agg_ecc_fixed = _aggregate_eval(ecc_fixed)
+    agg_ecc_rl = _aggregate_eval(ecc_rl)
 
     total_rollouts = len(seeds) * generations * pop_size * train_batch
     curves_payload = {
-        "policy_type": "PassiveMLPAdmittancePolicy v5.1 (18->16->6, 406 params)",
+        "policy_type": "PassiveMLPAdmittancePolicy v6 (18->16->7, 423 params, decoupled alpha_x/alpha_y)",
         "seeds": list(seeds),
         "generations": generations,
         "pop_size": pop_size,
@@ -1301,8 +1395,8 @@ def train_and_evaluate(
     }
 
     report = {
-        "method": "24-core 3-seed Balanced Rim+Roll+Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v5.1 (Ch. 5.5)",
-        "policy_architecture": "18 -> 16 (tanh) -> 6 (tanh), 406 params -> [alpha_xy, alpha_z, alpha_ry, alpha_rx, alpha_rz, beta_v]",
+        "method": "24-core 3-seed Decoupled-XY Eccentric-Y + Rim+Roll + Real-Lag Curriculum Antithetic-NES Passive MLP Variable Admittance v6 (Ch. 5.5)",
+        "policy_architecture": "18 -> 16 (tanh) -> 7 (tanh), 423 params -> [alpha_x, alpha_y, alpha_z, alpha_ry, alpha_rx, alpha_rz, beta_v]",
         "passivity_constraints": {
             "K_z": 0.0,
             "alpha_bounds": [PassiveMLPAdmittancePolicy.ALPHA_MIN, PassiveMLPAdmittancePolicy.ALPHA_MAX],
@@ -1355,6 +1449,14 @@ def train_and_evaluate(
             "trials_B": rim_fixed,
             "trials_C_RL": rim_rl,
         },
+        "eccentric_y_binding_n30": {
+            "legacy_B_frozen_Y_By3200": agg_ecc_legacy,
+            "fixed_B": agg_ecc_fixed,
+            "passive_mlp_C_RL": agg_ecc_rl,
+            "trials_legacy_B": ecc_legacy_b,
+            "trials_B": ecc_fixed,
+            "trials_C_RL": ecc_rl,
+        },
     }
 
     out_dir = REPO_ROOT / "runtime" / "sim_mujoco"
@@ -1384,8 +1486,14 @@ def train_and_evaluate(
     print(
         f"RIM+ROLL (dy+-7mm,droll+-1.5deg,lag) N={eval_trials}: "
         f"legacy_B={agg_rim_legacy['success']}/{agg_rim_legacy['n']} (roll={agg_rim_legacy['mean_end_roll_err_deg']}deg Mx={agg_rim_legacy['mean_peak_mx_nm']}Nm) | "
-        f"B_v4={agg_rim_fixed['success']}/{agg_rim_fixed['n']} (roll={agg_rim_fixed['mean_end_roll_err_deg']}deg Mx={agg_rim_fixed['mean_peak_mx_nm']}Nm Mraw={agg_rim_fixed['mean_peak_m_raw_nm']}Nm) | "
-        f"C_RL_v4={agg_rim_rl['success']}/{agg_rim_rl['n']} (roll={agg_rim_rl['mean_end_roll_err_deg']}deg Mx={agg_rim_rl['mean_peak_mx_nm']}Nm Mraw={agg_rim_rl['mean_peak_m_raw_nm']}Nm)"
+        f"B_v6={agg_rim_fixed['success']}/{agg_rim_fixed['n']} (roll={agg_rim_fixed['mean_end_roll_err_deg']}deg Mx={agg_rim_fixed['mean_peak_mx_nm']}Nm Mraw={agg_rim_fixed['mean_peak_m_raw_nm']}Nm) | "
+        f"C_RL_v6={agg_rim_rl['success']}/{agg_rim_rl['n']} (roll={agg_rim_rl['mean_end_roll_err_deg']}deg Mx={agg_rim_rl['mean_peak_mx_nm']}Nm Mraw={agg_rim_rl['mean_peak_m_raw_nm']}Nm)"
+    )
+    print(
+        f"ECCENTRIC-Y BINDING (dy+-1.7..3.1mm,mu=0.24..0.35,lag) N={eval_trials}: "
+        f"legacy_frozenY={agg_ecc_legacy['success']}/{agg_ecc_legacy['n']} (Fy={agg_ecc_legacy['mean_peak_fy_n']}N My={agg_ecc_legacy['mean_peak_my_nm']}Nm Mraw={agg_ecc_legacy['mean_peak_m_raw_nm']}Nm) | "
+        f"B_v6={agg_ecc_fixed['success']}/{agg_ecc_fixed['n']} (Fy={agg_ecc_fixed['mean_peak_fy_n']}N My={agg_ecc_fixed['mean_peak_my_nm']}Nm Mraw={agg_ecc_fixed['mean_peak_m_raw_nm']}Nm) | "
+        f"C_RL_v6={agg_ecc_rl['success']}/{agg_ecc_rl['n']} (Fy={agg_ecc_rl['mean_peak_fy_n']}N My={agg_ecc_rl['mean_peak_my_nm']}Nm Mraw={agg_ecc_rl['mean_peak_m_raw_nm']}Nm)"
     )
     return report
 

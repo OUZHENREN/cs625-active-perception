@@ -1140,9 +1140,20 @@ struct PivotAdmittanceConfig {
   double rim_search_max_x_m = 0.010;
   double rim_search_max_y_m = 0.008;
   int rim_search_max_attempts = 4;
-  double bottom_level_mx_threshold_nm = 3.5;
-  double bottom_level_mx_release_nm = 3.0;
+  double bottom_level_mx_threshold_nm = 2.5;
+  double bottom_level_mx_release_nm = 2.0;
   double bottom_level_max_s = 2.0;
+  bool in_slot_y_center_enabled = true;
+  double in_slot_y_center_step_m = 0.0005;
+  double in_slot_y_center_max_m = 0.0020;
+  double in_slot_y_center_min_depth_m = 0.140;
+  double in_slot_y_center_fy_trigger_n = 3.5;
+  double in_slot_y_center_fz_trigger_n = 8.5;
+  double in_slot_y_center_m_trigger_nm = 2.2;
+  bool straighten_y_center_enabled = true;
+  double straighten_y_center_max_m = 0.0020;
+  double straighten_y_center_m_trigger_nm = 2.0;
+  double straighten_duration_s = 2.20;
   double bottom_fz_trigger_n = 13.0;
   double bottom_depth_min_m = 0.432;
   double max_search_depth_m = 0.4536;
@@ -1254,6 +1265,21 @@ class PivotAdmittanceCore {
                                     double alpha_rz,
                                     double beta_feed = 1.0,
                                     double feed_throttle = 1.0) {
+    return step_multi7(ext_wrench_sensor, R_world_sensor, dt,
+                       alpha_xy, alpha_xy, alpha_z, alpha_ry, alpha_rx, alpha_rz, beta_feed, feed_throttle);
+  }
+
+  PivotAdmittanceOutput step_multi7(const Vec6& ext_wrench_sensor,
+                                    const Mat3& R_world_sensor,
+                                    double dt,
+                                    double alpha_x,
+                                    double alpha_y,
+                                    double alpha_z,
+                                    double alpha_ry,
+                                    double alpha_rx,
+                                    double alpha_rz,
+                                    double beta_feed = 1.0,
+                                    double feed_throttle = 1.0) {
     const Vec6 w_piv = transport_wrench_to_pivot(ext_wrench_sensor);
     const Vec3 f_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.head<3>());
     const Vec3 m_slot = slot_rot_.transpose() * (R_world_sensor * w_piv.tail<3>());
@@ -1283,7 +1309,8 @@ class PivotAdmittanceCore {
       return out;
     }
 
-    const double a_xy = std::clamp(alpha_xy, 0.35, 3.00);
+    const double a_x = std::clamp(alpha_x, 0.35, 3.00);
+    const double a_y = std::clamp(alpha_y, 0.35, 3.00);
     const double a_z = std::clamp(alpha_z, 0.35, 3.00);
     const double a_ry = std::clamp(alpha_ry, 0.35, 3.00);
     const double a_rx = std::clamp(alpha_rx, 0.35, 3.00);
@@ -1302,18 +1329,37 @@ class PivotAdmittanceCore {
       v_ry_ = 0.0;
       v_rz_ = 0.0;
       e_rx_ = pre_rim_e_rx_;
-    } else if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+    } else if (state_ == ContactState::SEATED) {
       v_xyz_.x() = 0.0;
       v_xyz_.y() = 0.0;
+    } else if (state_ == ContactState::STRAIGHTEN) {
+      if (!str_y_anchor_set_) {
+        str_y_anchor_m_ = e_xyz_.y();
+        str_y_anchor_set_ = true;
+      }
+      const double fn_x = deadband(f_slot.x(), 4.0);
+      const double bx_e = cfg_.B_xyz.x() * a_x;
+      const double by_e = cfg_.B_xyz.y() * a_y;
+      v_xyz_.x() = std::clamp((v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (3.5 * bx_e / cfg_.M_xyz.x()) * dt), -0.006, 0.006);
+      e_xyz_.x() = std::clamp(e_xyz_.x() + v_xyz_.x() * dt, -cfg_.max_corr_x_neg_m, cfg_.max_corr_x_m);
+      if (cfg_.straighten_y_center_enabled) {
+        const double fn_y = deadband(f_slot.y(), 2.5);
+        v_xyz_.y() = std::clamp((v_xyz_.y() + (fn_y / cfg_.M_xyz.y()) * dt) / (1.0 + (2.0 * by_e / cfg_.M_xyz.y()) * dt), -0.004, 0.004);
+        const double y_lo = std::max(-cfg_.max_corr_y_m, str_y_anchor_m_ - cfg_.straighten_y_center_max_m);
+        const double y_hi = std::min(cfg_.max_corr_y_m, str_y_anchor_m_ + cfg_.straighten_y_center_max_m);
+        e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, y_lo, y_hi);
+      } else {
+        v_xyz_.y() = 0.0;
+      }
     } else {
       const double fn_x = blend * fx - cfg_.K_xyz.x() * e_xyz_.x();
       double fn_y = blend * fy - cfg_.K_xyz.y() * e_xyz_.y();
       if (cfg_.rim_search_enabled && depth_m_ >= 0.360 && depth_m_ < cfg_.bottom_depth_min_m &&
-          f_slot.z() > 9.0 && std::abs(m_slot.x()) > 1.2) {
-        fn_y += -std::copysign(std::min(0.75 * f_slot.z(), 16.0), m_slot.x());
+          f_slot.z() > 9.0 && std::abs(m_slot.x()) > 1.8 && std::abs(f_slot.y()) < 12.0) {
+        fn_y += -std::copysign(std::min(0.45 * f_slot.z(), 10.0), m_slot.x());
       }
-      const double bx_e = cfg_.B_xyz.x() * a_xy;
-      const double by_e = cfg_.B_xyz.y() * a_xy;
+      const double bx_e = cfg_.B_xyz.x() * a_x;
+      const double by_e = cfg_.B_xyz.y() * a_y;
       v_xyz_.x() = (v_xyz_.x() + (fn_x / cfg_.M_xyz.x()) * dt) / (1.0 + (bx_e / cfg_.M_xyz.x()) * dt);
       v_xyz_.y() = (v_xyz_.y() + (fn_y / cfg_.M_xyz.y()) * dt) / (1.0 + (by_e / cfg_.M_xyz.y()) * dt);
       v_xyz_.x() = std::clamp(v_xyz_.x(), -0.05, 0.05);
@@ -1499,6 +1545,83 @@ class PivotAdmittanceCore {
           const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
           double feed = std::clamp(feed_throttle, 0.0, 1.0) * base_feed * std::max(0.05, 1.0 - f_res / denom);
           if (fz_up > 20.0 && depth_m_ < cfg_.bottom_depth_min_m) feed = -0.003;
+
+          // Mechanism 1 (2026-12-25): In-slot Y-eccentricity 1-2 mm micro-centering
+          inslot_y_cooldown_s_ = std::max(0.0, inslot_y_cooldown_s_ - dt);
+          if (cfg_.in_slot_y_center_enabled &&
+              depth_m_ >= cfg_.in_slot_y_center_min_depth_m &&
+              depth_m_ < std::min(0.360, cfg_.bottom_depth_min_m)) {
+            const double drag_metric = std::max(0.0, fz_up) + 2.5 * std::abs(m_slot.y()) + 2.0 * std::abs(m_slot.z());
+            if (std::abs(inslot_y_shift_rem_m_) > 1e-6) {
+              if (std::abs(f_slot.y()) > 14.0 || std::abs(m_slot.x()) > 3.5) {
+                inslot_y_shift_rem_m_ = 0.0;
+                inslot_y_probe_active_ = false;
+              } else {
+                const double sy = std::clamp(inslot_y_shift_rem_m_, -0.006 * dt, 0.006 * dt);
+                e_xyz_.y() = std::clamp(e_xyz_.y() + sy, -cfg_.max_corr_y_m, cfg_.max_corr_y_m);
+                inslot_y_cum_m_ += sy;
+                inslot_y_shift_rem_m_ -= sy;
+                feed = (fz_up > 14.0) ? -0.0020 : 0.0;
+                if (std::abs(inslot_y_shift_rem_m_) <= 1e-6 && inslot_y_probe_active_) {
+                  inslot_y_probe_wait_ = 4;
+                }
+              }
+            } else if (inslot_y_probe_active_ && inslot_y_probe_wait_ > 0) {
+              --inslot_y_probe_wait_;
+              feed = 0.0;
+              if (inslot_y_probe_wait_ == 0) {
+                inslot_y_probe_active_ = false;
+                if (drag_metric > 0.85 * inslot_y_probe_base_metric_) {
+                  const double rev = -2.0 * inslot_y_probe_dir_ * cfg_.in_slot_y_center_step_m;
+                  const double tgt = std::clamp(inslot_y_cum_m_ + rev, -cfg_.in_slot_y_center_max_m, cfg_.in_slot_y_center_max_m);
+                  inslot_y_shift_rem_m_ = tgt - inslot_y_cum_m_;
+                  ++inslot_y_steps_count_;
+                }
+                inslot_y_cooldown_s_ = 0.25;
+              }
+            } else {
+              const bool drag_high = (fz_up >= cfg_.in_slot_y_center_fz_trigger_n) ||
+                                     (std::abs(m_slot.y()) >= cfg_.in_slot_y_center_m_trigger_nm) ||
+                                     (std::abs(m_slot.z()) >= cfg_.in_slot_y_center_m_trigger_nm);
+              const bool lat_asym = (std::abs(f_slot.y()) >= cfg_.in_slot_y_center_fy_trigger_n) ||
+                                    (std::abs(m_slot.x()) >= 1.8) ||
+                                    (std::abs(m_slot.z()) >= 1.6);
+              const bool not_roll_or_hard_fy = (std::abs(f_slot.y()) <= 9.0) && (std::abs(m_slot.x()) <= 2.2);
+              if (not_roll_or_hard_fy &&
+                  inslot_y_cooldown_s_ <= 1e-6 &&
+                  std::abs(inslot_y_cum_m_) < cfg_.in_slot_y_center_max_m - 1e-5 &&
+                  ((drag_high && lat_asym) || (fz_up >= 12.0 && std::abs(m_slot.y()) >= 1.5))) {
+                if (++inslot_y_hold_ >= 3) {
+                  inslot_y_hold_ = 0;
+                  double dy_cmd = 0.0;
+                  if (std::abs(f_slot.y()) >= 2.5) {
+                    dy_cmd = std::copysign(cfg_.in_slot_y_center_step_m, f_slot.y());
+                    inslot_y_probe_active_ = false;
+                  } else if (std::abs(m_slot.z()) >= 0.6) {
+                    dy_cmd = -std::copysign(cfg_.in_slot_y_center_step_m, m_slot.z());
+                    inslot_y_probe_active_ = false;
+                  } else if (std::abs(m_slot.x()) >= 1.2) {
+                    dy_cmd = -std::copysign(cfg_.in_slot_y_center_step_m, m_slot.x());
+                    inslot_y_probe_active_ = false;
+                  } else {
+                    inslot_y_probe_dir_ = (inslot_y_steps_count_ % 2 == 0) ? 1.0 : -1.0;
+                    dy_cmd = inslot_y_probe_dir_ * cfg_.in_slot_y_center_step_m;
+                    inslot_y_probe_active_ = true;
+                    inslot_y_probe_base_metric_ = drag_metric;
+                  }
+                  const double tgt = std::clamp(inslot_y_cum_m_ + dy_cmd, -cfg_.in_slot_y_center_max_m, cfg_.in_slot_y_center_max_m);
+                  if (std::abs(tgt - inslot_y_cum_m_) > 1e-5) {
+                    inslot_y_shift_rem_m_ = tgt - inslot_y_cum_m_;
+                    ++inslot_y_steps_count_;
+                    inslot_y_cooldown_s_ = 0.22;
+                    feed = 0.0;
+                  }
+                }
+              } else {
+                inslot_y_hold_ = 0;
+              }
+            }
+          }
           depth_m_ = std::clamp(depth_m_ + feed * dt, 0.0, cfg_.max_search_depth_m);
         }
         const double max_allowed_tilt = (depth_m_ < cfg_.bottom_depth_min_m) ? -6.5 : 1.5;
@@ -1526,20 +1649,96 @@ class PivotAdmittanceCore {
       }
     } else if (state_ == ContactState::STRAIGHTEN) {
       step_axial_relief();
-      if (straighten_progress_ < 1.0) {
-        double rate = 1.0 / 2.20;
-        if (std::abs(my) > 6.0 || fz_up > 22.0) rate *= 0.45;
+      if (!str_y_anchor_set_) {
+        str_y_anchor_m_ = e_xyz_.y();
+        str_y_anchor_set_ = true;
+      }
+      str_y_cooldown_s_ = std::max(0.0, str_y_cooldown_s_ - dt);
+      bool pause_rot_for_y = false;
+      if (cfg_.straighten_y_center_enabled && straighten_progress_ < 0.98) {
+        const double y_lo = std::max(-cfg_.max_corr_y_m, str_y_anchor_m_ - cfg_.straighten_y_center_max_m);
+        const double y_hi = std::min(cfg_.max_corr_y_m, str_y_anchor_m_ + cfg_.straighten_y_center_max_m);
+        const double bind_metric = std::abs(m_slot.y()) + 0.6 * std::abs(m_slot.x()) + 0.6 * std::abs(m_slot.z()) + 0.15 * std::abs(f_slot.y());
+        if (std::abs(str_y_shift_rem_m_) > 1e-6) {
+          const double sy = std::clamp(str_y_shift_rem_m_, -0.005 * dt, 0.005 * dt);
+          e_xyz_.y() = std::clamp(e_xyz_.y() + sy, y_lo, y_hi);
+          str_y_shift_rem_m_ -= sy;
+          pause_rot_for_y = true;
+          if (std::abs(str_y_shift_rem_m_) <= 1e-6 && str_y_probe_active_) {
+            str_y_probe_wait_ = 4;
+          }
+        } else if (str_y_probe_active_ && str_y_probe_wait_ > 0) {
+          --str_y_probe_wait_;
+          pause_rot_for_y = true;
+          if (str_y_probe_wait_ == 0) {
+            str_y_probe_active_ = false;
+            if (bind_metric > 0.80 * str_y_probe_base_metric_) {
+              const double rev = -2.0 * str_y_probe_dir_ * cfg_.in_slot_y_center_step_m;
+              const double tgt_y = std::clamp(e_xyz_.y() + rev, y_lo, y_hi);
+              str_y_shift_rem_m_ = tgt_y - e_xyz_.y();
+              ++str_y_steps_count_;
+            }
+            str_y_cooldown_s_ = 0.25;
+          }
+        } else {
+          const bool not_back_flush = std::abs(f_slot.x()) < 14.0;
+          const bool str_bind = not_back_flush && (
+              std::abs(m_slot.y()) >= cfg_.straighten_y_center_m_trigger_nm ||
+              std::abs(m_slot.x()) >= 2.5 ||
+              std::abs(m_slot.z()) >= 2.0 ||
+              std::abs(f_slot.y()) >= 4.0);
+          const double y_used = std::abs(e_xyz_.y() - str_y_anchor_m_);
+          if (str_bind && str_y_cooldown_s_ <= 1e-6 && y_used < cfg_.straighten_y_center_max_m - 1e-5) {
+            double dy_cmd = 0.0;
+            if (std::abs(f_slot.y()) >= 2.5) {
+              dy_cmd = std::copysign(cfg_.in_slot_y_center_step_m, f_slot.y());
+              str_y_probe_active_ = false;
+            } else if (std::abs(m_slot.z()) >= 0.6) {
+              dy_cmd = -std::copysign(cfg_.in_slot_y_center_step_m, m_slot.z());
+              str_y_probe_active_ = false;
+            } else if (std::abs(m_slot.x()) >= 1.2) {
+              dy_cmd = -std::copysign(cfg_.in_slot_y_center_step_m, m_slot.x());
+              str_y_probe_active_ = false;
+            } else {
+              str_y_probe_dir_ = (str_y_steps_count_ % 2 == 0) ? 1.0 : -1.0;
+              dy_cmd = str_y_probe_dir_ * cfg_.in_slot_y_center_step_m;
+              str_y_probe_active_ = true;
+              str_y_probe_base_metric_ = bind_metric;
+            }
+            const double tgt_y = std::clamp(e_xyz_.y() + dy_cmd, y_lo, y_hi);
+            if (std::abs(tgt_y - e_xyz_.y()) > 1e-5) {
+              str_y_shift_rem_m_ = tgt_y - e_xyz_.y();
+              ++str_y_steps_count_;
+              str_y_cooldown_s_ = 0.25;
+              pause_rot_for_y = true;
+            }
+          }
+        }
+      }
+
+      const bool back_wall_flush =
+          (straighten_progress_ >= 0.78 &&
+           ((std::abs(tilt_deg_) <= 1.2 &&
+             (std::abs(f_slot.x()) >= 16.0 || (std::abs(f_slot.x()) >= 10.0 && std::abs(m_slot.y()) >= 4.5))) ||
+            (std::abs(tilt_deg_) <= 2.0 && std::abs(f_slot.x()) >= 22.0)));
+      back_flush_steps_ = back_wall_flush ? (back_flush_steps_ + 1) : 0;
+
+      if (straighten_progress_ < 1.0 && back_flush_steps_ < 4) {
+        double rate = pause_rot_for_y ? 0.0 : (1.0 / std::max(1.0, cfg_.straighten_duration_s)) * std::clamp(b_feed, 0.65, 1.25);
+        if (!pause_rot_for_y && (std::abs(my) > 4.0 || std::abs(m_slot.x()) > 4.5 || std::abs(f_slot.x()) > 12.0 || std::abs(f_slot.y()) > 12.0 || fz_up > 22.0)) {
+          rate *= 0.35;
+        }
         straighten_progress_ = std::min(1.0, straighten_progress_ + rate * dt);
         const double s = straighten_progress_;
         const double eased = s * s * (3.0 - 2.0 * s);
         tilt_deg_ = (1.0 - eased) * tilt_at_straighten_start_;
       } else {
-        tilt_deg_ = 0.0;
+        if (back_flush_steps_ < 4) tilt_deg_ = 0.0;
         ++flat_settle_steps_;
-        if (fz_up < 5.0 && flat_settle_steps_ < 25) {
+        if (fz_up < 5.0 && flat_settle_steps_ < 25 && back_flush_steps_ < 4) {
           e_xyz_.z() = std::clamp(e_xyz_.z() - 0.005 * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
         }
-        if (fz_up >= 5.0 || flat_settle_steps_ >= 25) {
+        if (fz_up >= 5.0 || flat_settle_steps_ >= 25 || back_flush_steps_ >= 4) {
           v_xyz_.setZero();
           v_ry_ = 0.0;
           state_ = ContactState::SEATED;
@@ -1685,8 +1884,27 @@ class PivotAdmittanceCore {
   double bottom_level_elapsed_s_ = 0.0;
   bool was_unlevel_bottom_ = false;
   int flat_settle_steps_ = 0;
+  int back_flush_steps_ = 0;
   double straighten_progress_ = 0.0;
   double tilt_at_straighten_start_ = -10.0;
+  double inslot_y_cum_m_ = 0.0;
+  int inslot_y_hold_ = 0;
+  double inslot_y_cooldown_s_ = 0.0;
+  double inslot_y_shift_rem_m_ = 0.0;
+  int inslot_y_steps_count_ = 0;
+  bool inslot_y_probe_active_ = false;
+  double inslot_y_probe_dir_ = 1.0;
+  double inslot_y_probe_base_metric_ = 0.0;
+  int inslot_y_probe_wait_ = 0;
+  double str_y_anchor_m_ = 0.0;
+  bool str_y_anchor_set_ = false;
+  double str_y_shift_rem_m_ = 0.0;
+  double str_y_cooldown_s_ = 0.0;
+  int str_y_steps_count_ = 0;
+  bool str_y_probe_active_ = false;
+  double str_y_probe_dir_ = 1.0;
+  double str_y_probe_base_metric_ = 0.0;
+  int str_y_probe_wait_ = 0;
   int rim_hit_hold_ = 0;
   int rim_search_attempts_ = 0;
   int rim_substate_ = 0;
@@ -1701,7 +1919,8 @@ class PivotAdmittanceCore {
 };
 
 // ---------------------------------------------------------------------------
-// Passive 406-param MLP Variable-Damping Policy (18 -> 16 tanh -> 6 tanh)
+// Passive 423-param MLP Variable-Damping Policy v6 (18 -> 16 tanh -> 7 tanh)
+// Decouples alpha_x and alpha_y! Auto-lifts legacy 406-param v4/v5.1 JSONs.
 // Bit-identical to sim_mujoco/rl_variable_damping.py:PassiveMLPAdmittancePolicy
 // Enforces Kronander & Billard (2016) passivity: alpha in [0.35, 3.00], |da/dt| <= 4.0/s
 // ---------------------------------------------------------------------------
@@ -1709,8 +1928,9 @@ class PassiveMlpPolicy {
  public:
   static constexpr int kInDim = 18;
   static constexpr int kHidDim = 16;
-  static constexpr int kOutDim = 6;
-  static constexpr int kParamDim = kHidDim * kInDim + kHidDim + kOutDim * kHidDim + kOutDim;  // 406
+  static constexpr int kOutDim = 7;
+  static constexpr int kLegacyV4ParamDim = kHidDim * kInDim + kHidDim + 6 * kHidDim + 6;  // 406
+  static constexpr int kParamDim = kHidDim * kInDim + kHidDim + kOutDim * kHidDim + kOutDim;  // 423
   static constexpr double kAlphaMin = 0.35;
   static constexpr double kAlphaMax = 3.00;
   static constexpr double kBetaMin = 0.35;
@@ -1728,11 +1948,39 @@ class PassiveMlpPolicy {
   }
 
   bool set_weights(const std::vector<double>& w) {
-    if (static_cast<int>(w.size()) != kParamDim) return false;
-    for (int i = 0; i < kParamDim; ++i) weights_[static_cast<size_t>(i)] = w[static_cast<size_t>(i)];
-    loaded_ = true;
-    reset();
-    return true;
+    if (static_cast<int>(w.size()) == kParamDim) {
+      for (int i = 0; i < kParamDim; ++i) weights_[static_cast<size_t>(i)] = w[static_cast<size_t>(i)];
+      loaded_ = true;
+      reset();
+      return true;
+    }
+    if (static_cast<int>(w.size()) == kLegacyV4ParamDim) {
+      // Auto-lift 406-param v4/v5.1 weights by duplicating shared alpha_xy row into alpha_x and alpha_y
+      const int n1 = kHidDim * kInDim;
+      const int n2 = n1 + kHidDim;
+      const int n3_old = n2 + 6 * kHidDim;
+      const int n3_new = n2 + kOutDim * kHidDim;
+      for (int i = 0; i < n2; ++i) weights_[static_cast<size_t>(i)] = w[static_cast<size_t>(i)];
+      // W2[0] -> alpha_x (row 0) & alpha_y (row 1); W2[1..5] -> rows 2..6
+      for (int j = 0; j < kHidDim; ++j) {
+        weights_[static_cast<size_t>(n2 + 0 * kHidDim + j)] = w[static_cast<size_t>(n2 + 0 * kHidDim + j)];
+        weights_[static_cast<size_t>(n2 + 1 * kHidDim + j)] = w[static_cast<size_t>(n2 + 0 * kHidDim + j)];
+      }
+      for (int r = 1; r < 6; ++r) {
+        for (int j = 0; j < kHidDim; ++j) {
+          weights_[static_cast<size_t>(n2 + (r + 1) * kHidDim + j)] = w[static_cast<size_t>(n2 + r * kHidDim + j)];
+        }
+      }
+      weights_[static_cast<size_t>(n3_new + 0)] = w[static_cast<size_t>(n3_old + 0)];
+      weights_[static_cast<size_t>(n3_new + 1)] = w[static_cast<size_t>(n3_old + 0)];
+      for (int r = 1; r < 6; ++r) {
+        weights_[static_cast<size_t>(n3_new + r + 1)] = w[static_cast<size_t>(n3_old + r)];
+      }
+      loaded_ = true;
+      reset();
+      return true;
+    }
+    return false;
   }
 
   bool load_json_file(const std::string& path, std::string* err = nullptr) {
@@ -1776,7 +2024,7 @@ class PassiveMlpPolicy {
 
   bool is_loaded() const { return loaded_; }
 
-  std::array<double, 6> step(const std::array<double, 22>& obs, double dt) {
+  std::array<double, 7> step(const std::array<double, 22>& obs, double dt) {
     std::array<double, 22> x{};
     for (int i = 0; i < 22; ++i) x[static_cast<size_t>(i)] = std::clamp(obs[static_cast<size_t>(i)], -5.0, 5.0);
     const double fxy = std::hypot(x[0], x[1]);
@@ -1806,10 +2054,10 @@ class PassiveMlpPolicy {
       }
       raw[static_cast<size_t>(i)] = std::tanh(acc);
     }
-    std::array<double, 6> out{};
+    std::array<double, 7> out{};
     const double dt_s = std::max(dt, 1e-4);
     const double max_da = kMaxRatePerS * dt_s;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
       const double r = raw[static_cast<size_t>(i)];
       double tgt = 1.0 + (r >= 0.0 ? 2.0 * r : 0.65 * r);
       tgt = std::clamp(tgt, kAlphaMin, kAlphaMax);
@@ -1819,17 +2067,17 @@ class PassiveMlpPolicy {
       last_alpha_[static_cast<size_t>(i)] = a;
       out[static_cast<size_t>(i)] = a;
     }
-    const double rb = raw[5];
+    const double rb = raw[6];
     const double b_tgt = std::clamp(1.0 + (rb >= 0.0 ? 0.35 * rb : 0.65 * rb), kBetaMin, kBetaMax);
     const double max_db = 3.0 * dt_s;
     last_beta_ = std::clamp(b_tgt, last_beta_ - max_db, last_beta_ + max_db);
-    out[5] = last_beta_;
+    out[6] = last_beta_;
     return out;
   }
 
  private:
   std::array<double, kParamDim> weights_{};
-  std::array<double, 5> last_alpha_{1.0, 1.0, 1.0, 1.0, 1.0};
+  std::array<double, 6> last_alpha_{1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
   double last_beta_ = 1.0;
   bool loaded_ = false;
 };

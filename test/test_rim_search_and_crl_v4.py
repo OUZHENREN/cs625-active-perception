@@ -98,39 +98,48 @@ def test_crl_v4_406_params_independent_rx_rz_and_legacy_lifts():
     from sim_mujoco.rl_variable_damping import PassiveMLPAdmittancePolicy
 
     p0 = PassiveMLPAdmittancePolicy()
-    assert p0.IN_DIM == 18 and p0.HIDDEN_DIM == 16 and p0.OUT_DIM == 6
-    assert p0.param_dim == 406
+    assert p0.IN_DIM == 18 and p0.HIDDEN_DIM == 16 and p0.OUT_DIM == 7
+    assert p0.param_dim == 423
     obs = np.linspace(-0.7, 0.7, 22)
-    assert p0(obs, dt=0.02) == (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    assert p0(obs, dt=0.02) == (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
 
-    # Random 406-param weights decouple alpha_rx (idx 3) and alpha_rz (idx 4) while enforcing passivity
+    # Random 423-param weights decouple BOTH (alpha_x vs alpha_y) AND (alpha_rx vs alpha_rz) while enforcing passivity
     rng = np.random.default_rng(123)
-    p_rand = PassiveMLPAdmittancePolicy(rng.normal(0.0, 3.0, size=406))
+    p_rand = PassiveMLPAdmittancePolicy(rng.normal(0.0, 3.0, size=423))
     p_rand.reset()
-    prev = (1.0, 1.0, 1.0, 1.0, 1.0)
-    diffs = []
+    prev = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    diffs_rxz = []
+    diffs_xy = []
     for _ in range(40):
-        a_xy, a_z, a_ry, a_rx, a_rz, beta = p_rand(rng.normal(0.0, 2.0, size=22), dt=0.02)
-        for a, pa in zip((a_xy, a_z, a_ry, a_rx, a_rz), prev):
+        a_x, a_y, a_z, a_ry, a_rx, a_rz, beta = p_rand(rng.normal(0.0, 2.0, size=22), dt=0.02)
+        for a, pa in zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev):
             assert p_rand.ALPHA_MIN <= a <= p_rand.ALPHA_MAX
             assert abs(a - pa) / 0.02 <= p_rand.MAX_RATE_PER_S + 1e-6
         assert p_rand.BETA_MIN <= beta <= p_rand.BETA_MAX
-        diffs.append(abs(a_rx - a_rz))
-        prev = (a_xy, a_z, a_ry, a_rx, a_rz)
-    assert max(diffs) > 0.01, "alpha_rx and alpha_rz must be independently modulated in C_RL_v4"
+        diffs_xy.append(abs(a_x - a_y))
+        diffs_rxz.append(abs(a_rx - a_rz))
+        prev = (a_x, a_y, a_z, a_ry, a_rx, a_rz)
+    assert max(diffs_xy) > 0.01, "alpha_x and alpha_y must be independently modulated in C_RL_v6"
+    assert max(diffs_rxz) > 0.01, "alpha_rx and alpha_rz must be independently modulated in C_RL_v6"
 
-    # Backward-compatible lifts from BOTH legacy v2 (308) and v3 (373) checkpoints preserve exact behavior
+    # Backward-compatible lifts from legacy v2 (308), v3 (373), and v4/v5.1 (406) checkpoints preserve exact behavior
     w_v2 = rng.normal(0.0, 0.3, size=308)
     p_l2 = PassiveMLPAdmittancePolicy(w_v2)
-    assert p_l2.weights.shape == (406,)
+    assert p_l2.weights.shape == (423,)
     act2 = p_l2(obs, dt=0.02)
-    assert len(act2) == 6 and abs(act2[3] - act2[4]) < 1e-12
+    assert len(act2) == 7 and abs(act2[0] - act2[1]) < 1e-12 and abs(act2[4] - act2[5]) < 1e-12
 
     w_v3 = rng.normal(0.0, 0.3, size=373)
     p_l3 = PassiveMLPAdmittancePolicy(w_v3)
-    assert p_l3.weights.shape == (406,)
+    assert p_l3.weights.shape == (423,)
     act3 = p_l3(obs, dt=0.02)
-    assert len(act3) == 6 and abs(act3[3] - act3[4]) < 1e-12
+    assert len(act3) == 7 and abs(act3[0] - act3[1]) < 1e-12 and abs(act3[4] - act3[5]) < 1e-12
+
+    w_v4 = rng.normal(0.0, 0.3, size=406)
+    p_l4 = PassiveMLPAdmittancePolicy(w_v4)
+    assert p_l4.weights.shape == (423,)
+    act4 = p_l4(obs, dt=0.02)
+    assert len(act4) == 7 and abs(act4[0] - act4[1]) < 1e-12
 
 
 def test_mujoco_rim_collision_and_roll_leveling_end_to_end():

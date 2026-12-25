@@ -691,15 +691,23 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             ("hand_guide", "hand_guide_report.json"),
             ("digital_twin", "digital_twin_bench.json"),
             ("rl_ablation", "rl_variable_damping_report.json"),
-            ("stress_rim_roll", "stress_rim_roll_20261224.json"),
+            ("stress_rim_roll", "stress_rim_roll_20261225.json"),
             ("recorded_poses", "recorded_poses_report.json"),
         ):
             p = sim_dir / fname
             if not p.is_file() and key in ("rl_ablation", "stress_rim_roll"):
-                for arch in ("thesis_mujoco_benchmarks_20261224", "thesis_mujoco_benchmarks_20261222", "thesis_mujoco_benchmarks_20261221"):
-                    cand = REPO_ROOT / "docs" / "evidence" / arch / fname
-                    if cand.is_file():
-                        p = cand
+                for arch in (
+                    "thesis_mujoco_benchmarks_20261225",
+                    "thesis_mujoco_benchmarks_20261224",
+                    "thesis_mujoco_benchmarks_20261222",
+                    "thesis_mujoco_benchmarks_20261221",
+                ):
+                    for cand_name in (fname, "stress_rim_roll_20261224.json") if key == "stress_rim_roll" else (fname,):
+                        cand = REPO_ROOT / "docs" / "evidence" / arch / cand_name
+                        if cand.is_file():
+                            p = cand
+                            break
+                    if p.is_file():
                         break
             if p.is_file():
                 try:
@@ -717,6 +725,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                             "wide_calib_error_n30",
                             "real_hardware_lag_n30",
                             "rim_collision_and_roll_n30",
+                            "eccentric_y_binding_n30",
                         ):
                             if isinstance(data.get(sub_k), dict):
                                 data[sub_k] = {

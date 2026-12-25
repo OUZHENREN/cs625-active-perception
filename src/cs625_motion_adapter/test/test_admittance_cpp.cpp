@@ -2,7 +2,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
+#include <string>
 #include <vector>
 
 #include "cs625_motion_adapter/admittance_math.hpp"
@@ -15,8 +17,32 @@
     }                                                                                    \
   } while (0)
 
-int main() {
+int main(int argc, char** argv) {
   using namespace cs625;
+
+  // Optional zero-mock JSON parity CLI: --eval-json <path> prints 3 deterministic rollout steps of 7 outputs
+  if (argc >= 3 && std::string(argv[1]) == "--eval-json") {
+    PassiveMlpPolicy pol;
+    std::string perr;
+    if (!pol.load_json_file(argv[2], &perr)) {
+      std::cerr << "[test_admittance_cpp] load_json_file failed: " << perr << "\n";
+      return 2;
+    }
+    std::cout << std::fixed << std::setprecision(10);
+    for (int step = 0; step < 3; ++step) {
+      std::array<double, 22> obs{};
+      for (size_t i = 0; i < 22; ++i) {
+        obs[i] = std::sin(0.37 * static_cast<double>(i + 1) + 0.91 * static_cast<double>(step + 1)) * 0.85;
+      }
+      auto out = pol.step(obs, 0.02);
+      for (size_t k = 0; k < 7; ++k) {
+        if (k > 0) std::cout << ",";
+        std::cout << out[k];
+      }
+      std::cout << "\n";
+    }
+    return 0;
+  }
 
   // 1. Real safety limits + nearest-branch anti-flip transition checks
   RealSafetyLimits lim;
@@ -321,32 +347,73 @@ int main() {
     CS625_REQUIRE(r_done.corr_xyz_m.y() < -0.0015);    // Shifted -2 mm in Y away from +Y rim
     (void)r1;
 
-    // 6e. PassiveMlpPolicy (406 params) zero-init identity, passivity rate limit & feed_throttle check
+    // 6e. PassiveMlpPolicy v6 (423 params, decoupled alpha_x/alpha_y + 406 lift) & feed_throttle check
     PassiveMlpPolicy pol;
     std::array<double, 22> obs{};
     obs[0] = 0.25; obs[1] = -0.15; obs[2] = 0.35; obs[6] = 0.5;
     auto id_out = pol.step(obs, 0.02);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
       CS625_REQUIRE(std::abs(id_out[static_cast<size_t>(i)] - 1.0) < 1e-12);
     }
+    // Verify legacy 406-param v4/v5.1 weights lift cleanly into 423-param v6 with alpha_x == alpha_y
+    std::vector<double> w_old(PassiveMlpPolicy::kLegacyV4ParamDim, 0.25);
+    CS625_REQUIRE(pol.set_weights(w_old));
+    auto lift_out = pol.step(obs, 0.02);
+    CS625_REQUIRE(std::abs(lift_out[0] - lift_out[1]) < 1e-12);
+
     std::vector<double> w(PassiveMlpPolicy::kParamDim, 0.35);
     CS625_REQUIRE(pol.set_weights(w));
     auto prev = pol.step(obs, 0.008);
     obs[2] = 1.5;
     auto next = pol.step(obs, 0.008);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
       CS625_REQUIRE(next[static_cast<size_t>(i)] >= PassiveMlpPolicy::kAlphaMin - 1e-9);
       CS625_REQUIRE(next[static_cast<size_t>(i)] <= PassiveMlpPolicy::kAlphaMax + 1e-9);
       const double rate = std::abs(next[static_cast<size_t>(i)] - prev[static_cast<size_t>(i)]) / 0.008;
       CS625_REQUIRE(rate <= PassiveMlpPolicy::kMaxRatePerS + 1e-6);
     }
-    CS625_REQUIRE(next[5] >= PassiveMlpPolicy::kBetaMin - 1e-9 && next[5] <= PassiveMlpPolicy::kBetaMax + 1e-9);
+    CS625_REQUIRE(next[6] >= PassiveMlpPolicy::kBetaMin - 1e-9 && next[6] <= PassiveMlpPolicy::kBetaMax + 1e-9);
+
+    // 6f. Mechanism 1 & 2: In-slot Y micro-centering + unfrozen STRAIGHTEN Y (203431 pinch fix)
+    {
+      PivotAdmittanceConfig ycfg;
+      ycfg.nominal_feed_m_s = 0.030;
+      PivotAdmittanceCore yctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                                Vec3(1.159, -0.044, 0.310), str_rot, ycfg);
+      // Advance into mid-slot (~200 mm)
+      for (int i = 0; i < 340; ++i) yctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(yctrl.depth_m() >= 0.16);
+      // Apply unilateral +Fy=5N + Fz=11N binding -> must shift Y positively (~+0.5 mm) within +-2 mm budget
+      Vec6 bind_w; bind_w << 0.0, 5.0, 11.0, 0.0, 2.5, 0.0;
+      PivotAdmittanceOutput yo;
+      for (int i = 0; i < 15; ++i) yo = yctrl.step(bind_w, Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(yo.corr_xyz_m.y() > 0.0003 && yo.corr_xyz_m.y() <= 0.0035);
+
+      // Advance to bottom & enter STRAIGHTEN, then inject 203431-like +Fy=5N + My=-2.8 Nm pinch:
+      // STRAIGHTEN must NOT freeze Y and must NOT falsely trigger back_wall_flush when Fx=0!
+      for (int i = 0; i < 500; ++i) {
+        auto o = yctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+        if (o.depth_m >= 0.436) break;
+      }
+      Vec6 floor_w; floor_w << 0.0, 0.0, 16.0, 0.0, 0.0, 0.0;
+      PivotAdmittanceOutput so;
+      for (int i = 0; i < 25; ++i) {
+        so = yctrl.step(floor_w, Mat3::Identity(), 0.02, 1.0);
+        if (so.state == ContactState::STRAIGHTEN) break;
+      }
+      CS625_REQUIRE(so.state == ContactState::STRAIGHTEN);
+      const double y_at_str = so.corr_xyz_m.y();
+      Vec6 pinch_w; pinch_w << 0.0, 5.0, 10.0, 0.0, -3.2, 0.0;
+      for (int i = 0; i < 12; ++i) so = yctrl.step(pinch_w, Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(so.state == ContactState::STRAIGHTEN);
+      CS625_REQUIRE(so.corr_xyz_m.y() > y_at_str + 0.00025);
+    }
 
     PivotAdmittanceCore th_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
                                 Vec3(1.159, -0.044, 0.310), str_rot);
-    auto o_paused = th_ctrl.step_multi6(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1.0, 0.0);
+    auto o_paused = th_ctrl.step_multi7(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1, 1.0, 0.0);
     CS625_REQUIRE(o_paused.depth_m < 1e-9);
-    auto o_half = th_ctrl.step_multi6(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1.0, 0.5);
+    auto o_half = th_ctrl.step_multi7(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1, 1.0, 0.5);
     CS625_REQUIRE(o_half.depth_m > 1e-6);
   }
 

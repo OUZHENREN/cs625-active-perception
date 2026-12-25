@@ -1417,13 +1417,20 @@
         const r = d.rl_ablation.rim_collision_and_roll_n30;
         if (r.legacy_B_no_rim_old_rx) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · 旧 B", r.legacy_B_no_rim_old_rx]);
         if (r.fixed_B) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · 新 B", r.fixed_B]);
-        if (r.passive_mlp_C_RL) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · C_RL_v5", r.passive_mlp_C_RL]);
+        if (r.passive_mlp_C_RL) rows.push(["顶面撞沿+滚转 ±7mm/±1.5° · C_RL_v6", r.passive_mlp_C_RL]);
+      }
+      if (d.rl_ablation.eccentric_y_binding_n30) {
+        const ey = d.rl_ablation.eccentric_y_binding_n30;
+        if (ey.legacy_B_frozen_Y_By3200) rows.push(["槽内偏Y挤阻 1.3-1.8mm · 旧 B(锁Y)", ey.legacy_B_frozen_Y_By3200]);
+        if (ey.fixed_B) rows.push(["槽内偏Y挤阻 1.3-1.8mm · 新 B_v6", ey.fixed_B]);
+        if (ey.passive_mlp_C_RL) rows.push(["槽内偏Y挤阻 1.3-1.8mm · C_RL_v6", ey.passive_mlp_C_RL]);
       }
       if (d.stress_rim_roll) {
         const sr = d.stress_rim_roll;
         if (sr.B_upgraded) rows.push(["极限压力 ±8mm/±2.5°+220ms · 新 B", sr.B_upgraded]);
         if (sr.C_RL_v4) rows.push(["极限压力 ±8mm/±2.5°+220ms · C_RL_v4", sr.C_RL_v4]);
         if (sr.C_RL_v5) rows.push(["极限压力 ±8mm/±2.5°+220ms · C_RL_v5", sr.C_RL_v5]);
+        if (sr.C_RL) rows.push(["极限压力 ±8mm/±2.5°+220ms · C_RL_v6", sr.C_RL]);
       }
       if (!rows.length && d.rl_ablation.fixed_damping_baseline && d.rl_ablation.variable_damping_rl) {
         rows.push(["固定导纳阻尼基线 B", d.rl_ablation.fixed_damping_baseline]);

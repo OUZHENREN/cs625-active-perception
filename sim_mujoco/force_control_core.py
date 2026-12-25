@@ -209,6 +209,17 @@ class PivotAdmittanceParams:
     soft_relief_fx_n: float = 24.0        # pause entry feed when lateral wall/roller |Fx| > 24 N
     soft_relief_dm_nm: float = 6.5        # pause entry feed when |dM_ext| > 6.5 N·m
     soft_relief_m_raw_nm: float = 17.5    # pause entry feed when |M_raw| > 17.5 N·m
+    # In-slot Y-eccentricity 1-2 mm micro-centering & unfrozen STRAIGHTEN Y (anchored to real 203431/171638/183142/114948 traces!)
+    in_slot_y_center_enabled: bool = True
+    in_slot_y_center_step_m: float = 0.0005      # 0.5 mm/step gentle lateral micro-shift
+    in_slot_y_center_max_m: float = 0.0020       # +-2.0 mm in-slot cumulative micro-centering cap
+    in_slot_y_center_min_depth_m: float = 0.140  # strictly inside slot channel (distinct from top-rim RIM_SEARCH)
+    in_slot_y_center_fy_trigger_n: float = 3.5   # unilateral inner-wall pressure threshold
+    in_slot_y_center_fz_trigger_n: float = 8.5   # progressive downward binding threshold
+    in_slot_y_center_m_trigger_nm: float = 2.2   # My / Mz drag moment threshold
+    straighten_y_center_enabled: bool = True     # unfreeze v_y during STRAIGHTEN + 3-level micro-centering
+    straighten_y_center_max_m: float = 0.0020    # +-2.0 mm straighten Y micro-centering cap
+    straighten_y_center_m_trigger_nm: float = 2.0  # pause rotation & center Y when |My| > 2.0 N*m
     # Force thresholds & safety guards
     bottom_fz_trigger_n: float = 15.5     # upward floor reaction threshold (signed +Fz in slot frame; rejects mid-channel friction)
     bottom_depth_min_m: float = 0.438     # within 6.6 mm of 444.6 mm physical floor (rejects early 432-437 mm roller-pocket hits)
@@ -239,7 +250,10 @@ class AdmittanceStepOutput:
     damping_scales_xyz_ry: tuple[float, float, float] = (1.0, 1.0, 1.0)
     damping_scales_xy_z_ry_rxz: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     damping_scales_xy_z_ry_rx_rz: tuple[float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0)
+    damping_scales_x_y_z_ry_rx_rz: tuple[float, float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     rim_search_attempts: int = 0
+    in_slot_y_center_steps: int = 0
+    straighten_y_center_steps: int = 0
     feed_scale: float = 1.0
     discovered_bottom_depth_m: float = 0.0
     contact_class: str = "FREE"           # Decoupled real-time physical contact class: FREE | WALL_CONTACT | BOTTOM_CONTACT | JAM_ABORT
@@ -304,7 +318,7 @@ class PivotAdmittanceController:
         self.v_rz = 0.0
         self.tilt_deg = self.p.entry_tilt_deg
         self.last_damping_scale = 1.0
-        self.last_alpha_vec = np.ones(5, dtype=float)   # (alpha_xy, alpha_z, alpha_ry, alpha_rx, alpha_rz)
+        self.last_alpha_vec = np.ones(6, dtype=float)   # (alpha_x, alpha_y, alpha_z, alpha_ry, alpha_rx, alpha_rz)
         self.last_feed_scale = 1.0
         self._smooth_base_feed = float(self.p.air_feed_m_s if self.p.air_feed_m_s > 0.0 else self.p.nominal_feed_m_s)
         self._overforce_count = 0
@@ -316,6 +330,25 @@ class PivotAdmittanceController:
         self._y_relief_steps = 0
         self._straighten_progress = 0.0
         self._bottom_settle_steps = 0
+        # In-slot & STRAIGHTEN Y-eccentricity 1-2 mm micro-centering state
+        self._inslot_y_cum_m = 0.0
+        self._inslot_y_hold = 0
+        self._inslot_y_cooldown_s = 0.0
+        self._inslot_y_shift_rem_m = 0.0
+        self._inslot_y_steps_count = 0
+        self._inslot_y_probe_active = False
+        self._inslot_y_probe_dir = 1.0
+        self._inslot_y_probe_base_metric = 0.0
+        self._inslot_y_probe_wait = 0
+        self._str_y_anchor_m = 0.0
+        self._str_y_anchor_set = False
+        self._str_y_shift_rem_m = 0.0
+        self._str_y_cooldown_s = 0.0
+        self._str_y_steps_count = 0
+        self._str_y_probe_active = False
+        self._str_y_probe_dir = 1.0
+        self._str_y_probe_base_metric = 0.0
+        self._str_y_probe_wait = 0
         # RIM_SEARCH internal state
         self._rim_hit_hold = 0
         self._rim_search_attempts = 0
@@ -474,30 +507,42 @@ class PivotAdmittanceController:
                 [self.e_rx, self.e_rz, self.v_rx, self.v_rz],
             ])
             raw_act = self.admittance_policy_fn(obs_22, dt)
-            a_xy = float(np.clip(raw_act[0], 0.35, 3.00))
-            a_z = float(np.clip(raw_act[1], 0.35, 3.00))
-            a_ry = float(np.clip(raw_act[2], 0.35, 3.00))
-            if len(raw_act) >= 6:
+            if len(raw_act) >= 7:
+                a_x = float(np.clip(raw_act[0], 0.35, 3.00))
+                a_y = float(np.clip(raw_act[1], 0.35, 3.00))
+                a_z = float(np.clip(raw_act[2], 0.35, 3.00))
+                a_ry = float(np.clip(raw_act[3], 0.35, 3.00))
+                a_rx = float(np.clip(raw_act[4], 0.35, 3.00))
+                a_rz = float(np.clip(raw_act[5], 0.35, 3.00))
+                beta_feed = float(np.clip(raw_act[6], 0.35, 1.35))
+            elif len(raw_act) == 6:
+                a_x = a_y = float(np.clip(raw_act[0], 0.35, 3.00))
+                a_z = float(np.clip(raw_act[1], 0.35, 3.00))
+                a_ry = float(np.clip(raw_act[2], 0.35, 3.00))
                 a_rx = float(np.clip(raw_act[3], 0.35, 3.00))
                 a_rz = float(np.clip(raw_act[4], 0.35, 3.00))
                 beta_feed = float(np.clip(raw_act[5], 0.35, 1.35))
             elif len(raw_act) == 5:
-                a_rx = float(np.clip(raw_act[3], 0.35, 3.00))
-                a_rz = a_rx
+                a_x = a_y = float(np.clip(raw_act[0], 0.35, 3.00))
+                a_z = float(np.clip(raw_act[1], 0.35, 3.00))
+                a_ry = float(np.clip(raw_act[2], 0.35, 3.00))
+                a_rx = a_rz = float(np.clip(raw_act[3], 0.35, 3.00))
                 beta_feed = float(np.clip(raw_act[4], 0.35, 1.35))
             else:
-                a_rx = a_ry
-                a_rz = a_ry
+                a_x = a_y = float(np.clip(raw_act[0], 0.35, 3.00))
+                a_z = float(np.clip(raw_act[1], 0.35, 3.00))
+                a_ry = a_rx = a_rz = float(np.clip(raw_act[2], 0.35, 3.00))
                 beta_feed = float(np.clip(raw_act[3], 0.35, 1.35))
             # Enforce Kronander & Billard (2016) passivity rate limit |d(alpha)/dt| <= 4.0 / s
             max_da = 4.0 * dt
-            a_xy = float(np.clip(a_xy, self.last_alpha_vec[0] - max_da, self.last_alpha_vec[0] + max_da))
-            a_z = float(np.clip(a_z, self.last_alpha_vec[1] - max_da, self.last_alpha_vec[1] + max_da))
-            a_ry = float(np.clip(a_ry, self.last_alpha_vec[2] - max_da, self.last_alpha_vec[2] + max_da))
-            a_rx = float(np.clip(a_rx, self.last_alpha_vec[3] - max_da, self.last_alpha_vec[3] + max_da))
-            a_rz = float(np.clip(a_rz, self.last_alpha_vec[4] - max_da, self.last_alpha_vec[4] + max_da))
-            self.last_alpha_vec[:] = [a_xy, a_z, a_ry, a_rx, a_rz]
-            alpha_b = float((a_xy + a_z + a_ry + a_rx + a_rz) / 5.0)
+            a_x = float(np.clip(a_x, self.last_alpha_vec[0] - max_da, self.last_alpha_vec[0] + max_da))
+            a_y = float(np.clip(a_y, self.last_alpha_vec[1] - max_da, self.last_alpha_vec[1] + max_da))
+            a_z = float(np.clip(a_z, self.last_alpha_vec[2] - max_da, self.last_alpha_vec[2] + max_da))
+            a_ry = float(np.clip(a_ry, self.last_alpha_vec[3] - max_da, self.last_alpha_vec[3] + max_da))
+            a_rx = float(np.clip(a_rx, self.last_alpha_vec[4] - max_da, self.last_alpha_vec[4] + max_da))
+            a_rz = float(np.clip(a_rz, self.last_alpha_vec[5] - max_da, self.last_alpha_vec[5] + max_da))
+            self.last_alpha_vec[:] = [a_x, a_y, a_z, a_ry, a_rx, a_rz]
+            alpha_b = float((a_x + a_y + a_z + a_ry + a_rx + a_rz) / 6.0)
         elif self.damping_scale_fn is not None:
             obs = np.concatenate([
                 f_slot / 40.0,
@@ -510,12 +555,13 @@ class PivotAdmittanceController:
                 [self.e_rx, self.e_rz, self.v_rx, self.v_rz],
             ])
             alpha_b = float(np.clip(self.damping_scale_fn(obs), 0.35, 3.00))
-            a_xy = a_z = a_ry = a_rx = a_rz = alpha_b
-            self.last_alpha_vec[:] = [a_xy, a_z, a_ry, a_rx, a_rz]
+            a_x = a_y = a_z = a_ry = a_rx = a_rz = alpha_b
+            self.last_alpha_vec[:] = [a_x, a_y, a_z, a_ry, a_rx, a_rz]
         else:
             alpha_b = 1.0
-            a_xy = a_z = a_ry = a_rx = a_rz = 1.0
+            a_x = a_y = a_z = a_ry = a_rx = a_rz = 1.0
             self.last_alpha_vec[:] = 1.0
+        a_xy = 0.5 * (a_x + a_y)
         a_rxz = 0.5 * (a_rx + a_rz)
         self.last_damping_scale = alpha_b
         self.last_feed_scale = beta_feed
@@ -533,16 +579,15 @@ class PivotAdmittanceController:
         # 4. Vision -> force compliance blending in top 0-80 mm (0.75 floor keeps entry chamfer centering responsive!)
         blend = float(np.clip(self.depth_m / max(self.p.vision_blend_end_m, 1e-4), 0.75, 1.0))
 
-        # 5. Lateral (X, Y) and rotational (Ry around pivot) admittance integration (multi-axis damping!)
+        # 5. Lateral (X, Y decoupled!) and rotational (Rx/Ry/Rz around pivot) admittance integration
         M_x, M_y, M_z = self.p.M_xyz
-        B_x = self.p.B_xyz[0] * a_xy
-        B_y = self.p.B_xyz[1] * a_xy
+        B_x = self.p.B_xyz[0] * a_x
+        B_y = self.p.B_xyz[1] * a_y
         B_z = self.p.B_xyz[2] * a_z
         K_x, K_y, _K_z = (0.0, 0.0, 0.0) if self.p.k_lat_zero else self.p.K_xyz
 
-        # During STRAIGHTEN, prevent free sliding inside the tight slot while keeping heavily-damped
-        # micro-compliance (+-2.5 mm, <= 4 mm/s) if a calibration pitch/X error presses against the back wall!
-        # During RIM_SEARCH, freeze normal admittance integration and keep e_rx rolled back to pre-impact!
+        # During STRAIGHTEN, keep heavily-damped X micro-compliance AND UNFREEZE heavily-damped Y micro-compliance
+        # (+-straighten_y_center_max_m = +-2.0 mm, <= 4 mm/s) so unilateral side-wall pinch relaxes instead of jamming (203431 fix!).
         if self.state == ContactState.RIM_SEARCH:
             self.v_xyz[:] = 0.0
             self.v_rx = 0.0
@@ -553,11 +598,22 @@ class PivotAdmittanceController:
             self.v_xyz[0] = 0.0
             self.v_xyz[1] = 0.0
         elif self.state == ContactState.STRAIGHTEN:
+            if not self._str_y_anchor_set:
+                self._str_y_anchor_m = float(self.e_xyz[1])
+                self._str_y_anchor_set = True
             f_net_x = self._deadband(float(f_slot[0]), 4.0)
             self.v_xyz[0] = (self.v_xyz[0] + (f_net_x / M_x) * dt) / (1.0 + (3.5 * B_x / M_x) * dt)
             self.v_xyz[0] = float(np.clip(self.v_xyz[0], -0.006, 0.006))
-            self.v_xyz[1] = 0.0
             self.e_xyz[0] = float(np.clip(self.e_xyz[0] + self.v_xyz[0] * dt, -self.p.max_corr_x_neg_m, self.p.max_corr_x_m))
+            if self.p.straighten_y_center_enabled:
+                f_net_y_str = self._deadband(float(f_slot[1]), 2.5)
+                self.v_xyz[1] = (self.v_xyz[1] + (f_net_y_str / M_y) * dt) / (1.0 + (2.0 * B_y / M_y) * dt)
+                self.v_xyz[1] = float(np.clip(self.v_xyz[1], -0.004, 0.004))
+                y_lo_str = max(-self.p.max_corr_y_m, self._str_y_anchor_m - self.p.straighten_y_center_max_m)
+                y_hi_str = min(self.p.max_corr_y_m, self._str_y_anchor_m + self.p.straighten_y_center_max_m)
+                self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, y_lo_str, y_hi_str))
+            else:
+                self.v_xyz[1] = 0.0
         else:
             f_net_x = blend * fx - K_x * self.e_xyz[0]
             f_net_y = blend * fy - K_y * self.e_xyz[1]
@@ -809,6 +865,87 @@ class PivotAdmittanceController:
                             feed *= max(0.30, 1.0 - (f_lat - 10.0) / 18.0)
                     if fz_up_signed > 20.0 and self.depth_m < self.p.bottom_depth_min_m:
                         feed = -0.006
+
+                    # Mechanism 1 (2026-12-25): In-slot Y-eccentricity 1-2 mm micro-centering (0.5 mm/step, +-2.0 mm cap)
+                    # Handles unilateral inner-wall progressive binding (140..bottom_depth_min_m) with 3-level direction selection!
+                    self._inslot_y_cooldown_s = max(0.0, self._inslot_y_cooldown_s - dt)
+                    if (
+                        self.p.in_slot_y_center_enabled
+                        and self.p.in_slot_y_center_min_depth_m <= self.depth_m < min(0.360, self.p.bottom_depth_min_m)
+                    ):
+                        drag_metric = max(0.0, fz_up_signed) + 2.5 * abs(float(m_slot[1])) + 2.0 * abs(float(m_slot[2]))
+                        if abs(self._inslot_y_shift_rem_m) > 1e-6:
+                            if abs(float(f_slot[1])) > 14.0 or abs(float(m_slot[0])) > 3.5:
+                                self._inslot_y_shift_rem_m = 0.0
+                                self._inslot_y_probe_active = False
+                            else:
+                                # Execute gentle 0.5 mm lateral shift while pausing downward feed (micro-unload if Fz > 14 N)
+                                step_y = float(np.clip(self._inslot_y_shift_rem_m, -0.006 * dt, 0.006 * dt))
+                                self.e_xyz[1] = float(np.clip(self.e_xyz[1] + step_y, -self.p.max_corr_y_m, self.p.max_corr_y_m))
+                                self._inslot_y_cum_m += step_y
+                                self._inslot_y_shift_rem_m -= step_y
+                                feed = -0.0020 if fz_up_signed > 14.0 else 0.0
+                                if abs(self._inslot_y_shift_rem_m) <= 1e-6 and self._inslot_y_probe_active:
+                                    self._inslot_y_probe_wait = 4
+                        elif self._inslot_y_probe_active and self._inslot_y_probe_wait > 0:
+                            self._inslot_y_probe_wait -= 1
+                            feed = 0.0
+                            if self._inslot_y_probe_wait == 0:
+                                self._inslot_y_probe_active = False
+                                if drag_metric > 0.85 * self._inslot_y_probe_base_metric:
+                                    # First probe direction didn't drop binding -> reverse -1.0 mm (net -0.5 mm opposite side)
+                                    rev = -2.0 * self._inslot_y_probe_dir * float(self.p.in_slot_y_center_step_m)
+                                    tgt = float(np.clip(self._inslot_y_cum_m + rev, -self.p.in_slot_y_center_max_m, self.p.in_slot_y_center_max_m))
+                                    self._inslot_y_shift_rem_m = tgt - self._inslot_y_cum_m
+                                    self._inslot_y_steps_count += 1
+                                self._inslot_y_cooldown_s = 0.25
+                        else:
+                            drag_high = (
+                                fz_up_signed >= self.p.in_slot_y_center_fz_trigger_n
+                                or abs(float(m_slot[1])) >= self.p.in_slot_y_center_m_trigger_nm
+                                or abs(float(m_slot[2])) >= self.p.in_slot_y_center_m_trigger_nm
+                            )
+                            lat_asym = (
+                                abs(float(f_slot[1])) >= self.p.in_slot_y_center_fy_trigger_n
+                                or abs(float(m_slot[0])) >= 1.8
+                                or abs(float(m_slot[2])) >= 1.6
+                            )
+                            # Anti-double-push & anti-roll-skew guard: only fire discrete Y micro-centering in mid-slot
+                            # [140, 360) mm when |Fy| <= 9 N (passive Y not already saturating) and |Mx| <= 2.2 N*m (not roll-skew!)
+                            not_roll_or_hard_fy = abs(float(f_slot[1])) <= 9.0 and abs(float(m_slot[0])) <= 2.2
+                            if (
+                                not_roll_or_hard_fy
+                                and self._inslot_y_cooldown_s <= 1e-6
+                                and abs(self._inslot_y_cum_m) < self.p.in_slot_y_center_max_m - 1e-5
+                                and ((drag_high and lat_asym) or (fz_up_signed >= 12.0 and abs(float(m_slot[1])) >= 1.5))
+                            ):
+                                self._inslot_y_hold += 1
+                                if self._inslot_y_hold >= 3:
+                                    self._inslot_y_hold = 0
+                                    step_m = float(self.p.in_slot_y_center_step_m)
+                                    if abs(float(f_slot[1])) >= 2.5:
+                                        dy_cmd = math.copysign(step_m, float(f_slot[1]))
+                                        self._inslot_y_probe_active = False
+                                    elif abs(float(m_slot[2])) >= 0.6:
+                                        dy_cmd = -math.copysign(step_m, float(m_slot[2]))
+                                        self._inslot_y_probe_active = False
+                                    elif abs(float(m_slot[0])) >= 1.2:
+                                        dy_cmd = -math.copysign(step_m, float(m_slot[0]))
+                                        self._inslot_y_probe_active = False
+                                    else:
+                                        self._inslot_y_probe_dir = 1.0 if (self._inslot_y_steps_count % 2 == 0) else -1.0
+                                        dy_cmd = self._inslot_y_probe_dir * step_m
+                                        self._inslot_y_probe_active = True
+                                        self._inslot_y_probe_base_metric = drag_metric
+                                    tgt = float(np.clip(self._inslot_y_cum_m + dy_cmd, -self.p.in_slot_y_center_max_m, self.p.in_slot_y_center_max_m))
+                                    if abs(tgt - self._inslot_y_cum_m) > 1e-5:
+                                        self._inslot_y_shift_rem_m = tgt - self._inslot_y_cum_m
+                                        self._inslot_y_steps_count += 1
+                                        self._inslot_y_cooldown_s = 0.22
+                                        feed = 0.0
+                            else:
+                                self._inslot_y_hold = 0
+
                     self.depth_m = float(np.clip(self.depth_m + feed * dt, 0.0, self.p.max_search_depth_m))
 
                 max_allowed_tilt = -6.5 if self.depth_m < self.p.bottom_depth_min_m else +1.5
@@ -883,15 +1020,81 @@ class PivotAdmittanceController:
                 self._tilt_at_straighten_start = self.tilt_deg
 
         elif self.state == ContactState.STRAIGHTEN:
-            # PURE +10.0 deg rotation around locked bottom workpiece pivot (-10.0 -> 0.00 deg)!
-            # Handles true back-wall flush contact under +-2.5 deg slot pitch calibration error:
-            # once near vertical (progress > 0.65) and flat back face presses flush onto the vertical
-            # aluminum back wall (|fx| > 16 N or |my| > 4.5 Nm), stop over-rotating past the wall and seat!
+            # PURE +10.0 deg rotation around locked bottom workpiece pivot (-10.0 -> 0.00 deg)
+            # + Mechanism 2 (2026-12-25): Active 3-level +-2.0 mm Y micro-centering when side-wall pinch raises
+            #   |My|/|Mx|/|Mz|/|Fy| during straightening (eliminates 203431 jam at -6.07 deg!).
+            # Also fix back_wall_flush to require real back-wall normal force |Fx| >= 16 N (or |Fx|>=10 & |My|>=4.5),
+            # so pure unilateral side-wall rubbing |My| NEVER prematurely halts straightening!
             _step_axial_floor_relief()
+            if not self._str_y_anchor_set:
+                self._str_y_anchor_m = float(self.e_xyz[1])
+                self._str_y_anchor_set = True
+            self._str_y_cooldown_s = max(0.0, self._str_y_cooldown_s - dt)
+
+            pause_rot_for_y = False
+            if self.p.straighten_y_center_enabled and self._straighten_progress < 0.98:
+                y_lo_str = max(-self.p.max_corr_y_m, self._str_y_anchor_m - self.p.straighten_y_center_max_m)
+                y_hi_str = min(self.p.max_corr_y_m, self._str_y_anchor_m + self.p.straighten_y_center_max_m)
+                bind_metric = abs(float(m_slot[1])) + 0.6 * abs(float(m_slot[0])) + 0.6 * abs(float(m_slot[2])) + 0.15 * abs(float(f_slot[1]))
+                if abs(self._str_y_shift_rem_m) > 1e-6:
+                    step_y = float(np.clip(self._str_y_shift_rem_m, -0.005 * dt, 0.005 * dt))
+                    prev_y = float(self.e_xyz[1])
+                    self.e_xyz[1] = float(np.clip(prev_y + step_y, y_lo_str, y_hi_str))
+                    self._str_y_shift_rem_m -= step_y
+                    pause_rot_for_y = True
+                    if abs(self._str_y_shift_rem_m) <= 1e-6 and self._str_y_probe_active:
+                        self._str_y_probe_wait = 4
+                elif self._str_y_probe_active and self._str_y_probe_wait > 0:
+                    self._str_y_probe_wait -= 1
+                    pause_rot_for_y = True
+                    if self._str_y_probe_wait == 0:
+                        self._str_y_probe_active = False
+                        if bind_metric > 0.80 * self._str_y_probe_base_metric:
+                            # Test side didn't drop |My| binding >=20% -> reverse -1.0 mm to opposite side
+                            rev = -2.0 * self._str_y_probe_dir * float(self.p.in_slot_y_center_step_m)
+                            tgt_y = float(np.clip(self.e_xyz[1] + rev, y_lo_str, y_hi_str))
+                            self._str_y_shift_rem_m = tgt_y - float(self.e_xyz[1])
+                            self._str_y_steps_count += 1
+                        self._str_y_cooldown_s = 0.25
+                else:
+                    # Trigger active Y micro-centering if side-wall pinch rises while NOT flush on back wall
+                    not_back_flush = abs(float(f_slot[0])) < 14.0
+                    str_bind = not_back_flush and (
+                        abs(float(m_slot[1])) >= self.p.straighten_y_center_m_trigger_nm
+                        or abs(float(m_slot[0])) >= 2.5
+                        or abs(float(m_slot[2])) >= 2.0
+                        or abs(float(f_slot[1])) >= 4.0
+                    )
+                    y_used = abs(float(self.e_xyz[1]) - self._str_y_anchor_m)
+                    if str_bind and self._str_y_cooldown_s <= 1e-6 and y_used < self.p.straighten_y_center_max_m - 1e-5:
+                        step_m = float(self.p.in_slot_y_center_step_m)
+                        if abs(float(f_slot[1])) >= 2.5:
+                            dy_cmd = math.copysign(step_m, float(f_slot[1]))
+                            self._str_y_probe_active = False
+                        elif abs(float(m_slot[2])) >= 0.6:
+                            dy_cmd = -math.copysign(step_m, float(m_slot[2]))
+                            self._str_y_probe_active = False
+                        elif abs(float(m_slot[0])) >= 1.2:
+                            dy_cmd = -math.copysign(step_m, float(m_slot[0]))
+                            self._str_y_probe_active = False
+                        else:
+                            self._str_y_probe_dir = 1.0 if (self._str_y_steps_count % 2 == 0) else -1.0
+                            dy_cmd = self._str_y_probe_dir * step_m
+                            self._str_y_probe_active = True
+                            self._str_y_probe_base_metric = bind_metric
+                        tgt_y = float(np.clip(self.e_xyz[1] + dy_cmd, y_lo_str, y_hi_str))
+                        if abs(tgt_y - float(self.e_xyz[1])) > 1e-5:
+                            self._str_y_shift_rem_m = tgt_y - float(self.e_xyz[1])
+                            self._str_y_steps_count += 1
+                            self._str_y_cooldown_s = 0.25
+                            pause_rot_for_y = True
+
             back_wall_flush = (
-                self._straighten_progress >= 0.65
-                and abs(self.tilt_deg) <= 3.5
-                and (abs(float(f_slot[0])) >= 16.0 or abs(float(m_slot[1])) >= 4.5)
+                self._straighten_progress >= 0.78
+                and (
+                    (abs(self.tilt_deg) <= 1.2 and (abs(float(f_slot[0])) >= 16.0 or (abs(float(f_slot[0])) >= 10.0 and abs(float(m_slot[1])) >= 4.5)))
+                    or (abs(self.tilt_deg) <= 2.0 and abs(float(f_slot[0])) >= 22.0)
+                )
             )
             if back_wall_flush:
                 self._back_flush_steps = getattr(self, "_back_flush_steps", 0) + 1
@@ -900,13 +1103,16 @@ class PivotAdmittanceController:
 
             if self._straighten_progress < 1.0 and self._back_flush_steps < 4:
                 str_dur = max(1.0, float(self.p.straighten_duration_s))
-                rate = (1.0 / str_dur) * float(np.clip(beta_feed, 0.65, 1.25))
+                rate = 0.0 if pause_rot_for_y else (1.0 / str_dur) * float(np.clip(beta_feed, 0.65, 1.25))
                 if (
-                    abs(my) > 4.0
-                    or abs(float(m_slot[0])) > 4.5
-                    or abs(float(f_slot[0])) > 12.0
-                    or abs(float(f_slot[1])) > 12.0
-                    or fz_up_signed > 22.0
+                    not pause_rot_for_y
+                    and (
+                        abs(my) > 4.0
+                        or abs(float(m_slot[0])) > 4.5
+                        or abs(float(f_slot[0])) > 12.0
+                        or abs(float(f_slot[1])) > 12.0
+                        or fz_up_signed > 22.0
+                    )
                 ):
                     rate *= 0.35
                 self._straighten_progress = min(1.0, self._straighten_progress + rate * dt)
@@ -966,7 +1172,10 @@ class PivotAdmittanceController:
             damping_scales_xyz_ry=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3)),
             damping_scales_xy_z_ry_rxz=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3), round(a_rxz, 3)),
             damping_scales_xy_z_ry_rx_rz=(round(a_xy, 3), round(a_z, 3), round(a_ry, 3), round(a_rx, 3), round(a_rz, 3)),
+            damping_scales_x_y_z_ry_rx_rz=(round(a_x, 3), round(a_y, 3), round(a_z, 3), round(a_ry, 3), round(a_rx, 3), round(a_rz, 3)),
             rim_search_attempts=self._rim_search_attempts,
+            in_slot_y_center_steps=self._inslot_y_steps_count,
+            straighten_y_center_steps=self._str_y_steps_count,
             feed_scale=round(beta_feed, 3),
             discovered_bottom_depth_m=round(self.discovered_bottom_depth_m, 5),
             contact_class=contact_class,

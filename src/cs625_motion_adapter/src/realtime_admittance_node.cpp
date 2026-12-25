@@ -70,7 +70,7 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
     if (controller_mode_ == "C_RL" && !policy_json_path_.empty()) {
       std::string perr;
       if (rl_policy_.load_json_file(policy_json_path_, &perr)) {
-        RCLCPP_INFO(get_logger(), "Loaded C++17 PassiveMlpPolicy (406 params) from %s", policy_json_path_.c_str());
+        RCLCPP_INFO(get_logger(), "Loaded C++17 PassiveMlpPolicy v6 (423 params, decoupled X/Y) from %s", policy_json_path_.c_str());
       } else {
         RCLCPP_WARN(get_logger(), "Failed to load C_RL JSON (%s): %s — falling back to analytical B",
                     policy_json_path_.c_str(), perr.c_str());
@@ -245,13 +245,13 @@ class RealtimeAdmittanceNode : public rclcpp::Node {
       PivotAdmittanceOutput step;
       if (controller_mode_ == "C_RL" && rl_policy_.is_loaded()) {
         const auto obs22 = pivot_ctrl_->build_obs_22(ext, R_base_ft, last_alpha_mean_, 0.9);
-        const auto act6 = rl_policy_.step(obs22, dt);
-        last_alpha_mean_ = 0.2 * (act6[0] + act6[1] + act6[2] + act6[3] + act6[4]);
-        step = pivot_ctrl_->step_multi6(ext, R_base_ft, dt,
-                                        act6[0], act6[1], act6[2], act6[3], act6[4],
-                                        act6[5], feed_throttle);
+        const auto act7 = rl_policy_.step(obs22, dt);
+        last_alpha_mean_ = (act7[0] + act7[1] + act7[2] + act7[3] + act7[4] + act7[5]) / 6.0;
+        step = pivot_ctrl_->step_multi7(ext, R_base_ft, dt,
+                                        act7[0], act7[1], act7[2], act7[3], act7[4], act7[5],
+                                        act7[6], feed_throttle);
       } else {
-        step = pivot_ctrl_->step_multi6(ext, R_base_ft, dt, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, feed_throttle);
+        step = pivot_ctrl_->step_multi7(ext, R_base_ft, dt, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, feed_throttle);
       }
       out_pos = step.target_tcp_pos;
       out_rot = step.target_tcp_rot;

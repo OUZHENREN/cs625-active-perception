@@ -50,8 +50,9 @@ from sim_mujoco.rl_variable_damping import (  # noqa: E402
 )
 
 ARCHIVED_POLICY_PATHS = (
-    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
     DEFAULT_POLICY_PATH,
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
 )
@@ -258,6 +259,16 @@ def build_controller(
         rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 5)),
         bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 2.5)),
         bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 2.0)),
+        in_slot_y_center_enabled=bool(adm.get("in_slot_y_center_enabled", True)),
+        in_slot_y_center_step_m=float(adm.get("in_slot_y_center_step_mm", 0.5)) / 1000.0,
+        in_slot_y_center_max_m=float(adm.get("in_slot_y_center_max_mm", 2.0)) / 1000.0,
+        in_slot_y_center_min_depth_m=float(adm.get("in_slot_y_center_min_depth_mm", 140.0)) / 1000.0,
+        in_slot_y_center_fy_trigger_n=float(adm.get("in_slot_y_center_fy_trigger_n", 3.5)),
+        in_slot_y_center_fz_trigger_n=float(adm.get("in_slot_y_center_fz_trigger_n", 8.5)),
+        in_slot_y_center_m_trigger_nm=float(adm.get("in_slot_y_center_m_trigger_nm", 2.2)),
+        straighten_y_center_enabled=bool(adm.get("straighten_y_center_enabled", True)),
+        straighten_y_center_max_m=float(adm.get("straighten_y_center_max_mm", 2.0)) / 1000.0,
+        straighten_y_center_m_trigger_nm=float(adm.get("straighten_y_center_m_trigger_nm", 2.0)),
     )
     policy_fn = None
     spline_tag = f"spline={len(spline_knots)}pts" if spline_knots else "linear"

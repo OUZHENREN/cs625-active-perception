@@ -983,9 +983,21 @@ insert_admittance:
   contact_slow_moment_nm: 1.5
   deep_slow_depth_mm: 405.0
   straighten_duration_s: 7.5     # 槽底绕双滚轮轴纯转正时长 (s)
-  # 真机 6-DOF 导纳参数（同步 24 核实滞后优化 B + 独立底部滚轮轴 Rx 柔顺调平；K_z = 0 严格保持无源轴向追踪）
-  B_xyz: [3200.0, 3200.0, 3500.0]
+  # 真机 6-DOF 导纳参数（同步 24 核实滞后优化 B + 独立底部滚轮轴 Rx 柔顺调平 + 槽内 Y 居中解耦；K_z = 0 严格保持无源轴向追踪）
+  # 2026-12-25 19 组真机日志复盘：将 B_y 由 3200 降至 1400（保持 B_x=3200 沿 -10.5° 稳固贴壁），解决偏心 Y 擦壁响应过慢问题
+  B_xyz: [3200.0, 1400.0, 3500.0]
   K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
+  # 槽内偏心 Y 1-2 mm 微调居中与转正解冻 Y（锚定 203431 / 171638 / 183142 / 114948 真机侧壁渐进卡滞实录）
+  in_slot_y_center_enabled: true
+  in_slot_y_center_step_mm: 0.5        # 单步 0.5 mm 轻柔横移（不猛撞对侧壁）
+  in_slot_y_center_max_mm: 2.0         # 槽内 Y 微调总限幅 ±2.0 mm（匹配 1-2 mm 槽壁裕度）
+  in_slot_y_center_min_depth_mm: 140.0 # 仅在进入槽身内部后触发（与入口顶沿 RIM_SEARCH 分层不混淆）
+  in_slot_y_center_fy_trigger_n: 3.5   # 单侧挤压侧向力判据
+  in_slot_y_center_fz_trigger_n: 8.5   # 越下压阻力越大判据
+  in_slot_y_center_m_trigger_nm: 2.2   # My/Mz 擦壁阻力矩判据
+  straighten_y_center_enabled: true    # 转正段解冻 Y 并启用 3 级判向微居中（消除 203431 在 -6.07° 咬死）
+  straighten_y_center_max_mm: 2.0      # 转正段 Y 微居中限幅 ±2.0 mm
+  straighten_y_center_m_trigger_nm: 2.0 # |My|>2.0 或 |Mx|>2.5 或 |Fy|>4.0 暂停转角并执行 0.5 mm 微居中
   B_rx: 200.0                    # 独立底部滚轮轴滚转阻尼（兼顾槽底调平速度与 τ=0.22 s 滞后相位裕度）
   K_rx: 1.5                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
   max_corr_rx_deg: 3.5           # 覆盖抓持滚转偏斜与多角度误差
