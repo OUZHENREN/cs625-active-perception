@@ -162,12 +162,21 @@ class CS625MuJoCoCell:
     def dt(self) -> float:
         return float(self.model.opt.timestep)
 
+    def standby_joints_rad(self) -> np.ndarray:
+        """Authoritative daily dual-table standby pose from config/tasks/common.yaml."""
+        obs = (self.cfgs.get("common") or {}).get("observe") or {}
+        sb = obs.get("standby_dual_table") or {}
+        j_deg = sb.get("joints_deg")
+        if isinstance(j_deg, (list, tuple)) and len(j_deg) == 6:
+            return np.radians([float(v) for v in j_deg])
+        return np.radians([40.0, -65.0, -145.0, 10.0, 92.0, 85.0])
+
     def reset(self, q_arm_rad: np.ndarray | None = None, finger_q_m: float = 0.0) -> None:
         mujoco.mj_resetData(self.model, self.data)
         self._payload_comp_enabled = False
         if q_arm_rad is None:
-            # Safe elevated ready pose above workspace
-            q_arm_rad = np.radians([25.0, -105.0, -100.0, -65.0, 90.0, 25.0])
+            # Align simulation default ready pose with real standby_dual_table from common.yaml
+            q_arm_rad = self.standby_joints_rad()
         self.data.qpos[self.arm_qpos_idx] = q_arm_rad
         self.data.ctrl[self.arm_act_idx] = q_arm_rad
         self.data.qpos[self.j_fl] = finger_q_m

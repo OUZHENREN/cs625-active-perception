@@ -91,6 +91,20 @@ def load_min_self_clearance_mm(path: pathlib.Path = COMMON_YAML) -> float:
         return 20.0
 
 
+def load_speed_limits(path: pathlib.Path = COMMON_YAML) -> tuple[float, float]:
+    """Return authoritative (loaded_max_joint_speed_rad_s, unloaded_hard_max_rad_s)."""
+    sec = load_safety_limits(path)
+    try:
+        loaded = max(0.05, min(0.25, float(sec.get("max_joint_speed_rad_s", 0.20))))
+    except Exception:
+        loaded = 0.20
+    try:
+        unloaded = max(loaded, min(0.35, float(sec.get("hard_max_joint_speed_rad_s", 0.30))))
+    except Exception:
+        unloaded = 0.30
+    return loaded, unloaded
+
+
 # KWR75D static gravity bending-moment guard (rated Mx/My/Mz = +-18.0 N*m).
 # Calibrated downstream payload from config/tasks/common.yaml + config/real/ft_sensor_calibration.json:
 #   - Empty tool downstream of KWR75: 5.897 kg, CoM_sensor = [0.0035, 0.0017, 0.0685] m

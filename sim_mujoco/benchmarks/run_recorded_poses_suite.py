@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     t0 = time.perf_counter()
-    poses = load_recorded_workpiece_poses(max_poses=16)
+    poses = load_recorded_workpiece_poses(max_poses=24)
     cell = CS625MuJoCoCell(add_dynamic_obstacle=True)
     results = []
     try:

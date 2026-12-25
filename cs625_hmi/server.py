@@ -1171,6 +1171,11 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         stopped = ctrl.stop_subprocess()
         return JSONResponse({"ok": True, "stopped": stopped, "ros_stop": ros_stop})
 
+    async def api_console_clear(_req: Request):
+        ctrl.console_lines.clear()
+        ctrl.events.clear()
+        return JSONResponse({"ok": True})
+
     async def api_maintenance_run(req: Request):
         body = await req.json()
         key = str(body.get("action", ""))
@@ -1277,6 +1282,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/studio/stop", api_studio_stop, methods=["POST"]),
             Route("/api/mission/dry_run", api_mission_dry_run, methods=["POST"]),
             Route("/api/task/stop", api_task_stop, methods=["POST"]),
+            Route("/api/console/clear", api_console_clear, methods=["POST"]),
             Route("/api/maintenance/run", api_maintenance_run, methods=["POST"]),
             Route("/api/twin/preview", api_twin_preview, methods=["POST"]),
             Route("/snapshot/sim/{cam}", snapshot_sim),

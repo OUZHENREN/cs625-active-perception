@@ -282,8 +282,9 @@ def test_measure_retry_metadata_and_failure_classification(tmp_path):
         return True, "verdict=OK"
 
     cmd = f"python3 scripts/measure_object.py --preset workpiece --out {out_json}"
+    assert module.MEASURE_ATTEMPTS == 1
     res = module.run_observation_check_detailed(
-        cmd, {}, attempts=module.MEASURE_ATTEMPTS, runner_fn=fake_once)
+        cmd, {}, attempts=3, runner_fn=fake_once)
     assert res["ok"] is True
     assert res["attempts"] == 3
     assert [r["attempt"] for r in res["attempt_reasons"]] == [1, 2, 3]

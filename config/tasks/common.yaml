@@ -356,6 +356,47 @@ j4_park_pose:
   note: J4 停车位姿：J4 转轴与重力平行，断电后重力不会带动 J4；
     一键回位见 scripts/goto_park_pose.py（VS Code 任务 ⑪）。
 
+# 2026-12-25 力学实算定案：过年/长期（数周~1个月）断电停机位（兼顾 KWR75 零偏心蠕变与维修后 J4 抱闸防下坠）
+long_term_park_pose:
+  recorded_at: "2026-12-25T12:30"
+  joints_deg:
+  - 35.0       # shoulder_pan_joint
+  - -95.0      # shoulder_lift_joint
+  - -150.0     # elbow_joint
+  - -25.0      # wrist_1_joint
+  - 90.0       # wrist_2_joint
+  - 35.0       # wrist_3_joint
+  tcp:
+  - 0.4720
+  - 0.1520
+  - 0.1870
+  kwr75_static_moment_nm: 0.24
+  kwr75_axis_tilt_deg: 0.0
+  j4_static_torque_free_nm: 12.66
+  self_clearance_mm: 94.7
+  note: 长期断电首选（竖直软垫卸荷位）：KWR75 轴线严格竖直 0°、弯矩仅 0.24 N·m（1.3% 满程，零应变片蠕变）；
+    下方垫 15–16 cm 软海绵/发泡缓冲块承重后 J4 与 KWR75 双卸荷，即便 J4 抱闸松脱也直接托底零冲击。
+
+# 免垫块悬空长期断电折中位（现场不便放支撑块时一键切换 --profile suspended）
+long_term_suspended_pose:
+  recorded_at: "2026-12-25T12:30"
+  joints_deg:
+  - 35.0       # shoulder_pan_joint
+  - -80.0      # shoulder_lift_joint
+  - -135.0     # elbow_joint
+  - -75.0      # wrist_1_joint
+  - 90.0       # wrist_2_joint
+  - 35.0       # wrist_3_joint
+  tcp:
+  - 0.4440
+  - 0.1320
+  - 0.3500
+  kwr75_static_moment_nm: 1.66
+  kwr75_axis_tilt_deg: 20.0
+  j4_static_torque_free_nm: 6.48
+  self_clearance_mm: 94.7
+  note: 无垫块悬空长期停机折中位：|τ_J4|=6.48 N·m（6.5% 额定）、KWR75 静态弯矩 1.66 N·m（9.2% 额定）、自碰净空 94.7 mm。
+
 workpiece_views:
   "-44@20261120":
     yaw_deg: -44.4

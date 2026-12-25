@@ -38,10 +38,15 @@ URDF_JOINT_LIMITS_RAD = np.array(
     dtype=float,
 )
 
-_REAL_LIMITS_MAP = {name: (lo, hi) for name, lo, hi in sl.load_joint_limits_rad()}
+_REAL_LIMITS_MAP = {name: (lo, hi) for name, lo, hi in sl.load_joint_limits_rad(profile="loaded")}
 REAL_JOINT_LIMITS_RAD = np.array(
     [_REAL_LIMITS_MAP[name] for name in ARM_JOINT_NAMES], dtype=float
 )
+_UNLOADED_OBS_MAP = {name: (lo, hi) for name, lo, hi in sl.load_joint_limits_rad(profile="unloaded_observe")}
+UNLOADED_OBSERVE_LIMITS_RAD = np.array(
+    [_UNLOADED_OBS_MAP[name] for name in ARM_JOINT_NAMES], dtype=float
+)
+MIN_SELF_CLEARANCE_MM = float(sl.load_min_self_clearance_mm())
 
 # Clean elbow-up seeds covering both workpiece table (+Y) and slot table (-Y / +X)
 DEFAULT_SEEDS_DEG = (
@@ -116,10 +121,12 @@ def get_arm_actuator_indices(model: mujoco.MjModel) -> np.ndarray:
     return np.array([model.actuator(f"act_{name}").id for name in ARM_JOINT_NAMES], dtype=int)
 
 
-def check_real_joint_limits(q: np.ndarray) -> list[str]:
+def check_real_joint_limits(q: np.ndarray, *, profile: str = "loaded") -> list[str]:
+    is_unloaded = str(profile or "loaded").strip().lower() in ("unloaded", "unloaded_observe", "observe")
+    lim = UNLOADED_OBSERVE_LIMITS_RAD if is_unloaded else REAL_JOINT_LIMITS_RAD
     violations = []
     for idx, name in enumerate(ARM_JOINT_NAMES):
-        lo, hi = REAL_JOINT_LIMITS_RAD[idx]
+        lo, hi = lim[idx]
         if q[idx] < lo - 1e-4 or q[idx] > hi + 1e-4:
             violations.append(
                 f"{name}={math.degrees(q[idx]):.1f}deg outside [{math.degrees(lo):.0f},{math.degrees(hi):.0f}]"
@@ -154,7 +161,12 @@ def solve_site_ik(
     t_pos = np.asarray(target_pos, dtype=float)
     t_rot = np.asarray(target_rot, dtype=float)
 
-    limits = REAL_JOINT_LIMITS_RAD if mode == "real_strict" else URDF_JOINT_LIMITS_RAD
+    if mode == "real_strict":
+        limits = REAL_JOINT_LIMITS_RAD
+    elif mode == "unloaded_observe":
+        limits = UNLOADED_OBSERVE_LIMITS_RAD
+    else:
+        limits = URDF_JOINT_LIMITS_RAD
 
     seeds: list[np.ndarray] = []
     if q_init is not None:
@@ -216,13 +228,19 @@ def solve_site_ik(
                 R.from_matrix(t_rot @ scratch.site_xmat[sid].reshape(3, 3).T).magnitude()
             )
         )
-        violations = check_real_joint_limits(q)
+        lim_profile = "unloaded_observe" if mode == "unloaded_observe" else "loaded"
+        violations = check_real_joint_limits(q, profile=lim_profile)
         wrist_flipped = abs(math.degrees(q[5])) > 170.0
         converged = p_err_mm <= max(pos_tol_m * 1000.0 * 2.5, 0.5) and r_err_deg <= max(
             math.degrees(rot_tol_rad) * 2.5, 0.15
         )
-        if mode == "real_strict" and (violations or wrist_flipped):
+        if mode in ("real_strict", "unloaded_observe") and (violations or wrist_flipped):
             converged = False
+        if mode == "unloaded_observe" and converged:
+            mujoco.mj_forward(model, scratch)
+            clr_mm, _ = compute_tool_arm_min_clearance_mm(model, scratch)
+            if clr_mm < MIN_SELF_CLEARANCE_MM:
+                converged = False
 
         # Prefer continuity to q_init when multiple seeds converge
         cont_cost = float(np.linalg.norm(q - seeds[0])) if q_init is not None else 0.0
@@ -322,6 +340,7 @@ def screen_trajectory_for_real(
     *,
     speed_cap_rad_s: float = 0.20,
     min_self_clearance_mm: float = 20.0,
+    profile: str = "loaded",
 ) -> ScreenReport:
     """Re-screen any sim_relaxed trajectory against real-hardware limits, env & tool-arm self-collisions."""
     qpos_idx = get_arm_qpos_indices(model)
@@ -339,7 +358,7 @@ def screen_trajectory_for_real(
     stride = max(1, len(traj) // 60)
     for k in range(0, len(traj), stride):
         q = traj[k]
-        v = check_real_joint_limits(q)
+        v = check_real_joint_limits(q, profile=profile)
         if v and not violations:
             violations = v
         if abs(math.degrees(q[5])) > 170.0:

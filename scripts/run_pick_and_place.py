@@ -2156,10 +2156,18 @@ class Runner(Node):
                 if len(_pts) >= 2:
                     _carrying_now = (_PAYLOAD.get("profile") == "workpiece")
                     _is_fast_wl = (not _carrying_now) and (
-                        phase in ("baseline", "pre_grasp") or phase.startswith(("observe:", "nbv:"))
+                        phase in ("baseline", "standby", "standby_dual_table", "pre_grasp")
+                        or phase.startswith(("observe:", "nbv:"))
                     )
-                    _phase_ceil = 0.20 if _is_fast_wl else 0.10
-                    _spd = float(max_joint_speed or self.max_joint_speed_cap or 0.10)
+                    _is_close_precision = phase in ("grasp", "insert", "straighten", "withdraw")
+                    import safety_limits as _sl_spd
+                    _loaded_max, _unloaded_max = _sl_spd.load_speed_limits()
+                    _phase_ceil = (
+                        _unloaded_max
+                        if _is_fast_wl
+                        else (0.10 if _is_close_precision else _loaded_max)
+                    )
+                    _spd = float(max_joint_speed or self.max_joint_speed_cap or _phase_ceil)
                     if self.max_joint_speed_cap > 0.0:
                         _spd = min(_spd, float(self.max_joint_speed_cap))
                     _spd = min(_spd, _phase_ceil)
@@ -2189,9 +2197,17 @@ class Runner(Node):
         if self.world == "real" and self.max_joint_speed_cap > 0.0:
             _carrying_fb = (_PAYLOAD.get("profile") == "workpiece")
             _is_fast_fb = (not _carrying_fb) and (
-                phase in ("baseline", "pre_grasp") or phase.startswith(("observe:", "nbv:"))
+                phase in ("baseline", "standby", "standby_dual_table", "pre_grasp")
+                or phase.startswith(("observe:", "nbv:"))
             )
-            _fb_ceil = 0.20 if _is_fast_fb else 0.10
+            _is_close_fb = phase in ("grasp", "insert", "straighten", "withdraw")
+            import safety_limits as _sl_fb
+            _loaded_fb, _unloaded_fb = _sl_fb.load_speed_limits()
+            _fb_ceil = (
+                _unloaded_fb
+                if _is_fast_fb
+                else (0.10 if _is_close_fb else _loaded_fb)
+            )
             base_req = eff_speed if eff_speed > 0.0 else float(self.max_joint_speed_cap)
             eff_speed = min(base_req, float(self.max_joint_speed_cap), _fb_ceil)
         if eff_speed > 0.0:
@@ -3287,10 +3303,9 @@ def capture_process_image(tag: str, boundary: str) -> None:
         capture_output=True, timeout=60, check=False)
 
 
-# 2026-11-25 所有者：测量第一次没过要**自动重测**，不要直接失败等人。
-# 只对 measure_object.py 这类测量命令生效（重测只是多拍几帧，安全且廉价）；
-# model_environment 之类的检查不重试，避免掩盖真问题。
-MEASURE_ATTEMPTS = 3
+# 2026-12-25 定案：measure_object.py 内部已内置按组流式早停（工件最多 3 组 / 插槽最多 2 组），
+# 外层固定为 1 次调用，彻底杜绝最坏情况下 3×3=9 组原地盲目重拍；单视角未通过时直接暴露由 NBV 换位或人工核查。
+MEASURE_ATTEMPTS = 1
 
 
 _PERCEPTION_SESSION = None

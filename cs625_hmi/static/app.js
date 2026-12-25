@@ -669,14 +669,14 @@
       ["grip", "夹爪撑紧", "抓取"],
       ["transit", "跨桌搬运", "转运"],
       ["insert", "柔顺插入与转正", "插装"],
-      ["unload", "释放与退出", "收尾"],
+      ["unload", "释放撤离回基准位", "收尾"],
     ],
     unload: [
       ["grasp", "槽前就位与入槽", "入槽"],
       ["grip", "夹爪撑紧与拉拔", "抓取"],
       ["insert", "倾斜退槽与拔出", "退槽"],
       ["transit", "跨桌回运", "转运"],
-      ["unload", "放回台面与退出", "收尾"],
+      ["unload", "放回台面回基准位", "收尾"],
     ],
     full: [
       ["nbv", "主动视角与精测", "感知"],
@@ -918,9 +918,9 @@
         setFeedback($("#missionFeedback"), "携带工件时禁止直接回空载待命位", true);
         return;
       }
-      runMaintenanceAction("goto_workpiece_coarse", {
-        label: "回安全待命位",
-        hint: "空载回到工件粗观测基准/双桌待命位",
+      runMaintenanceAction("goto_standby_dual_table", {
+        label: "回双桌日常基准位",
+        hint: "空载回到双桌日常待命基准位 standby_dual_table（不遮顶置 USB、距双桌最近）",
         moves_robot: true,
         confirm_needed: true,
       });
@@ -984,8 +984,9 @@
     }
   });
 
-  $("#btnClearConsole").addEventListener("click", () => {
-    $("#consoleOutput").textContent = "";
+  $("#btnClearConsole").addEventListener("click", async () => {
+    await apiJson("/api/console/clear", { method: "POST" });
+    $("#consoleOutput").textContent = "终端输出已清空";
   });
 
   function syncControllerModeUi(mode) {
@@ -1022,6 +1023,13 @@
   }
   if ($("#btnFsStartDemo")) $("#btnFsStartDemo").addEventListener("click", startDemoAction);
   if ($("#btnFsStopDemo")) $("#btnFsStopDemo").addEventListener("click", () => apiJson("/api/sim/stop_demo", { method: "POST" }));
+  if ($("#btnReplayPlan")) {
+    $("#btnReplayPlan").addEventListener("click", async () => {
+      const spd = parseFloat($("#planReplaySpeedSel")?.value || "4");
+      const r = await apiJson("/api/plan/replay", { method: "POST", body: JSON.stringify({ speed_mult: spd }) });
+      setFeedback($("#missionFeedback"), r.ok ? `开始重播 3D 预演动画 (${spd}×)` : (r.data.error || "无已保存的预演轨迹"), !r.ok);
+    });
+  }
   if ($("#btnStopPlanReplay")) {
     $("#btnStopPlanReplay").addEventListener("click", async () => {
       await apiJson("/api/plan/stop", { method: "POST" });
@@ -1030,7 +1038,7 @@
   }
   $("#btnHomeFtTare").addEventListener("click", async () => {
     const r = await apiJson("/api/ft/tare", { method: "POST" });
-    setFeedback($("#missionFeedback"), r.ok ? "KWR75 已完成空载静止归零" : "归零失败", !r.ok);
+    setFeedback($("#missionFeedback"), r.ok ? "KWR75 已完成空载静止归零" : (r.data.error || "归零失败"), !r.ok);
   });
 
   $("#btnToggleObstacle").addEventListener("click", async () => {
@@ -1061,7 +1069,9 @@
   /* ==================== Tab 02: Force Control & Hand Guiding ==================== */
   $("#btnFtTare").addEventListener("click", async () => {
     const r = await apiJson("/api/ft/tare", { method: "POST" });
-    setFeedback($("#hgFeedback"), r.ok ? "KWR75 已完成空载静止归零" : "归零失败", !r.ok);
+    const msg = r.ok ? "KWR75 已完成空载静止归零" : (r.data.error || "归零失败");
+    setFeedback($("#ftActionFeedback"), msg, !r.ok);
+    setFeedback($("#hgFeedback"), msg, !r.ok);
   });
 
   $("#btnFtBaseline").addEventListener("click", async () => {
@@ -1069,7 +1079,10 @@
     const r = await apiJson("/api/ft/baseline", { method: "POST", body: JSON.stringify({ enable: next }) });
     if (r.ok) {
       state.ftBaselineOn = next;
-      $("#btnFtBaseline").textContent = `自重基线: ${next ? "开" : "关"}`;
+      $("#btnFtBaseline").textContent = `基线: ${next ? "开" : "关"}`;
+      setFeedback($("#ftActionFeedback"), `显示自重基线扣除已${next ? "开启" : "关闭"}`, false);
+    } else {
+      setFeedback($("#ftActionFeedback"), r.data.error || "基线切换失败", true);
     }
   });
 
@@ -1083,7 +1096,8 @@
     const r = await apiJson("/api/ft/record", { method: "POST", body: JSON.stringify({ action: act }) });
     if (r.ok) {
       state.ftRecording = !!r.data.recording;
-      $("#btnFtRecord").textContent = state.ftRecording ? "停止录制" : "录制 CSV";
+      $("#btnFtRecord").textContent = state.ftRecording ? "停止录制" : "录制";
+      setFeedback($("#ftActionFeedback"), state.ftRecording ? "正在录制 KWR75 CSV 波形..." : `录制已停止（${r.data.rows ?? 0} 帧）`, false);
     }
   });
 
@@ -1176,14 +1190,19 @@
   }
   if ($("#btnCamHealth")) {
     $("#btnCamHealth").addEventListener("click", async () => {
+      setFeedback($("#visionFeedback"), "正在执行腕部相机健康体检...", false);
       const r = await apiJson("/api/camera/action", { method: "POST", body: JSON.stringify({ action: "health" }) });
-      setFeedback($("#missionFeedback"), r.ok && r.data.ok ? "腕部相机健康 (modeling 1280×960)" : `相机体检异常：${(r.data.output || r.data.error || "").slice(0, 120)}`, !(r.ok && r.data.ok));
+      const msg = r.ok && r.data.ok ? "腕部相机健康 (modeling 1280×960)" : `相机体检异常：${(r.data.output || r.data.error || "离线或未连接").slice(0, 120)}`;
+      setFeedback($("#visionFeedback"), msg, !(r.ok && r.data.ok));
+      setFeedback($("#missionFeedback"), msg, !(r.ok && r.data.ok));
     });
   }
   if ($("#btnCamStart")) {
     $("#btnCamStart").addEventListener("click", async () => {
       const r = await apiJson("/api/camera/action", { method: "POST", body: JSON.stringify({ action: "modeling" }) });
-      setFeedback($("#missionFeedback"), r.ok && r.data.ok ? "正在独立启动腕部相机 modeling 档（详见终端）" : (r.data.error || r.data.message || "启动失败"), !(r.ok && r.data.ok));
+      const msg = r.ok && r.data.ok ? "正在独立启动腕部相机 modeling 档（详见运行终端）" : (r.data.error || r.data.message || "启动失败");
+      setFeedback($("#visionFeedback"), msg, !(r.ok && r.data.ok));
+      setFeedback($("#missionFeedback"), msg, !(r.ok && r.data.ok));
     });
   }
 
@@ -1371,7 +1390,13 @@
     }
   }
 
-  $("#btnRefreshVision").addEventListener("click", () => loadBenchmarks());
+  $("#btnRefreshVision").addEventListener("click", async () => {
+    const ts = Date.now();
+    if ($("#visionOverlayWorkpieceImg")) $("#visionOverlayWorkpieceImg").src = `/snapshot/vision/overlay/workpiece?t=${ts}`;
+    if ($("#visionOverlaySlotImg")) $("#visionOverlaySlotImg").src = `/snapshot/vision/overlay/slot?t=${ts}`;
+    await loadBenchmarks();
+    setFeedback($("#visionFeedback"), "已刷新视觉测量摘要、6-DOF 青色轮廓图与实拍批量验收数据", false);
+  });
 
   $("#btnRunPreview").addEventListener("click", async () => {
     const qDeg = $("#previewPresetSel").value.split(",").map(Number);
@@ -1403,10 +1428,14 @@
   }
 
   function prepHiDpiCanvas(c, defaultCssH) {
+    // Fix 4K HiDPI runaway growth: NEVER feed back c.height*dpr into CSS height; lock CSS height explicitly!
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const rect = c.getBoundingClientRect();
     const cssW = Math.max(120, Math.round(rect.width || c.clientWidth || 160));
-    const cssH = Math.max(30, Math.round(rect.height || c.clientHeight || defaultCssH));
+    const cssH = Math.max(30, Math.round(defaultCssH || 135));
+    if (c.style.height !== `${cssH}px`) {
+      c.style.height = `${cssH}px`;
+    }
     const needW = Math.round(cssW * dpr);
     const needH = Math.round(cssH * dpr);
     if (c.width !== needW || c.height !== needH) {
@@ -1521,7 +1550,9 @@
   function drawOscilloscope(canvasId, hist, idxs, colors, maxScale, opts = {}) {
     const c = $(canvasId);
     if (!c) return;
-    const { ctx, w, h } = prepHiDpiCanvas(c, 135);
+    const isWide4k = window.innerWidth >= 1800;
+    const targetH = canvasId === "#canvasForce" ? (isWide4k ? 205 : 185) : (isWide4k ? 185 : 165);
+    const { ctx, w, h } = prepHiDpiCanvas(c, targetH);
     const unit = opts.unit || "";
     const decimals = opts.decimals != null ? opts.decimals : 1;
     const steps = opts.steps || [5, 10, 20, 30, 50, 80, 100, 150, 200];
@@ -1719,7 +1750,8 @@
   function drawGripperPlot(hist) {
     const c = $("#canvasGripper");
     if (!c) return;
-    const { ctx, w, h } = prepHiDpiCanvas(c, 125);
+    const isWide4k = window.innerWidth >= 1800;
+    const { ctx, w, h } = prepHiDpiCanvas(c, isWide4k ? 120 : 110);
     const padL = 48;
     const padR = 30;
     const padT = 10;
@@ -1879,6 +1911,8 @@
     state.gripperSpanMm = Number(t.gripper_span_mm || 240);
     state.ftBaselineOn = !!t.ft_baseline_on;
     state.ftRecording = !!t.ft_recording;
+    if ($("#btnFtBaseline")) $("#btnFtBaseline").textContent = `基线: ${state.ftBaselineOn ? "开" : "关"}`;
+    if ($("#btnFtRecord")) $("#btnFtRecord").textContent = state.ftRecording ? "停止录制" : "录制";
 
     if (modeChanged) {
       state.world = state.source === "ros2" ? "real" : "sim";
@@ -1920,7 +1954,7 @@
         else if (phLow.includes("grip")) activeSimKey = state.scope === "full" ? "grasp" : "grip";
         else if (phLow.includes("lift") || phLow.includes("transit") || phLow.includes("staging") || phLow.includes("pre_insert")) activeSimKey = "transit";
         else if (phLow.includes("insert") || phLow.includes("straighten") || phLow.includes("slide") || phLow.includes("bottom") || phLow.includes("entry")) activeSimKey = "insert";
-        else if (phLow.includes("release") || phLow.includes("withdraw") || phLow.includes("unload")) activeSimKey = "unload";
+        else if (phLow.includes("release") || phLow.includes("withdraw") || phLow.includes("standby") || phLow.includes("baseline") || phLow.includes("unload")) activeSimKey = "unload";
       }
       const rows = $$("#simStageList .sim-stage-row");
       const activeIdx = activeSimKey ? rows.findIndex((r) => r.dataset.simStage === activeSimKey) : -1;

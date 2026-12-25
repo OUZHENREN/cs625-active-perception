@@ -622,6 +622,20 @@ def archive_run(run_dir: pathlib.Path, archive_root: pathlib.Path, *,
         for entry in kept_images:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
+    # 2026-12-25：同步备份本次实验期间更新的工件/插槽测量结果，避免后续被 workpiece_latest.json 覆盖丢失
+    meas_src_dir = REPO_ROOT / "runtime" / "measurements"
+    t_run_start = float(crop.get("kept_t_start") or 0.0)
+    if meas_src_dir.is_dir():
+        for mname in ("workpiece_latest.json", "slot_latest.json", "workpiece_coarse.json"):
+            mp = meas_src_dir / mname
+            try:
+                if mp.is_file() and (t_run_start <= 0.0 or mp.stat().st_mtime >= t_run_start - 30.0):
+                    meas_dst = archive_dir / "measurements"
+                    meas_dst.mkdir(exist_ok=True)
+                    shutil.copy2(mp, meas_dst / mname)
+            except OSError:
+                pass
+
     merged_run = dict(run)
     merged_run["run_dir"] = str(run_dir)
     merged_run["archive_dir"] = str(archive_dir)

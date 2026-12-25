@@ -283,6 +283,23 @@ def plan_and_execute_single_shot_pre_grasp(
             publish_static_workpiece_collision(node, None, remove=True)
 
 
+def build_slot_clearance_aabb_list(
+    pre_insert_xyz: np.ndarray,
+    *,
+    margin_xy_m: float = 0.040,
+    margin_z_m: float = 0.030,
+) -> list[list[float]]:
+    """根据实时推导的 pre_insert 构造插槽主体外扩安全禁区 AABB（供 C++17 执行器逐毫秒硬检查，防跨桌搬运擦撞插槽）。
+
+    插槽顶沿位于 pre_insert TCP 下方约 0.30 m（工件底端在 TCP 下方 0.45 m，故禁区覆盖插槽全高并向上预留安全余量）。
+    """
+    p = np.asarray(pre_insert_xyz, dtype=float).reshape(3)
+    # Slot body spans roughly [-0.14, +0.18] in X, [-0.26, +0.26] in Y around pre_insert XY, and Z up to pre_insert_z - 0.28
+    lo = [p[0] - 0.14 - margin_xy_m, p[1] - 0.26 - margin_xy_m, 0.0]
+    hi = [p[0] + 0.18 + margin_xy_m, p[1] + 0.26 + margin_xy_m, max(0.45, p[2] - 0.28) + margin_z_m]
+    return [[round(float(v), 4) for v in (*lo, *hi)]]
+
+
 def plan_and_execute_two_anchor_transit(
     node: Any,
     *,
@@ -291,7 +308,8 @@ def plan_and_execute_two_anchor_transit(
     pre_insert_xyz: np.ndarray,
     pre_insert_quat: tuple[float, float, float, float],
     fallback_transit_xyz: np.ndarray,
-    lift_clear_mm: float = 80.0,
+    lift_clear_mm: float = 120.0,
+    above_pre_insert_mm: float = 80.0,
     assembly_vel: float = 0.04,
     transit_vel: float = 0.20,
     max_joint_speed_cap: float = 0.20,
@@ -299,13 +317,18 @@ def plan_and_execute_two_anchor_transit(
     mark_exec_fn=None,
     plan_only: bool = False,
 ) -> tuple[bool, bool, str]:
-    """两锚点自由搬运：80 mm 纯垂直离桌 (`blend_r=0.0`) + 单段无碰撞 C++17 样条直达 `pre_insert`。
+    """两锚点防擦槽安全搬运：纯垂直离桌 (`120 mm`, `blend_r=0`) → 高空无碰撞跨桌直达 `pre_insert + 80 mm` → 慢速纯垂直落入 `pre_insert`。
 
-    彻底去除写死的 `lift(155 mm) → transit → staging` 绕路拐点；
-    仅当顶置 USB 走廊检测到动态障碍（`obs_z > 0.10 m`）或直连路径规划失败时，才自动插入高空绕行点。
+    四重插槽防擦撞保证：
+      1. MoveIt `/planning_scene` 已附着完整 `454.6×131×465 mm` 工件碰撞网格与插槽/桌面碰撞体；
+      2. 强制经过 `above_pre_insert = pre_insert + [0, 0, +80 mm]` 高空门点后再纯垂直降落，彻底杜绝水平斜扫插槽顶沿与上滚轮；
+      3. C++17 执行器叠加实时插槽安全禁区 AABB（+40 mm XY / +30 mm Z），对跨桌段全轨迹做逐毫秒连续校验；
+      4. 末段降落至 `pre_insert` 降速至 `0.06 rad/s` 并启用 KWR75 接触护卫。
     """
     lift_xyz = np.asarray(here_tcp, dtype=float).copy()
-    lift_xyz[2] += float(lift_clear_mm) / 1000.0
+    lift_xyz[2] += max(float(lift_clear_mm), 120.0) / 1000.0
+    above_pre_xyz = np.asarray(pre_insert_xyz, dtype=float).copy()
+    above_pre_xyz[2] += max(float(above_pre_insert_mm), 60.0) / 1000.0
     q_init = list(start_q) if start_q is not None else node.arm_positions()
 
     p_lift = node.plan_cartesian(lift_xyz, grasp_quat, assembly_vel, q_init, avoid_collisions=False)
@@ -316,61 +339,71 @@ def plan_and_execute_two_anchor_transit(
     q_after_lift = [float(v) for v in p_lift[-1]["q"][:6]]
     segs = [[[float(v) for v in pt["q"][:6]] for pt in p_lift]]
     blend_radii: list[float] = []
-    route_tag = "direct_2anchor"
+    route_tag = "safe_2anchor_above_slot"
 
     if obs_z > 0.10:
         via_xyz = np.asarray(fallback_transit_xyz, dtype=float).copy()
         via_xyz[2] = max(float(via_xyz[2]), min(1.06, obs_z + 0.63))
         g_via = node.ik(via_xyz, grasp_quat, seed=q_after_lift)
         p_via = node.plan_joint(g_via, transit_vel, q_after_lift) if g_via else None
-        g_pre = node.ik(pre_insert_xyz, pre_insert_quat, seed=p_via[-1]["q"]) if p_via else None
-        p_pre = node.plan_joint(g_pre, transit_vel, p_via[-1]["q"]) if g_pre else None
-        if not (p_via and p_pre):
+        g_above = node.ik(above_pre_xyz, pre_insert_quat, seed=p_via[-1]["q"]) if p_via else None
+        p_above = node.plan_joint(g_above, transit_vel, p_via[-1]["q"]) if g_above else None
+        if not (p_via and p_above):
             return False, False, "obstacle_reroute_plan_failed"
         segs.append([[float(v) for v in pt["q"][:6]] for pt in p_via])
-        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_pre])
-        blend_radii = [0.0, 0.12]
-        route_tag = f"obs_reroute(z={via_xyz[2]:.2f}m)"
+        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above])
+        blend_radii = [0.0, 0.08]
+        route_tag = f"obs_reroute(z={via_xyz[2]:.2f}m)+above80"
     else:
-        g_pre = node.ik(pre_insert_xyz, pre_insert_quat, seed=q_after_lift)
-        p_pre = node.plan_joint(g_pre, transit_vel, q_after_lift) if g_pre else None
-        if p_pre:
-            segs.append([[float(v) for v in pt["q"][:6]] for pt in p_pre])
-            blend_radii = [0.02]
+        g_above = node.ik(above_pre_xyz, pre_insert_quat, seed=q_after_lift)
+        p_above = node.plan_joint(g_above, transit_vel, q_after_lift) if g_above else None
+        if p_above:
+            segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above])
+            blend_radii = [0.0]  # 垂直离桌完成前不提前拐弯
         else:
-            # 若 MoveIt 直连绕障失败，自动退回高空过道点（仍省去 staging）
+            # 若 MoveIt 直连绕障失败，自动退回高空过道点再进 above_pre_insert
             g_via = node.ik(fallback_transit_xyz, grasp_quat, seed=q_after_lift)
             p_via = node.plan_joint(g_via, transit_vel, q_after_lift) if g_via else None
-            g_pre2 = node.ik(pre_insert_xyz, pre_insert_quat, seed=p_via[-1]["q"]) if p_via else None
-            p_pre2 = node.plan_joint(g_pre2, transit_vel, p_via[-1]["q"]) if g_pre2 else None
-            if not (p_via and p_pre2):
+            g_above2 = node.ik(above_pre_xyz, pre_insert_quat, seed=p_via[-1]["q"]) if p_via else None
+            p_above2 = node.plan_joint(g_above2, transit_vel, p_via[-1]["q"]) if g_above2 else None
+            if not (p_via and p_above2):
                 return False, False, "two_anchor_and_via_plan_failed"
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_via])
-            segs.append([[float(v) for v in pt["q"][:6]] for pt in p_pre2])
-            blend_radii = [0.0, 0.12]
-            route_tag = "high_via_fallback"
+            segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above2])
+            blend_radii = [0.0, 0.08]
+            route_tag = "high_via+above80"
+
+    # 末段从 pre_insert + 80 mm 纯垂直慢速对正落入 pre_insert（零横向摆动，防擦槽口滚轮）
+    q_at_above = segs[-1][-1]
+    p_drop = node.plan_cartesian(pre_insert_xyz, pre_insert_quat, min(assembly_vel, 0.04), q_at_above, avoid_collisions=False)
+    if not p_drop:
+        return False, False, "above_to_pre_insert_drop_failed"
+    transit_until_seg = len(segs) - 1
+    segs.append([[float(v) for v in pt["q"][:6]] for pt in p_drop])
+    blend_radii.append(0.0)  # 在槽口正上方完全对正后再垂直降落
 
     spd_chain = min(float(max_joint_speed_cap or 0.20), 0.20)
     if plan_only:
         node.advance_sim(p_lift, phase="lift", safety_profile="loaded")
-        if len(segs) == 2:
-            node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[1])], phase="pre_insert", safety_profile="loaded")
-        else:
-            node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[1])], phase="transit", safety_profile="loaded")
-            node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[2])], phase="pre_insert", safety_profile="loaded")
-        return True, True, f"plan-only 同构两锚点直飞 ({route_tag}, {len(segs)}段)"
+        for s_i in range(1, len(segs) - 1):
+            node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[s_i])], phase="transit", safety_profile="loaded")
+        node.advance_sim(p_drop, phase="pre_insert", safety_profile="loaded")
+        return True, True, f"plan-only 同构防擦槽搬运 ({route_tag}, {len(segs)}段)"
 
-    seg_caps = [min(spd_chain, 0.12)] + [spd_chain] * (len(segs) - 1)
+    seg_caps = [min(spd_chain, 0.12)] + [spd_chain] * (len(segs) - 2) + [min(spd_chain, 0.06)]
+    slot_aabbs = build_slot_clearance_aabb_list(pre_insert_xyz)
     if mark_exec_fn is not None:
         mark_exec_fn()
     used, ok, det = node._try_cpp_smooth_execute(
         segs,
-        phase=f"lift({lift_clear_mm:.0f}mm)->{route_tag}->pre_insert",
+        phase=f"lift({max(lift_clear_mm, 120.0):.0f}mm)->{route_tag}->pre_insert",
         speed_rad_s=spd_chain,
         segment_speed_caps=seg_caps,
+        static_obstacles=slot_aabbs,
+        static_obstacles_until_seg=transit_until_seg,
         carrying=True,
         safety_profile="loaded",
-        contact_guard=False,
+        contact_guard=True,
         skip_collision_check=False,
         junction_blend_radii=blend_radii,
         max_accel_rad_s2=0.35,

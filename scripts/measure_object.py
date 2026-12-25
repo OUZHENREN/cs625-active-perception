@@ -805,9 +805,31 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
             "credible": len(credible_rows), "group_total": len(results),
             "low_coverage": low_coverage, "reasons": reasons})
     if args.out:
-        pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        pathlib.Path(args.out).write_text(json.dumps(summary, ensure_ascii=False, indent=2))
+        out_path = pathlib.Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_text = json.dumps(summary, ensure_ascii=False, indent=2)
+        out_path.write_text(out_text, encoding="utf-8")
         print(f"写入 {args.out}")
+        # 2026-12-25：真机工件精测通过时自动留存轻量历史快照，供 MuJoCo 实拍批量回放验收收录（不再被下次覆盖丢失）
+        if verdict == "OK" and args.preset == "workpiece" and args.stage == "fine":
+            try:
+                hist_dir = REPO / "runtime" / "measurements" / "history"
+                hist_dir.mkdir(parents=True, exist_ok=True)
+                hist_file = hist_dir / f"workpiece_{stamp}.json"
+                compact = {
+                    k: summary[k]
+                    for k in (
+                        "stamp", "stage", "verdict", "workpiece_yaw_deg",
+                        "coverage_median", "repeatability", "pose_base_centre_mm",
+                        "pose_base_template", "per_group",
+                    )
+                    if k in summary
+                }
+                if "pose_base_template" in summary and summary["pose_base_template"]:
+                    compact["pose_base"] = summary["pose_base_template"]
+                hist_file.write_text(json.dumps(compact, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
     if owns_stage_node and stage_node is not None:
         try:
             stage_node.destroy_node()

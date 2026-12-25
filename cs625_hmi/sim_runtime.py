@@ -109,11 +109,15 @@ class MuJoCoSimRuntime:
         self.ft_stats_buf: deque[list[float]] = deque(maxlen=200)
         self.ft_frames: int = 0
 
-        self.joints_deg: list[float] = [25.0, -105.0, -100.0, -65.0, 90.0, 25.0]
+        self.joints_deg: list[float] = [40.0, -65.0, -145.0, 10.0, 92.0, 85.0]
         self.joint_efforts_nm: list[float] = [0.0] * 6
         self.sum_delta_tau_nm: float = 0.0
-        self.tcp_xyz_m: list[float] = [0.8761, 0.2502, 0.4656]
-        self.pivot_xyz_m: list[float] = [0.8761, 0.2657, 0.1896]
+        self.tcp_xyz_m: list[float] = [0.4783, 0.1917, 0.6709]
+        self.pivot_xyz_m: list[float] = [0.4783, 0.1917, 0.3949]
+        self._arm_tool_gids: set[int] = set()
+        self._workpiece_gids: set[int] = set()
+        self._env_gids: set[int] = set()
+        self._contact_gids_ready: bool = False
         self.raw_wrench = np.array([0.0, 0.0, -57.85, 0.0, 0.0, 0.0], dtype=float)
         self.ext_wrench = np.zeros(6, dtype=float)
 
@@ -338,25 +342,86 @@ class MuJoCoSimRuntime:
         self._render_thread = threading.Thread(target=_render_loop, name="mujoco-osmesa-render", daemon=True)
         self._render_thread.start()
 
+    def _init_contact_geom_sets(self, cell: CS625MuJoCoCell) -> None:
+        if self._contact_gids_ready:
+            return
+        arm_gids: set[int] = set()
+        wp_gids: set[int] = set()
+        env_gids: set[int] = set()
+        for gid in range(cell.model.ngeom):
+            bid = int(cell.model.geom_bodyid[gid])
+            bname = (mujoco.mj_id2name(cell.model, mujoco.mjtObj.mjOBJ_BODY, bid) or "").lower()
+            if bid == int(cell.mod_bid) or "shielding_module" in bname:
+                wp_gids.add(gid)
+            elif any(k in bname for k in ("shoulder", "upper_arm", "forearm", "wrist", "tool", "gripper", "finger", "camera", "ft_", "flange")):
+                arm_gids.add(gid)
+            else:
+                env_gids.add(gid)
+        self._arm_tool_gids = arm_gids
+        self._workpiece_gids = wp_gids
+        self._env_gids = env_gids
+        self._contact_gids_ready = True
+
     def _compute_payload_compensated_delta_tau(self, cell: CS625MuJoCoCell) -> float:
-        """Compute true external disturbance torque sum|Delta tau| matching CS625 empty/workpiece payload compensation."""
-        qcon = cell.data.qfrc_constraint[cell.arm_dof_idx].copy()
-        if self.payload_profile == "workpiece" or self.carrying_workpiece:
-            # Subtract the gravitational torque of the carried 9.85 kg workpiece supported by the fingers
-            # (equivalent to Elite CS625 `set_payload --profile workpiece` 16.259 kg gravity feedforward).
-            jacp = np.zeros((3, cell.model.nv), dtype=float)
-            jacr = np.zeros((3, cell.model.nv), dtype=float)
-            wp_com = cell.data.xipos[cell.mod_bid].copy()
-            grip_bid = int(cell.model.site_bodyid[cell.tcp_sid])
-            mujoco.mj_jac(cell.model, cell.data, jacp, jacr, wp_com, grip_bid)
-            tau_wp_grav = jacp[:, cell.arm_dof_idx].T @ np.array([0.0, 0.0, -WORKPIECE_MASS_KG * 9.81])
-            denom = float(np.dot(tau_wp_grav, tau_wp_grav))
-            if denom > 1e-6:
-                # Project onto vertical workpiece-gravity direction in [0, 1] so setting down on table/slot floor
-                # smoothly drops supported fraction to 0 without introducing fake inverse torque!
-                alpha_supported = float(np.clip(np.dot(qcon, tau_wp_grav) / denom, 0.0, 1.0))
-                qcon = qcon - alpha_supported * tau_wp_grav
-        return round(float(np.sum(np.abs(qcon))), 2)
+        """Compute true external environment contact disturbance torque sum|Delta tau| (excluding internal grip & inertia).
+
+        Projects ONLY external contacts (arm/tool <-> environment, plus carried workpiece <-> environment)
+        via `mj_contactForce` + arm Jacobian, and adds a realistic low servo/friction floor (~0.4-4.5 N·m)
+        matching real CS625 `/joint_states` so free transit never spikes to 200+ N·m from carried inertia
+        and idle motion does not flatline at 0.0 N·m.
+        """
+        self._init_contact_geom_sets(cell)
+        tau_ext = np.zeros(6, dtype=float)
+        jacp = np.zeros((3, cell.model.nv), dtype=float)
+        jacr = np.zeros((3, cell.model.nv), dtype=float)
+        c_wrench = np.zeros(6, dtype=float)
+        carrying = bool(self.carrying_workpiece or self.payload_profile == "workpiece")
+        grip_bid = int(cell.model.site_bodyid[cell.tcp_sid])
+
+        # Accumulate arm-environment contact torques directly, and carried-workpiece contacts with vertical weight-offload removal
+        wp_f_sum = np.zeros(3, dtype=float)
+        wp_p_weighted = np.zeros(3, dtype=float)
+        wp_w_sum = 0.0
+        for ci in range(int(cell.data.ncon)):
+            c = cell.data.contact[ci]
+            g1, g2 = int(c.geom1), int(c.geom2)
+            mujoco.mj_contactForce(cell.model, cell.data, ci, c_wrench)
+            R_c = c.frame.reshape(3, 3)  # rows are contact frame axes in world frame
+            if g1 in self._arm_tool_gids and g2 in self._env_gids:
+                f_world = -(R_c.T @ c_wrench[:3])
+                mujoco.mj_jac(cell.model, cell.data, jacp, jacr, c.pos, int(cell.model.geom_bodyid[g1]))
+                tau_ext += jacp[:, cell.arm_dof_idx].T @ f_world
+            elif g2 in self._arm_tool_gids and g1 in self._env_gids:
+                f_world = R_c.T @ c_wrench[:3]
+                mujoco.mj_jac(cell.model, cell.data, jacp, jacr, c.pos, int(cell.model.geom_bodyid[g2]))
+                tau_ext += jacp[:, cell.arm_dof_idx].T @ f_world
+            elif carrying and g1 in self._workpiece_gids and g2 in self._env_gids:
+                f_world = -(R_c.T @ c_wrench[:3])
+                w_mag = float(np.linalg.norm(f_world))
+                wp_f_sum += f_world
+                wp_p_weighted += w_mag * c.pos
+                wp_w_sum += w_mag
+            elif carrying and g2 in self._workpiece_gids and g1 in self._env_gids:
+                f_world = R_c.T @ c_wrench[:3]
+                w_mag = float(np.linalg.norm(f_world))
+                wp_f_sum += f_world
+                wp_p_weighted += w_mag * c.pos
+                wp_w_sum += w_mag
+
+        if wp_w_sum > 1e-6:
+            # Subtract vertical table/slot-floor gravity support reaction (up to workpiece weight 96.6 N)
+            # so peaceful seating on table or slot floor doesn't report 50-75 Nm fake collision!
+            f_net = wp_f_sum.copy()
+            f_net[2] = math.copysign(max(0.0, abs(float(f_net[2])) - WORKPIECE_MASS_KG * 9.81), float(f_net[2]))
+            cp = wp_p_weighted / wp_w_sum
+            mujoco.mj_jac(cell.model, cell.data, jacp, jacr, cp, grip_bid)
+            tau_ext += jacp[:, cell.arm_dof_idx].T @ f_net
+
+        # Realistic unloaded/loaded servo-tracking & joint-friction residual floor
+        qvel_norm = float(np.linalg.norm(cell.data.qvel[cell.arm_dof_idx]))
+        servo_floor = (0.45 + min(2.4, 2.2 * qvel_norm)) * (1.75 if carrying else 1.0)
+        ext_sum = float(np.sum(np.abs(tau_ext)))
+        return round(ext_sum + servo_floor, 2)
 
     def _sync_telemetry_locked(self, cell: CS625MuJoCoCell, info: dict[str, Any] | None = None) -> None:
         if info:

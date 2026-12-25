@@ -23,8 +23,8 @@ if str(REPO_ROOT) not in sys.path:
 from sim_mujoco.geometry_extract import load_cell_configs
 
 
-def load_recorded_workpiece_poses(*, max_poses: int = 16) -> list[dict[str, Any]]:
-    """Return deduplicated real captured workpiece poses sorted by yaw offset."""
+def load_recorded_workpiece_poses(*, max_poses: int = 24) -> list[dict[str, Any]]:
+    """Return deduplicated real captured workpiece poses sorted by yaw offset (scans runtime + history + archive)."""
     cfgs = load_cell_configs()
     base_p = np.array(cfgs["real_cell"]["module"]["pose_world"][:3], dtype=float)
     base_rpy = np.array(cfgs["real_cell"]["module"]["pose_world"][3:6], dtype=float)
@@ -36,18 +36,27 @@ def load_recorded_workpiece_poses(*, max_poses: int = 16) -> list[dict[str, Any]
     x_max, y_max = float(wt["xy_max"][0]) - 0.02, float(wt["xy_max"][1]) - 0.04
 
     meas_dir = REPO_ROOT / "runtime" / "measurements"
-    if not meas_dir.is_dir():
+    scan_files: list[pathlib.Path] = []
+    if meas_dir.is_dir():
+        scan_files.extend(sorted(meas_dir.glob("*.json")))
+        hist_dir = meas_dir / "history"
+        if hist_dir.is_dir():
+            scan_files.extend(sorted(hist_dir.glob("workpiece_*.json"), reverse=True))
+    arch_dir = pathlib.Path.home() / "cs625_experiment_archive"
+    if arch_dir.is_dir():
+        scan_files.extend(sorted(arch_dir.glob("2026*/measurements/workpiece*.json"), reverse=True))
+    if not scan_files:
         return []
 
     candidates: list[dict[str, Any]] = []
-    for p in sorted(meas_dir.glob("*.json")):
+    for p in scan_files:
         if any(tok in p.name for tok in ("slot", "station_gap", "prior")):
             continue
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
-        pb = d.get("pose_base")
+        pb = d.get("pose_base") or d.get("pose_base_template")
         if not pb and isinstance(d.get("per_group"), list) and d["per_group"]:
             pb = d["per_group"][0].get("pose_base")
         if not pb or "translation" not in pb or "quaternion" not in pb:
@@ -75,9 +84,11 @@ def load_recorded_workpiece_poses(*, max_poses: int = 16) -> list[dict[str, Any]
         dy_mm = (t[1] - base_p[1]) * 1000.0
         verdict = str(d.get("verdict", "OK" if d.get("ok") else "?"))
         stage = str(d.get("stage", "fine" if "fine" in p.name else "coarse"))
-        score = (2 if verdict == "OK" else 0) + (1 if stage == "fine" else 0) + (2 if p.name == "workpiece_latest.json" else 0)
+        is_recent_hist = (p.parent.name == "history") or (p.name == "workpiece_latest.json")
+        score = (2 if verdict == "OK" else 0) + (1 if stage == "fine" else 0) + (3 if is_recent_hist else 0)
+        pose_id = p.stem if p.parent.name != "measurements" else (f"arch_{p.parent.parent.name[:15]}" if "archive" in str(p) else p.stem)
         candidates.append({
-            "id": p.stem,
+            "id": pose_id,
             "file": p.name,
             "verdict": verdict,
             "stage": stage,

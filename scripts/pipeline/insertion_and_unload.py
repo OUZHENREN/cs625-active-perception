@@ -63,7 +63,7 @@ def execute_withdraw_to_standby(
     plan_only: bool = False,
 ) -> tuple[bool, bool, str]:
     """释放后纯直线撤爪 >= 150 mm (`blend_r=0.0`) + 单段平滑直返 `standby_dual_table`。"""
-    clear_m = max(float(safe_clear_mm) / 1000.0, 0.150)
+    clear_m = max(float(safe_clear_mm) / 1000.0, 0.250)
     retreat_xyz = np.asarray(here_tcp, dtype=float) - np.asarray(active_axis, dtype=float) * clear_m
     q_init = list(start_q) if start_q is not None else node.arm_positions()
 

@@ -151,10 +151,13 @@ html, body {
 .pane-head h2 { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 
 /* High-Density Grids */
-.mission-grid-3 { display: grid; grid-template-columns: 325px minmax(440px, 1.45fr) 365px; gap: 10px; align-items: start; }
+.mission-grid-3 { display: grid; grid-template-columns: 308px minmax(380px, 1.45fr) 338px; gap: 10px; align-items: start; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.grid-force { display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; }
-.kpi-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.grid-force { display: grid; grid-template-columns: 1.45fr 1fr; gap: 10px; align-items: start; }
+.kpi-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.kpi-grid-6.kpi-compact .kpi { padding: 5px 8px; gap: 1px; }
+.kpi-grid-6.kpi-compact .val { font-size: 15px; }
+.kpi-grid-6.kpi-compact .muted { font-size: 10px; }
 .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 
 .card {
@@ -269,8 +272,9 @@ html, body {
 }
 
 .dual-cam-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dual-cam-strip.cam-usb-wide { grid-template-columns: 1fr 1.6fr; }
 .cam-tile {
-  position: relative; aspect-ratio: 16 / 10; height: auto; min-height: 220px; max-height: 290px;
+  position: relative; aspect-ratio: auto; height: clamp(205px, 23vh, 265px);
   background: var(--canvas-bg);
   border: 1px solid var(--border); border-radius: 5px; overflow: hidden; cursor: pointer;
   display: flex; align-items: center; justify-content: center;
@@ -278,10 +282,14 @@ html, body {
 .cam-tile:hover { border-color: var(--accent); }
 .cam-tile img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cam-tile-lg {
-  aspect-ratio: 16 / 10; height: auto; min-height: 360px; max-height: min(64vh, 640px);
+  aspect-ratio: auto; height: clamp(290px, 34vh, 360px);
   cursor: zoom-in;
 }
-.cam-tile-lg img { object-fit: contain; }
+.cam-tile-overlay {
+  aspect-ratio: auto; height: clamp(235px, 28vh, 300px);
+  cursor: zoom-in;
+}
+.cam-tile-lg img, .cam-tile-overlay img { object-fit: contain; }
 .img-lightbox {
   position: fixed; inset: 0; z-index: 120; background: rgba(4, 8, 14, 0.92);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -347,21 +355,21 @@ html, body {
 .coord-cell { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 4px; padding: 5px 7px; font-size: 11px; }
 .coord-cell span { display: block; color: var(--text-muted); font-size: 10px; }
 
-/* Force Control 8-State Band & 8 Protection Lamps */
-.state-band { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; }
+/* Force Control 8-State Band & 8 Protection Lamps (compact above-the-fold) */
+.state-band { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
 .state-chip {
-  padding: 6px 4px; border-radius: 4px; text-align: center;
+  padding: 4px 3px; border-radius: 4px; text-align: center;
   background: var(--surface-alt); border: 1px solid var(--border);
-  font-size: 11px; color: var(--text-muted);
+  font-size: 10.5px; color: var(--text-muted); line-height: 1.2;
 }
-.state-chip strong { display: block; font-family: var(--font-mono); font-size: 10px; }
+.state-chip strong { display: block; font-family: var(--font-mono); font-size: 9.5px; }
 .state-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .state-chip.abort { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
 
-.lamp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.lamp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 .lamp-item {
   background: var(--surface-alt); border: 1px solid var(--border); border-radius: 4px;
-  padding: 6px 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px;
+  padding: 4px 7px; display: flex; justify-content: space-between; align-items: center; gap: 5px; font-size: 10.5px;
 }
 .lamp-val { font-family: var(--font-mono); font-weight: 600; }
 .lamp-item.ok .lamp-val { color: var(--ok); }
@@ -377,6 +385,9 @@ html, body {
 .kpi .val { font-size: 18px; font-weight: 700; }
 
 .osc-wrap canvas { width: 100%; display: block; background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 4px; }
+#canvasForce { height: 185px; }
+#canvasTorque { height: 165px; }
+#canvasGripper { height: 110px; }
 .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
 .chart-legend { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 10.5px; }
 .legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -498,19 +509,23 @@ details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
 
 @media (min-width: 1800px) {
   body { font-size: 14px; }
-  .workspace { padding: 14px 20px 24px; }
+  .workspace { padding: 12px 18px 20px; }
   .pane { max-width: 2200px; margin: 0 auto; width: 100%; }
-  .mission-grid-3 { grid-template-columns: 330px minmax(680px, 1.55fr) 440px; gap: 14px; }
-  .viewport-box { height: clamp(470px, 50vh, 580px); }
-  .cam-tile { min-height: 250px; max-height: 310px; }
-  .cam-tile-lg { min-height: 440px; max-height: min(64vh, 660px); }
-  .console-box { height: 235px; font-size: 12px; }
-  .phase-list { max-height: 540px; }
+  .mission-grid-3 { grid-template-columns: 330px minmax(640px, 1.55fr) 420px; gap: 12px; }
+  .viewport-box { height: clamp(440px, 46vh, 540px); }
+  .cam-tile { height: clamp(235px, 24vh, 285px); }
+  .cam-tile-lg { height: clamp(320px, 34vh, 380px); }
+  .cam-tile-overlay { height: clamp(260px, 28vh, 320px); }
+  #canvasForce { height: 205px; }
+  #canvasTorque { height: 185px; }
+  #canvasGripper { height: 120px; }
+  .console-box { height: 215px; font-size: 12px; }
+  .phase-list { max-height: 520px; }
   .effort-mini-head { font-size: 11.5px; }
   .effort-mini canvas { height: 42px; }
 }
-@media (max-width: 1280px) {
-  .mission-grid-3 { grid-template-columns: 280px 1fr; }
+@media (max-width: 1400px) {
+  .mission-grid-3 { grid-template-columns: 295px 1fr; }
   .mission-grid-3 > :nth-child(3) { grid-column: 1 / -1; }
 }
 @media (max-width: 900px) {

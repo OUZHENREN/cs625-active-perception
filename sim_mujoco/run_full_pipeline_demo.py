@@ -421,8 +421,24 @@ def _run_unload_stage(
         cell, place_clear + np.array([0.0, 0.0, 0.22]), place_rot, linear_speed_m_s=0.075, settle_s=0.25,
         phase="d9a_withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
     )
-    cell.step_hold(0.30)
-    t_unload += d_lift + d_lvl + d_tr1 + d_tr2 + d_pl + 1.15 + d_wd_x + d_wd
+    # Return to daily dual-table standby pose (aligned with real unload d9c_baseline -> standby_dual_table)
+    q_sb = cell.standby_joints_rad()
+    d_sb = 0.0
+    if stop_event is None or not stop_event.is_set():
+        traj_sb, dur_sb = minimum_jerk_trajectory(
+            cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), dt=0.02
+        )
+        sub_sb = max(1, int(round(0.02 / cell.dt)))
+        for idx_sb, qk in enumerate(traj_sb):
+            if stop_event is not None and stop_event.is_set():
+                break
+            cell.data.ctrl[cell.arm_act_idx] = qk
+            cell.step_physics(sub_sb)
+            if on_step is not None and idx_sb % 2 == 0:
+                on_step(cell, {"phase": "d9c_baseline", "carrying": False, "payload_profile": "empty"})
+        d_sb = float(dur_sb)
+    cell.step_hold(0.20)
+    t_unload += d_lift + d_lvl + d_tr1 + d_tr2 + d_pl + 1.15 + d_wd_x + d_wd + d_sb
 
     mp_final, mr_final = cell.get_workpiece_pose()
     place_err_mm = round(float(np.linalg.norm(mp_final[:2] - target_table_xyz[:2]) * 1000.0), 2)
@@ -525,15 +541,17 @@ def run_full_thesis_pipeline(
                     return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
                 c_info: dict[str, Any] = {"phase": "observe:workpiece_coarse_efficient", "carrying": False, "payload_profile": "empty"}
                 if c_i == 0:
-                    c_info["log"] = "顶部相机粗定位工件，开始闭环多视角 Z-buffer Fisher NBV 规划..."
+                    c_info["log"] = "从双桌基准位起步：顶置相机粗定位工件，开始闭环主动 Fisher NBV 规划..."
                 on_step(cell, c_info)
 
         # Stage 1: Overhead USB coarse localization + closed-loop 6-DOF wrist NBV + Open3D ICP
+        # Align with real mainline: min_views=1 (early-stop on 1 golden-cone view when sigma & Fisher pass; auto-shoot view 2/3 if occluded)
         nbv_res = run_nbv_episode(
             cell,
             "dual_cam_free_nbv",
             trial_id=0,
             max_views=3,
+            min_views=1,
             transit_vmax_rad_s=max(0.35, transit_speed_rad_s),
             animate_views=(on_step is not None),
             on_view_step=on_step,
@@ -810,13 +828,35 @@ def run_full_thesis_pipeline(
             cell, wd_clear_p, cur_R, linear_speed_m_s=0.03, settle_s=0.05,
             phase="withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
+        # Ascend clear of BOTH workpiece handle AND slot top frame (Z >= 0.78 m) before slewing to standby_dual_table!
+        wd_top_z = max(float(wd_clear_p[2]) + 0.32, 0.78)
         ok5, d5 = _step_cart_move_with_cb(
-            cell, wd_clear_p + np.array([0.0, 0.0, 0.16]), cur_R, linear_speed_m_s=0.07,
+            cell, np.array([float(wd_clear_p[0]), float(wd_clear_p[1]), wd_top_z], dtype=float), cur_R,
+            linear_speed_m_s=0.10, settle_s=0.08,
             phase="withdraw", carrying=False, payload_profile="empty", on_step=on_step, stop_event=stop_event,
         )
+        # Return smoothly to daily dual-table standby pose (matching real withdraw -> standby_dual_table!)
+        d_sb_load = 0.0
+        if scope == "load" and (stop_event is None or not stop_event.is_set()):
+            q_sb = cell.standby_joints_rad()
+            traj_sb, dur_sb = minimum_jerk_trajectory(
+                cell.get_arm_joints(), q_sb, max_joint_speed_rad_s=max(0.35, transit_speed_rad_s), dt=0.02
+            )
+            sub_sb = max(1, int(round(0.02 / cell.dt)))
+            for idx_sb, qk in enumerate(traj_sb):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                cell.data.ctrl[cell.arm_act_idx] = qk
+                cell.step_physics(sub_sb)
+                if on_step is not None and (idx_sb == 0 or idx_sb % 2 == 0):
+                    sb_info: dict[str, Any] = {"phase": "standby_dual_table", "carrying": False, "payload_profile": "empty"}
+                    if idx_sb == 0:
+                        sb_info["log"] = "撤爪离槽完成，平滑返回双桌日常基准位 (standby_dual_table)..."
+                    on_step(cell, sb_info)
+            d_sb_load = float(dur_sb)
         cell.step_hold(0.25)
         phys_depth_mm, final_tilt_deg = _measure_seated_depth_and_tilt(cell)
-        t_cycle += 1.10 + d5x + d5
+        t_cycle += 1.10 + d5x + d5 + d_sb_load
 
         expected_depth_mm = 449.64 - float(cell.floor_dz_mm)
         bottom_err_mm = round(abs(phys_depth_mm - expected_depth_mm), 2)

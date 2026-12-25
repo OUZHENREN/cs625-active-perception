@@ -150,28 +150,78 @@ def record_pose() -> int:
     return 0
 
 
-def load_target_deg() -> list[float]:
-    config = yaml.safe_load(COMMON.read_text(encoding="utf-8"))
-    pose = config.get("j4_park_pose") or {}
+PROFILE_META = {
+    "long_term": (
+        "long_term_park_pose",
+        "长期断电首选（竖直软垫卸荷位：KWR75 0° 弯矩 0.24 N·m，建议下方垫 15–16 cm 软海绵/木块托底）",
+    ),
+    "suspended": (
+        "long_term_suspended_pose",
+        "长期断电悬空折中位（免垫块：|τ_J4|=6.48 N·m、KWR75 弯矩 1.66 N·m、净空 94.7 mm）",
+    ),
+    "standby": (
+        "observe.standby_dual_table",
+        "日常双桌待命基准位（偏工件桌、不遮顶置 USB、适合通电作业间待机，严禁作为 1 个月断电停机位）",
+    ),
+    "j4_legacy": (
+        "j4_park_pose",
+        "旧版 J4 停车位（2026-11-20，|τ_J4|=3.55 N·m、KWR75 弯矩 2.47 N·m）",
+    ),
+}
+
+
+def load_profile_spec(profile: str = "long_term") -> tuple[list[float], str]:
+    config = yaml.safe_load(COMMON.read_text(encoding="utf-8")) or {}
+    key, desc = PROFILE_META.get(profile, PROFILE_META["long_term"])
+    if key == "observe.standby_dual_table":
+        pose = ((config.get("observe") or {}).get("standby_dual_table")) or {}
+    else:
+        pose = config.get(key) or {}
     values = pose.get("joints_deg")
     if not values or len(values) != 6:
-        raise SystemExit("config 的 j4_park_pose.joints_deg 不是 6 个数，先用 --record 记录")
-    return [float(v) for v in values]
+        raise SystemExit(f"config 的 {key}.joints_deg 不是 6 个数，先检查 common.yaml 或用 --record 记录")
+    return [float(v) for v in values], desc
 
 
-def main() -> int:
+def load_target_deg(profile: str = "long_term") -> list[float]:
+    target, _ = load_profile_spec(profile)
+    return target
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--profile",
+        choices=tuple(PROFILE_META.keys()),
+        default="long_term",
+        help="停机/待命档位：long_term(过年竖直软垫卸荷，默认) | suspended(免垫块悬空) | standby(日常基准位) | j4_legacy(旧J4位)",
+    )
+    parser.add_argument("--dry-run", action="store_true",
+                        help="仅离线打印目标关节角、安全限位校验与物理建议（不依赖 ROS，不动臂）")
     parser.add_argument("--record", action="store_true",
-                        help="把当前六轴位姿记录为停车位姿（不改动机械臂）")
+                        help="把当前六轴位姿记录为 j4_park_pose（不改动机械臂）")
     parser.add_argument("--execute", action="store_true",
                         help="真正移动机械臂（默认只规划）")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.record:
         return record_pose()
 
-    target = load_target_deg()
+    target, desc = load_profile_spec(args.profile)
+    print(f"[park:{args.profile}] {desc}")
+    for name, val in zip(JOINT_ORDER, target):
+        lo, hi = ABSOLUTE_LIMITS_DEG[name]
+        if not (lo <= val <= hi):
+            print(f"REFUSED: 目标 {name}={val:.2f}° 超出绝对安全区间 [{lo}, {hi}]")
+            return 3
+    if args.dry_run:
+        print("目标六轴关节角（全部通过绝对安全区间校验）：")
+        for name, val in zip(JOINT_ORDER, target):
+            print(f"  {name:<22}{val:9.2f}°")
+        print("（dry-run 完成，未触发真机运动）")
+        return 0
+
     current, _ = read_joints_and_tcp()
     if current is None:
         print("读不到 /joint_states，无法回位")
@@ -179,15 +229,15 @@ def main() -> int:
 
     travel = {name: target[i] - current[name] for i, name in enumerate(JOINT_ORDER)}
     worst = max(travel.items(), key=lambda kv: abs(kv[1]))
-    print("目标停车位姿 vs 当前：")
+    print("目标停机/待命位姿 vs 当前：")
     for name in JOINT_ORDER:
         print(f"  {name:<22}{current[name]:9.2f}° → {target[JOINT_ORDER.index(name)]:9.2f}°"
               f"  (Δ {travel[name]:+7.2f}°)")
     if max(abs(v) for v in travel.values()) < 0.5:
-        print("\n当前已经在停车位姿附近（所有关节 <0.5°），无需移动。")
+        print("\n当前已经在目标位姿附近（所有关节 <0.5°），无需移动。")
         return 0
     print(f"\n最大关节行程：{worst[0]} {worst[1]:+.1f}°"
-          + ("（会被自动分段）" if abs(worst[1]) > 25 else ""))
+          + ("（单段安全区间内直接平滑执行）" if abs(worst[1]) > 25 else ""))
 
     joints_arg = ",".join(f"{v:.3f}" for v in target)
     plan = subprocess.run(
@@ -220,7 +270,9 @@ def main() -> int:
         print(f"执行失败（rc={run.returncode}）："
               + (output.strip().splitlines()[-1] if output.strip() else "?"))
         return 5
-    print("\n已回到停车位姿。")
+    print(f"\n已回到目标位姿 ({args.profile})。")
+    if args.profile == "long_term":
+        print("提示：断电前请在夹爪正下方垫好软海绵/木块托底（距底面 2–3 cm 或轻触承重），再关闭机械臂电源。")
     return 0
 
 

@@ -618,16 +618,16 @@ def _build_candidate_pool_for_arm(
     # global_nbv_reachable / dual_cam_free_nbv / visible_area_nbv:
     # Synced 1:1 with real PS800-E1 brushed-Al golden cone (elev 35-42.5 deg, r 0.69-0.84 m,
     # avoiding <32 deg specular glare & >50 deg steep top-down grazing loss of narrow side face).
-    az_wide = (-150.0, -135.0, -120.0, -105.0, -90.0, -75.0, -60.0, -45.0, -30.0, 0.0, 30.0)
+    az_wide = (-165.0, -150.0, -135.0, -120.0, -105.0, -90.0, -75.0, -60.0, -45.0, -30.0, 0.0, 30.0)
     el_wide = (35.5, 39.0, 42.0)
     r_wide = (0.71, 0.75, 0.80)
     if arm in ("dual_cam_free_nbv", "global_nbv_reachable"):
         strict_pool = generate_reachable_view_pool(
-            cell, target_center, q_seed, mode="real_strict",
-            azimuths_deg=az_wide, elevations_deg=el_wide, radii_m=r_wide, max_candidates=36,
+            cell, target_center, q_seed, mode="unloaded_observe",
+            azimuths_deg=az_wide, elevations_deg=el_wide, radii_m=r_wide, max_candidates=48,
         )
         if len(strict_pool) >= 4:
-            return strict_pool, "real_strict"
+            return strict_pool, "unloaded_observe"
     return (
         generate_reachable_view_pool(
             cell, target_center, q_seed, mode="sim_relaxed",
@@ -759,6 +759,7 @@ def run_nbv_episode(
     trial_id: int,
     *,
     max_views: int = 3,
+    min_views: int = 2,
     target_pos_sigma_mm: float = 0.8,
     target_yaw_sigma_deg: float = 0.25,
     transit_vmax_rad_s: float = 0.60,
@@ -899,9 +900,12 @@ def run_nbv_episode(
         if view_i >= 1:
             wrist_deltas.append(w56_deg)
 
-        # Execute fast smooth S-curve joint motion to selected view (screen against real_strict!)
+        # Execute fast smooth S-curve joint motion to selected view (screen against layered real limits!)
         traj, dur = minimum_jerk_trajectory(q_cur, best_cand.q_ik, max_joint_speed_rad_s=transit_vmax_rad_s, dt=cell.dt)
-        scr = screen_trajectory_for_real(cell.model, traj, cell.dt, speed_cap_rad_s=max(transit_vmax_rad_s, 0.65))
+        scr_prof = "unloaded_observe" if active_ik_mode == "unloaded_observe" else "loaded"
+        scr = screen_trajectory_for_real(
+            cell.model, traj, cell.dt, speed_cap_rad_s=max(transit_vmax_rad_s, 0.65), profile=scr_prof
+        )
         if not scr.passed or not best_cand.in_real_limits:
             all_real_strict = False
         if animate_views and on_view_step is not None:
@@ -961,10 +965,11 @@ def run_nbv_episode(
                     dwell_info["log"] = log_cap
                 on_view_step(cell, dwell_info)
 
-        # Online convergence stopping criterion: require >=2 orthogonal views AND tight 6-DOF Fisher conditioning!
+        # Online convergence stopping criterion: min_views=1 aligns with real 1-view golden-cone early stop
+        # (auto-adding view 2/3 only when under-conditioned); min_views=2 preserves Ch. 4 multi-view fusion benchmarks!
         if (
             arm != "fixed_station"
-            and view_i >= 1
+            and (view_i + 1) >= max(1, int(min_views))
             and pos_sig_mm <= target_pos_sigma_mm
             and yaw_sig_deg <= target_yaw_sigma_deg
             and lmin >= 8000.0

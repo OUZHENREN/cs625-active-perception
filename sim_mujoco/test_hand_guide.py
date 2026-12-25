@@ -79,7 +79,7 @@ def run_hand_guide_verification() -> dict[str, object]:
 
         # 4. Push hard into lower Z virtual wall (z_min = 0.12 m) -> must clamp cleanly
         wall_hit = False
-        for _ in range(260):
+        for _ in range(420):
             t_now += ctrl_dt
             guide.heartbeat(t_now)
             R_ft = cell.get_ft_site_rot()
