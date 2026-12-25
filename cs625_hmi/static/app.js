@@ -331,7 +331,16 @@
     await apiJson("/api/stop", { method: "POST" });
   }
   $("#btnEstop").addEventListener("click", triggerEstop);
-  $("#btnResetEstop").addEventListener("click", () => apiJson("/api/reset_estop", { method: "POST" }));
+  $("#btnResetEstop").addEventListener("click", async () => {
+    const r = await apiJson("/api/reset_estop", { method: "POST" });
+    setFeedback(
+      $("#missionFeedback"),
+      r.ok
+        ? (state.source === "ros2" ? "已解除软件急停；真机续跑前请核对健康门或执行【重挂外部控制】" : "已解除软件急停（可点击【重新开始】或【复位场景】）")
+        : "解除急停失败",
+      !r.ok
+    );
+  });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") triggerEstop();
   });
@@ -485,22 +494,166 @@
 
   function updateRunButtonLabel() {
     const btn = $("#btnRunMission");
+    const btnPause = $("#btnPauseResumeSim");
+    const btnReset = $("#btnResetSimScene");
+    const btnFsPause = $("#btnFsPauseDemo");
+    const recBox = $("#missionRecoveryBox");
     if (!btn) return;
     const t = state.lastTelemetry || {};
-    const busy = Boolean(t.proc_running || t.demo_running || (t.plan_replay && t.plan_replay.running));
-    if (busy) {
-      btn.textContent = "中止当前任务";
-      btn.className = "btn btn-danger-outline";
+    const simDemo = Boolean(t.demo_running);
+    const simPaused = Boolean(t.demo_paused);
+    const busy = Boolean(t.proc_running || simDemo || (t.plan_replay && t.plan_replay.running));
+    const estop = Boolean(t.estop_active);
+    const carrying = Boolean(t.carrying_workpiece);
+    const scopeZh = { load: "装入", unload: "取出", full: "全流程" }[state.scope] || "任务";
+
+    // Sync full-screen Pause/Resume button
+    if (btnFsPause) {
+      btnFsPause.classList.toggle("hidden", state.source !== "sim" || !simDemo);
+      btnFsPause.textContent = simPaused ? "继续" : "暂停";
+      btnFsPause.className = "btn " + (simPaused ? "btn-primary" : "btn-warn-outline") + (state.source !== "sim" || !simDemo ? " hidden" : "");
+    }
+
+    // Primary mission button bar
+    if (state.source === "sim") {
+      if (simDemo) {
+        if (btnPause) {
+          btnPause.classList.remove("hidden");
+          btnPause.textContent = simPaused ? "继续" : "暂停";
+          btnPause.className = simPaused ? "btn btn-primary" : "btn btn-warn-outline";
+          btnPause.style.flex = simPaused ? "1.5" : "1";
+        }
+        btn.textContent = "停止";
+        btn.className = "btn btn-danger-outline";
+        btn.style.flex = "1";
+        btn.disabled = false;
+        if (btnReset) btnReset.classList.toggle("hidden", !simPaused);
+      } else {
+        if (btnPause) btnPause.classList.add("hidden");
+        if (btnReset) btnReset.classList.remove("hidden");
+        const stoppedSim = Boolean(estop || t.mission_phase === "STOPPED" || t.demo_interrupted_phase);
+        btn.className = "btn btn-primary";
+        btn.style.flex = "2";
+        btn.disabled = estop;
+        btn.textContent = estop
+          ? "已急停（请先解除或复位）"
+          : stoppedSim
+            ? `重新开始${scopeZh}仿真`
+            : `运行 MuJoCo ${scopeZh}仿真`;
+      }
+    } else {
+      if (btnPause) btnPause.classList.add("hidden");
+      if (btnReset) btnReset.classList.add("hidden");
+      btn.style.flex = "1";
+      if (busy) {
+        btn.textContent = "中止当前任务";
+        btn.className = "btn btn-danger-outline";
+        btn.disabled = false;
+      } else {
+        btn.className = "btn btn-primary";
+        btn.disabled = estop;
+        if (estop) {
+          btn.textContent = "已急停（请先解除急停）";
+        } else if (state.action === "plan-only") {
+          btn.textContent = `运行${scopeZh} 3D 预演`;
+        } else {
+          btn.textContent = `真机确认执行${scopeZh}`;
+        }
+      }
+    }
+
+    // Update "仅选剩余" shortcut button in real-mode phase toolbar
+    const timings = t.phase_timings || {};
+    const doneKeys = Object.keys(timings).filter((k) => timings[k] && timings[k].ok);
+    const hasPartialDone = doneKeys.length > 0 && doneKeys.length < state.phases.length;
+    if ($("#btnPhaseRemain")) {
+      $("#btnPhaseRemain").classList.toggle("hidden", state.source !== "ros2" || !hasPartialDone);
+    }
+
+    // Context-aware recovery strip (hidden when healthy & idle, auto-shown on pause / stop / E-stop / failure)
+    if (!recBox) return;
+    const hideAllRecBtns = () => {
+      [
+        "#btnRecClearEstop",
+        "#btnRecRehang",
+        "#btnRecSelectRemain",
+        "#btnRecRestart",
+        "#btnRecResetScene",
+        "#btnRecRetreatSlot",
+        "#btnRecSwitchUnload",
+        "#btnRecGoStandby",
+      ].forEach((sel) => {
+        const el = $(sel);
+        if (el) el.classList.add("hidden");
+      });
+    };
+
+    const loadPill = $("#recoveryLoadPill");
+    if (loadPill) {
+      loadPill.textContent = carrying ? "带件 9.85 kg" : "空载";
+      loadPill.className = "pill " + (carrying ? "pill-bad" : "pill-ok");
+    }
+
+    if (state.source === "sim") {
+      if (simPaused) {
+        hideAllRecBtns();
+        recBox.className = "recovery-box info";
+        $("#recoveryTitle").textContent = `仿真已暂停（定格于 ${t.mission_phase || "--"}）`;
+        $("#recoveryHint").textContent = "画面与力控状态已原地定格；点【继续】从当前帧续跑，或【重新开始】/【复位场景】。";
+        $("#btnRecRestart").classList.remove("hidden");
+        $("#btnRecRestart").textContent = "重新开始";
+        return;
+      }
+      const simStopped = !simDemo && (estop || t.mission_phase === "STOPPED" || Boolean(t.demo_interrupted_phase));
+      if (simStopped) {
+        hideAllRecBtns();
+        recBox.className = "recovery-box " + (estop ? "danger" : "");
+        const atPh = t.demo_interrupted_phase ? `（中断于 ${t.demo_interrupted_phase}）` : "";
+        $("#recoveryTitle").textContent = (estop ? "仿真已急停中止" : "仿真已手动停止") + atPh;
+        $("#recoveryHint").textContent = estop
+          ? "急停锁已激活：可点【解除急停】，或直接【复位场景】/【重新开始】回到可控状态。"
+          : "机械臂当前停留在中断姿态：可【重新开始】从头演示，或【复位场景】退回初始待命态。";
+        if (estop) $("#btnRecClearEstop").classList.remove("hidden");
+        $("#btnRecRestart").classList.remove("hidden");
+        $("#btnRecRestart").textContent = estop ? "解除并重跑" : "重新开始";
+        $("#btnRecResetScene").classList.remove("hidden");
+        return;
+      }
+      recBox.classList.add("hidden");
       return;
     }
-    btn.className = "btn btn-primary";
-    const scopeZh = { load: "装入", unload: "取出", full: "全流程" }[state.scope] || "任务";
-    if (state.source === "sim") {
-      btn.textContent = `运行 MuJoCo ${scopeZh}仿真`;
-    } else if (state.action === "plan-only") {
-      btn.textContent = `运行${scopeZh} 3D 预演`;
+
+    // Real ROS 2 mode recovery strip
+    const rosInterrupted =
+      !busy &&
+      (estop || Boolean(t.proc_stopped_by_user) || (t.proc_last_exit != null && Number(t.proc_last_exit) !== 0));
+    if (!rosInterrupted) {
+      recBox.classList.add("hidden");
+      return;
+    }
+    hideAllRecBtns();
+    recBox.className = "recovery-box " + (carrying || estop ? "danger" : "");
+    if (carrying) {
+      $("#recoveryTitle").textContent = estop ? "带件急停中止（9.85 kg 在爪）" : "带件任务中断（9.85 kg 在爪）";
+      $("#recoveryHint").textContent =
+        "严禁从头重跑或初始化夹爪。请先核对安全与重挂外部控制，再【选中剩余续跑】、【沿轨迹退槽】或【切至取出流程】。";
     } else {
-      btn.textContent = `真机确认执行${scopeZh}`;
+      $("#recoveryTitle").textContent = estop ? "真机已急停中止（空载）" : "真机任务已中断（空载）";
+      $("#recoveryHint").textContent =
+        "真机停止后须从当前实测关节角重新规划：按序解除急停 → 核对/重挂外部控制 → 选【选中剩余续跑】或【全选重跑】。";
+    }
+    if (estop) $("#btnRecClearEstop").classList.remove("hidden");
+    $("#btnRecRehang").classList.remove("hidden");
+    if (state.phases.length > 0) {
+      $("#btnRecSelectRemain").classList.remove("hidden");
+    }
+    if (carrying) {
+      $("#btnRecRetreatSlot").classList.remove("hidden");
+      $("#btnRecSwitchUnload").classList.remove("hidden");
+    } else {
+      $("#btnRecRestart").classList.remove("hidden");
+      $("#btnRecRestart").textContent = "重置全选重跑";
+      $("#btnRecGoStandby").classList.remove("hidden");
     }
   }
 
@@ -596,6 +749,31 @@
     });
   });
 
+  function selectRemainingPhases() {
+    const t = state.lastTelemetry || {};
+    const timings = t.phase_timings || {};
+    const checks = $$("#phaseChecklist input");
+    if (!checks.length) return;
+    // Find first phase that has NOT passed ok=True in the current session
+    let firstIncompleteIdx = checks.findIndex((c) => {
+      const rec = timings[c.dataset.key];
+      return !(rec && rec.ok);
+    });
+    if (firstIncompleteIdx < 0) firstIncompleteIdx = 0;
+    checks.forEach((c, idx) => {
+      c.checked = idx >= firstIncompleteIdx;
+    });
+    updatePhaseBudget();
+    const remainCnt = checks.length - firstIncompleteIdx;
+    const startPhase = state.phases[firstIncompleteIdx];
+    const startLbl = startPhase ? startPhase.label : checks[firstIncompleteIdx].dataset.key;
+    setFeedback(
+      $("#missionFeedback"),
+      `已选中剩余 ${remainCnt}/${checks.length} 个阶段（从「${startLbl}」起续跑）；请核对模式后点击下方主按钮执行`,
+      false
+    );
+  }
+
   $("#btnPhaseAll").addEventListener("click", () => {
     $$("#phaseChecklist input").forEach((c) => (c.checked = true));
     updatePhaseBudget();
@@ -612,6 +790,127 @@
     $$("#phaseChecklist input").forEach((c) => (c.checked = !["感知", "建模"].includes(c.dataset.grp)));
     updatePhaseBudget();
   });
+  if ($("#btnPhaseRemain")) {
+    $("#btnPhaseRemain").addEventListener("click", selectRemainingPhases);
+  }
+
+  async function pauseOrResumeSim() {
+    const t = state.lastTelemetry || {};
+    if (!t.demo_running) return;
+    if (t.demo_paused) {
+      const r = await apiJson("/api/sim/resume_demo", { method: "POST" });
+      setFeedback($("#missionFeedback"), r.ok ? "已从暂停点原位继续仿真" : (r.data.error || "继续失败"), !r.ok);
+    } else {
+      const r = await apiJson("/api/sim/pause_demo", { method: "POST" });
+      setFeedback($("#missionFeedback"), r.ok ? "已暂停仿真（可点击【继续】原位续跑）" : (r.data.error || "暂停失败"), !r.ok);
+    }
+  }
+
+  async function resetSimSceneAction() {
+    const poseId = $("#recordedPoseSel")?.value || "default";
+    const r = await apiJson("/api/sim/reset_scene", {
+      method: "POST",
+      body: JSON.stringify({ pose_id: poseId }),
+    });
+    setFeedback($("#missionFeedback"), r.ok ? "仿真场景已复位至初始待命态" : (r.data.error || "场景复位失败"), !r.ok);
+    refreshVisibleCameras(true);
+  }
+
+  async function restartSimDemoAction() {
+    const speed = parseFloat($("#speedTierSel").value);
+    const poseId = $("#recordedPoseSel").value || "default";
+    const r = await apiJson("/api/sim/restart_demo", {
+      method: "POST",
+      body: JSON.stringify({
+        scope: state.scope,
+        speed_tier_rad_s: speed,
+        inject_obstacle: true,
+        pose_id: poseId,
+        controller_mode: state.controllerMode,
+        real_lag_mirror: Boolean($("#chkRealLagMirror")?.checked),
+      }),
+    });
+    if (!r.ok) {
+      setFeedback($("#missionFeedback"), r.data.error || "重新开始失败", true);
+    } else {
+      const mLbl = state.controllerMode === "C_RL" ? "RL 变阻尼 C" : "解析导纳 B";
+      setFeedback($("#missionFeedback"), `已重新开始 ${state.scope} 仿真演示（${mLbl}）`, false);
+    }
+  }
+
+  if ($("#btnPauseResumeSim")) $("#btnPauseResumeSim").addEventListener("click", pauseOrResumeSim);
+  if ($("#btnFsPauseDemo")) $("#btnFsPauseDemo").addEventListener("click", pauseOrResumeSim);
+  if ($("#btnResetSimScene")) $("#btnResetSimScene").addEventListener("click", resetSimSceneAction);
+  if ($("#btnFsResetScene")) $("#btnFsResetScene").addEventListener("click", resetSimSceneAction);
+  if ($("#btnRecResetScene")) $("#btnRecResetScene").addEventListener("click", resetSimSceneAction);
+  if ($("#btnRecClearEstop")) {
+    $("#btnRecClearEstop").addEventListener("click", async () => {
+      const r = await apiJson("/api/reset_estop", { method: "POST" });
+      setFeedback(
+        $("#missionFeedback"),
+        r.ok
+          ? (state.source === "ros2" ? "已解除软件急停；请核对健康门或执行【重挂外部控制】后再续跑" : "已解除软件急停")
+          : "解除急停失败",
+        !r.ok
+      );
+    });
+  }
+  if ($("#btnRecSelectRemain")) $("#btnRecSelectRemain").addEventListener("click", selectRemainingPhases);
+  if ($("#btnRecRestart")) {
+    $("#btnRecRestart").addEventListener("click", async () => {
+      if (state.source === "sim") {
+        await restartSimDemoAction();
+        return;
+      }
+      if (state.carrying) {
+        setFeedback($("#missionFeedback"), "防坠落保护：携带 9.85 kg 工件时禁止重置全选从头重跑", true);
+        return;
+      }
+      $$("#phaseChecklist input").forEach((c) => (c.checked = true));
+      updatePhaseBudget();
+      setFeedback($("#missionFeedback"), "已恢复勾选全部阶段（准备从头运行，请点击下方主按钮）", false);
+    });
+  }
+  if ($("#btnRecRehang")) {
+    $("#btnRecRehang").addEventListener("click", () => {
+      runMaintenanceAction("rehang_after_manual", {
+        label: "重挂外部控制",
+        hint: "示教器切本地或急停/保护停止后对齐控制器记忆并重新挂起 external_control",
+        moves_robot: false,
+        confirm_needed: true,
+      });
+    });
+  }
+  if ($("#btnRecRetreatSlot")) {
+    $("#btnRecRetreatSlot").addEventListener("click", () => {
+      runMaintenanceAction("retreat_from_insert_trace", {
+        label: "沿插入轨迹安全退槽",
+        hint: "读取最近一次插装柔顺轨迹逆向平滑退回 pre_insert（含 16.5 N·m / 35 N 实时保护）",
+        moves_robot: true,
+        confirm_needed: true,
+      });
+    });
+  }
+  if ($("#btnRecSwitchUnload")) {
+    $("#btnRecSwitchUnload").addEventListener("click", async () => {
+      await loadCatalog("unload");
+      setFeedback($("#missionFeedback"), "已切换至【取出】流程，请先执行 3D 预演确认退槽与放回路径安全", false);
+    });
+  }
+  if ($("#btnRecGoStandby")) {
+    $("#btnRecGoStandby").addEventListener("click", () => {
+      if (state.carrying) {
+        setFeedback($("#missionFeedback"), "携带工件时禁止直接回空载待命位", true);
+        return;
+      }
+      runMaintenanceAction("goto_workpiece_coarse", {
+        label: "回安全待命位",
+        hint: "空载回到工件粗观测基准/双桌待命位",
+        moves_robot: true,
+        confirm_needed: true,
+      });
+    });
+  }
 
   $("#btnRunMission").addEventListener("click", async () => {
     const tNow = state.lastTelemetry || {};
@@ -1165,7 +1464,9 @@
     const fg = t.four_gate || {};
     const ftOnline = onlineOverride !== null ? onlineOverride : (!isRos || Boolean(fg.ft_connected));
     const src = ftOnline ? state.ftHist : [];
-    // CVD-friendly high-contrast palette (sky blue / bright yellow / vivid magenta) + distinct dash patterns
+    const fl = t.ft_limits || {};
+    // Distinguish net contact wrench (tared or baseline-subtracted) vs raw wrench (includes 58-155 N gravity!)
+    const netContact = Boolean(t.ft_baseline_on || t.ft_tared);
     const cvdColors = ["#38bdf8", "#fde047", "#e879f9"];
     const cvdDashes = [[], [9, 4], [3, 3]];
     const cvdMarks = ["━", "╍", "┄"];
@@ -1173,8 +1474,11 @@
       unit: "N",
       decimals: 1,
       steps: [20, 30, 50, 80, 100, 150, 200],
-      warnLimit: 35,
-      hardLimit: 60,
+      warnLimit: netContact ? Number(fl.contact_warn_f_n || 25) : null,
+      warnLabel: netContact ? `位控预警 ±${Number(fl.contact_warn_f_n || 25).toFixed(0)}N` : "",
+      hardLimit: netContact ? Number(fl.contact_hard_f_n || 55) : null,
+      hardLabel: netContact ? `导纳硬停 ±${Number(fl.contact_hard_f_n || 55).toFixed(0)}N` : "",
+      modeNotice: netContact ? "" : "原始力(含自重) · 归零/开基线显接触限值",
       dashes: cvdDashes,
       marks: cvdMarks,
       legendIds: ["#legFx", "#legFy", "#legFz"],
@@ -1184,8 +1488,14 @@
       unit: "N·m",
       decimals: 2,
       steps: [3, 5, 10, 15, 20],
-      warnLimit: 12,
-      hardLimit: 18,
+      warnLimit: netContact ? Number(fl.contact_warn_m_nm || 3.5) : Number(fl.raw_warn_m_nm || 16.0),
+      warnLabel: netContact
+        ? `软卸力 ±${Number(fl.contact_warn_m_nm || 3.5).toFixed(1)}`
+        : `软卸力 ±${Number(fl.raw_warn_m_nm || 16.0).toFixed(0)}`,
+      hardLimit: netContact ? Number(fl.contact_hard_m_nm || 13.5) : Number(fl.raw_hard_m_nm || 17.5),
+      hardLabel: netContact
+        ? `ΔM硬停 ±${Number(fl.contact_hard_m_nm || 13.5).toFixed(1)}`
+        : `硬停 ±${Number(fl.raw_hard_m_nm || 17.5).toFixed(1)}`,
       dashes: cvdDashes,
       marks: cvdMarks,
       legendIds: ["#legMx", "#legMy", "#legMz"],
@@ -1243,15 +1553,23 @@
       ctx.fillText(lbl, padL - 5, y);
     });
 
-    // Vertical time-axis dividers & exact time-window labels (0%, 25%, 50%, 75%, 100%)
+    // Vertical time-axis dividers & non-overlapping time-window labels (adaptive density for narrow panes)
     ctx.textBaseline = "top";
-    [
-      [0.0, fmtTimeTick(winSec)],
-      [0.25, fmtTimeTick(winSec * 0.75)],
-      [0.5, fmtTimeTick(winSec * 0.5)],
-      [0.75, fmtTimeTick(winSec * 0.25)],
-      [1.0, "0s"],
-    ].forEach(([f, lbl]) => {
+    const xTicks =
+      pw < 230
+        ? [
+            [0.0, fmtTimeTick(winSec)],
+            [0.5, fmtTimeTick(winSec * 0.5)],
+            [1.0, "0s"],
+          ]
+        : [
+            [0.0, fmtTimeTick(winSec)],
+            [0.25, fmtTimeTick(winSec * 0.75)],
+            [0.5, fmtTimeTick(winSec * 0.5)],
+            [0.75, fmtTimeTick(winSec * 0.25)],
+            [1.0, "0s"],
+          ];
+    xTicks.forEach(([f, lbl]) => {
       const x = padL + f * pw;
       if (f > 0 && f < 1) {
         ctx.strokeStyle = gridCol;
@@ -1266,8 +1584,11 @@
       ctx.fillText(lbl, x, padT + ph + 4);
     });
 
-    // Safety / warning reference dashed lines when inside visible scale
-    const drawGuide = (lim, col, tag) => {
+    // Safety / warning reference dashed lines with automatic anti-overlap label placement
+    const showWarn = Boolean(warnLimit && warnLimit <= dynMax * 0.99);
+    const showHard = Boolean(hardLimit && hardLimit <= dynMax * 0.99);
+    const labelsClose = showWarn && showHard && Math.abs(toY(hardLimit) - toY(warnLimit)) < 16;
+    const drawGuide = (lim, col, tag, alignLeft = false) => {
       if (!lim || lim > dynMax * 0.99) return;
       ctx.save();
       ctx.setLineDash([4, 3]);
@@ -1282,13 +1603,22 @@
       });
       ctx.setLineDash([]);
       ctx.fillStyle = col;
-      ctx.textAlign = "right";
+      ctx.textAlign = alignLeft ? "left" : "right";
       ctx.textBaseline = "bottom";
-      ctx.fillText(tag, padL + pw - 2, toY(lim) - 2);
+      const lblY = Math.max(padT + 11, toY(lim) - 2);
+      ctx.fillText(tag, alignLeft ? padL + 4 : padL + pw - 2, lblY);
       ctx.restore();
     };
-    drawGuide(warnLimit, "rgba(245,158,11,0.55)", `±${warnLimit}${unit}`);
-    drawGuide(hardLimit, "rgba(239,68,68,0.68)", `限值±${hardLimit}${unit}`);
+    drawGuide(warnLimit, "rgba(245,158,11,0.72)", opts.warnLabel || `±${warnLimit}${unit}`, labelsClose);
+    drawGuide(hardLimit, "rgba(239,68,68,0.82)", opts.hardLabel || `硬停±${hardLimit}${unit}`, false);
+    if (opts.modeNotice) {
+      ctx.save();
+      ctx.fillStyle = txtCol;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "top";
+      ctx.fillText(opts.modeNotice, padL + pw - 3, padT + 2);
+      ctx.restore();
+    }
 
     // Plot border left/bottom axis lines
     ctx.strokeStyle = "rgba(148,163,184,0.32)";
@@ -1629,10 +1959,20 @@
       ? "急停 STOPPED"
       : prRunning
         ? `3D 预演 · ${pr.phase} (${Number(pr.progress_pct || 0).toFixed(0)}%)`
-        : t.demo_running
-          ? `演示中 · ${t.mission_phase}`
-          : t.mission_phase;
-    $("#missionPhasePill").className = "pill " + (t.estop_active ? "pill-bad" : (t.demo_running || prRunning) ? "pill-ok" : "pill-info");
+        : t.demo_paused
+          ? `已暂停 · ${t.mission_phase}`
+          : t.demo_running
+            ? `演示中 · ${t.mission_phase}`
+            : t.mission_phase;
+    $("#missionPhasePill").className =
+      "pill " +
+      (t.estop_active
+        ? "pill-bad"
+        : t.demo_paused
+          ? "pill-warn"
+          : t.demo_running || prRunning
+            ? "pill-ok"
+            : "pill-info");
     if ($("#btnStopPlanReplay")) $("#btnStopPlanReplay").classList.toggle("hidden", !prRunning);
     if ($("#btnReplayPlan")) $("#btnReplayPlan").disabled = !t.plan_available;
     updatePhaseBudget();

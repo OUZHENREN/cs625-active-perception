@@ -171,6 +171,7 @@
                 <button class="btn btn-sm" id="btnPhaseAll">全选</button>
                 <button class="btn btn-sm" id="btnPhasePercept">仅感知</button>
                 <button class="btn btn-sm" id="btnPhaseManip">仅抓插</button>
+                <button class="btn btn-sm hidden" id="btnPhaseRemain" title="跳过本次会话已完成阶段，只保留未完成阶段">仅选剩余</button>
                 <button class="btn btn-sm" id="btnPhaseNone">清空</button>
                 <span class="muted mono" id="phaseCountText" style="margin-left:auto;">0/0</span>
               </div>
@@ -178,8 +179,29 @@
               <div class="phase-list" id="phaseChecklist"></div>
             </div>
 
-            <div class="btn-row" style="gap:8px; margin-top:4px;">
-              <button class="btn btn-primary" id="btnRunMission" style="width:100%; height:42px; font-size:13px;">运行 MuJoCo 装入仿真</button>
+            <!-- Guided Recovery Strip (auto-shown ONLY when paused / stopped / E-stopped / failed) -->
+            <div class="recovery-box hidden" id="missionRecoveryBox">
+              <div class="recovery-head">
+                <strong id="recoveryTitle">任务已中止</strong>
+                <span class="pill" id="recoveryLoadPill">空载</span>
+              </div>
+              <div class="recovery-hint" id="recoveryHint"></div>
+              <div class="recovery-grid" id="recoveryActionsGrid">
+                <button class="btn btn-sm btn-primary hidden" id="btnRecClearEstop">解除急停</button>
+                <button class="btn btn-sm hidden" id="btnRecRehang">重挂外部控制</button>
+                <button class="btn btn-sm btn-primary hidden" id="btnRecSelectRemain">选中剩余续跑</button>
+                <button class="btn btn-sm btn-primary hidden" id="btnRecRestart">重新开始</button>
+                <button class="btn btn-sm hidden" id="btnRecResetScene">复位场景</button>
+                <button class="btn btn-sm btn-danger-outline hidden" id="btnRecRetreatSlot">沿轨迹退槽</button>
+                <button class="btn btn-sm hidden" id="btnRecSwitchUnload">切至取出流程</button>
+                <button class="btn btn-sm hidden" id="btnRecGoStandby">回待命位</button>
+              </div>
+            </div>
+
+            <div class="btn-row" id="missionPrimaryBar" style="gap:6px; margin-top:4px;">
+              <button class="btn btn-primary" id="btnRunMission" style="flex:2; height:40px; font-size:13px;">运行 MuJoCo 装入仿真</button>
+              <button class="btn btn-warn-outline hidden" id="btnPauseResumeSim" style="flex:1; height:40px; font-size:12.5px;">暂停</button>
+              <button class="btn sim-only" id="btnResetSimScene" style="flex:1; height:40px; font-size:12.5px;" title="停止并将机械臂、工件与障碍复位到初始待命态">复位场景</button>
             </div>
             <div class="feedback-bar" id="missionFeedback"></div>
           </div>
@@ -350,9 +372,9 @@
           <div class="kpi"><span class="lbl"><span>Fx (N)</span><span class="mono" id="pctFx">0%</span></span><span class="val mono" id="valFx">0.00</span><span class="muted mono" id="kgFx">0.00 kg</span></div>
           <div class="kpi"><span class="lbl"><span>Fy (N)</span><span class="mono" id="pctFy">0%</span></span><span class="val mono" id="valFy">0.00</span><span class="muted mono" id="kgFy">0.00 kg</span></div>
           <div class="kpi"><span class="lbl"><span>Fz (N)</span><span class="mono" id="pctFz">0%</span></span><span class="val mono" id="valFz">0.00</span><span class="muted mono" id="kgFz">0.00 kg</span></div>
-          <div class="kpi"><span class="lbl"><span>Mx (N·m)</span><span class="mono" id="pctMx">0%</span></span><span class="val mono" id="valMx">0.000</span><span class="muted">±18 N·m</span></div>
-          <div class="kpi"><span class="lbl"><span>My (N·m)</span><span class="mono" id="pctMy">0%</span></span><span class="val mono" id="valMy">0.000</span><span class="muted">±18 N·m</span></div>
-          <div class="kpi"><span class="lbl"><span>Mz (N·m)</span><span class="mono" id="pctMz">0%</span></span><span class="val mono" id="valMz">0.000</span><span class="muted">±18 N·m</span></div>
+          <div class="kpi"><span class="lbl"><span>Mx (N·m)</span><span class="mono" id="pctMx">0%</span></span><span class="val mono" id="valMx">0.000</span><span class="muted">硬停 ±17.5 N·m</span></div>
+          <div class="kpi"><span class="lbl"><span>My (N·m)</span><span class="mono" id="pctMy">0%</span></span><span class="val mono" id="valMy">0.000</span><span class="muted">硬停 ±17.5 N·m</span></div>
+          <div class="kpi"><span class="lbl"><span>Mz (N·m)</span><span class="mono" id="pctMz">0%</span></span><span class="val mono" id="valMz">0.000</span><span class="muted">硬停 ±17.5 N·m</span></div>
         </div>
 
         <!-- Dual Instrument Oscilloscopes + Gripper Control -->
@@ -663,7 +685,9 @@
           <button class="seg-btn" data-ctrl="C_RL">RL C</button>
         </div>
         <button class="btn btn-primary" id="btnFsStartDemo">运行装入演示</button>
+        <button class="btn btn-warn-outline hidden" id="btnFsPauseDemo">暂停</button>
         <button class="btn btn-danger-outline" id="btnFsStopDemo">停止</button>
+        <button class="btn" id="btnFsResetScene">复位场景</button>
       </div>
       <div class="btn-row">
         <div class="seg-group" id="fsCamGroup">

@@ -78,6 +78,7 @@ class HMIController:
         self.source = source if source in ("sim", "ros2") else "sim"
         self.studio_port = studio_port
         self.limits_deg = sl.load_joint_limits_deg()
+        self.ft_limits = self._load_ft_limits_from_common()
         self.estop_active: bool = False
         self.speed_tier_rad_s: float = 0.30
         self.nbv_mode: str = "fisher_active"
@@ -88,9 +89,13 @@ class HMIController:
         self.hand_guide_mode: str = "kwr75_admittance"
         self.hand_guide_last_hb: float = 0.0
 
-        # CSV recording buffer for KWR75
+        # CSV recording buffer for KWR75 & real-mode display tare/baseline state
         self.ft_recording: bool = False
         self.ft_record_rows: deque[list[float]] = deque(maxlen=20000)
+        self.ros_ft_tared: bool = False
+        self.ros_ft_tare_offset: list[float] = [0.0] * 6
+        self.ros_ft_baseline_on: bool = False
+        self.ros_ft_baseline: list[float] = [0.0] * 6
 
         # Async subprocess runner for run_task.py and maintenance scripts
         self._server_started_ts: float = time.time()
@@ -102,6 +107,7 @@ class HMIController:
         self._proc_last_exit: int | None = None
         self._proc_last_label: str = ""
         self._proc_last_err: str = ""
+        self._proc_stopped_by_user: bool = False
         self._proc_seq: int = 0
         self.console_lines: deque[str] = deque(maxlen=300)
         self.events: deque[dict[str, Any]] = deque(maxlen=100)
@@ -116,6 +122,33 @@ class HMIController:
             self.ros.start()
 
         self.log_event("INFO", f"CS625 统一控制台已启动（模式={self.source}，安全默认不触动真机）")
+
+    @staticmethod
+    def _load_ft_limits_from_common() -> dict[str, float]:
+        """Load authoritative KWR75 force/torque protection limits from config/tasks/common.yaml."""
+        out = {
+            "contact_warn_f_n": 25.0,
+            "contact_hard_f_n": 55.0,
+            "contact_warn_m_nm": 3.5,
+            "contact_hard_m_nm": 13.5,
+            "raw_warn_m_nm": 16.0,
+            "raw_hard_m_nm": 17.5,
+        }
+        try:
+            import yaml
+
+            cfg = yaml.safe_load((REPO_ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8")) or {}
+            ig = cfg.get("insert_guard") or {}
+            ia = cfg.get("insert_admittance") or {}
+            out["contact_warn_f_n"] = float(ig.get("force_guard_n", out["contact_warn_f_n"]))
+            out["contact_hard_f_n"] = float(ia.get("hard_delta_f_n", out["contact_hard_f_n"]))
+            out["contact_warn_m_nm"] = float(ia.get("soft_relief_dm_nm", out["contact_warn_m_nm"]))
+            out["contact_hard_m_nm"] = float(ia.get("hard_delta_m_nm", out["contact_hard_m_nm"]))
+            out["raw_warn_m_nm"] = float(ia.get("soft_relief_m_raw_nm", out["raw_warn_m_nm"]))
+            out["raw_hard_m_nm"] = float(ia.get("hard_m_raw_nm", out["raw_hard_m_nm"]))
+        except Exception:  # noqa: BLE001
+            pass
+        return out
 
     def _on_ros_joints(self, q_rad: np.ndarray) -> None:
         if self.source == "ros2" and not self.sim.plan_replay_running:
@@ -250,6 +283,7 @@ class HMIController:
             self._proc_started_ts = time.time()
             self._proc_finished_elapsed = 0.0
             self._proc_last_err = ""
+            self._proc_stopped_by_user = False
             self.log_event("INFO", f"启动命令：{label}")
 
             def _reader() -> None:
@@ -300,6 +334,7 @@ class HMIController:
     def stop_subprocess(self) -> bool:
         with self._proc_lock:
             if self._proc is not None and self._proc.poll() is None:
+                self._proc_stopped_by_user = True
                 try:
                     os.killpg(os.getpgid(self._proc.pid), signal.SIGINT)
                 except Exception:
@@ -349,7 +384,16 @@ class HMIController:
         if self.source == "ros2" and ros_snap is not None:
             joints_deg = ros_snap["joints_deg"]
             efforts = ros_snap["joint_efforts_nm"]
-            wrench = ros_snap["wrench_n_nm"]
+            raw_ros_w = [float(v) for v in ros_snap["wrench_n_nm"]]
+            wrench = [
+                round(
+                    raw_ros_w[i]
+                    - (self.ros_ft_tare_offset[i] if self.ros_ft_tared else 0.0)
+                    - (self.ros_ft_baseline[i] if self.ros_ft_baseline_on else 0.0),
+                    3,
+                )
+                for i in range(6)
+            ]
             zero6 = [0.0] * 6
             ft_stats = ros_snap["ft_stats"] or {"min": zero6, "max": zero6, "mean": zero6, "std": zero6, "frames": 0}
             ft_diag = ros_snap["ft_diag"]
@@ -461,8 +505,8 @@ class HMIController:
             "carrying_workpiece": carrying,
             "payload_profile": payload_profile,
             "payload_mass_kg": payload_mass_kg,
-            "ft_tared": self.sim.ft_tared,
-            "ft_baseline_on": self.sim.ft_baseline_on,
+            "ft_tared": self.ros_ft_tared if self.source == "ros2" else self.sim.ft_tared,
+            "ft_baseline_on": self.ros_ft_baseline_on if self.source == "ros2" else self.sim.ft_baseline_on,
             "ft_recording": self.ft_recording,
             "ft_record_count": len(self.ft_record_rows),
             "hand_guide": {
@@ -477,6 +521,8 @@ class HMIController:
             "gripper_history": list(self.sim.gripper_history)[-80:],
             "obstacle_visible": self.sim.obstacle_visible,
             "demo_running": self.sim.demo_running,
+            "demo_paused": self.sim.demo_paused,
+            "demo_interrupted_phase": self.sim.demo_interrupted_phase,
             "demo_last_result": self.sim.demo_last_result,
             "plan_replay": dict(self.sim.plan_replay_info),
             "plan_available": self.sim.has_saved_plan(),
@@ -487,8 +533,10 @@ class HMIController:
             "proc_last_exit": self._proc_last_exit,
             "proc_last_label": self._proc_last_label,
             "proc_last_err": self._proc_last_err,
+            "proc_stopped_by_user": self._proc_stopped_by_user,
             "phase_timings": phase_timings,
             "mission_phase": self.sim.active_phase,
+            "ft_limits": dict(self.ft_limits),
             "joints_deg": joints_deg,
             "joint_limits_deg": {k: list(v) for k, v in self.limits_deg.items()},
             "joint_efforts_nm": efforts,
@@ -623,18 +671,49 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
 
     async def api_reset_estop(_req: Request):
         ctrl.estop_active = False
-        ctrl.sim.active_phase = "IDLE"
-        ctrl.log_event("INFO", "已解除软件急停，恢复待命状态")
+        if ctrl.source == "sim" and ctrl.sim.active_phase == "STOPPED" and not ctrl.sim.demo_paused:
+            ctrl.sim.active_phase = "IDLE"
+        if ctrl.source == "ros2":
+            ctrl.log_event("INFO", "已解除控制台软件急停；真机续跑前请核对四项健康状态或点击【重挂外部控制】")
+        else:
+            ctrl.log_event("INFO", "已解除软件急停（可选择【重新开始】或【复位场景】）")
         return JSONResponse({"ok": True, "estop_active": False})
 
     async def api_ft_tare(_req: Request):
+        if ctrl.source == "ros2":
+            rs = ctrl.ros.snapshot()
+            if not rs.get("ft_fresh"):
+                return JSONResponse({"ok": False, "error": "KWR75 传感器离线，无法归零"}, status_code=503)
+            srv_ok, srv_msg = await asyncio.to_thread(ctrl.ros.call_ft_tare_service, 1.0)
+            if srv_ok:
+                ctrl.ros_ft_tared = True
+                ctrl.ros_ft_tare_offset = [0.0] * 6
+                ctrl.log_event("INFO", f"真机 KWR75 驱动已完成 TF 重力补偿归零（/ft_sensor/tare: {srv_msg}）")
+                return JSONResponse({"ok": True, "ft_tared": True, "driver_tared": True, "offset": [0.0] * 6})
+            off = [round(float(v), 3) for v in (rs.get("wrench_n_nm") or [0.0] * 6)]
+            ctrl.ros_ft_tare_offset = off
+            ctrl.ros_ft_tared = True
+            ctrl.log_event("INFO", f"KWR75 已完成面板静止归零（Fz 偏置 {off[2]:.2f} N；未检出驱动 /ft_sensor/tare）")
+            return JSONResponse({"ok": True, "ft_tared": True, "driver_tared": False, "offset": off})
         off = ctrl.sim.tare_ft()
-        ctrl.log_event("INFO", f"KWR75 已完成空载静止归零（Fz 偏置 {off[2]:.2f} N）")
+        ctrl.log_event("INFO", f"KWR75 仿真已完成空载静止归零（Fz 偏置 {off[2]:.2f} N）")
         return JSONResponse({"ok": True, "ft_tared": True, "offset": off})
 
     async def api_ft_baseline(req: Request):
         body = await req.json()
         en = bool(body.get("enable", False))
+        if ctrl.source == "ros2":
+            rs = ctrl.ros.snapshot()
+            if en and not rs.get("ft_fresh"):
+                return JSONResponse({"ok": False, "error": "KWR75 传感器离线，无法采集基线"}, status_code=503)
+            if en:
+                rw = [float(v) for v in (rs.get("wrench_n_nm") or [0.0] * 6)]
+                ctrl.ros_ft_baseline = [
+                    round(rw[i] - (ctrl.ros_ft_tare_offset[i] if ctrl.ros_ft_tared else 0.0), 3) for i in range(6)
+                ]
+            ctrl.ros_ft_baseline_on = en
+            ctrl.log_event("INFO", f"真机 KWR75 显示基线扣除已{'开启' if en else '关闭'}")
+            return JSONResponse({"ok": True, "ft_baseline_on": en})
         ctrl.sim.set_baseline(en)
         ctrl.log_event("INFO", f"KWR75 自重基线扣除已{'开启' if en else '关闭'}")
         return JSONResponse({"ok": True, "ft_baseline_on": en})
@@ -672,7 +751,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if carrying:
             ctrl.log_event("WARN", "拒绝柔顺拖拽：当前携带工件")
             return JSONResponse({"ok": False, "error": "空载硬锁：携带工件时严禁开启柔顺拖拽"}, status_code=409)
-        if not ctrl.sim.ft_tared and mode == "kwr75_admittance":
+        is_tared = ctrl.ros_ft_tared if ctrl.source == "ros2" else ctrl.sim.ft_tared
+        if not is_tared and mode == "kwr75_admittance":
             ctrl.log_event("WARN", "拒绝柔顺拖拽：KWR75 尚未静止归零")
             return JSONResponse({"ok": False, "error": "启用导纳拖拽前必须先执行空载归零（Tare）"}, status_code=409)
         ctrl.hand_guide_mode = mode
@@ -900,8 +980,63 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
     async def api_sim_stop_demo(_req: Request):
         ctrl.sim.stop_full_demo()
         ctrl.sim.stop_plan_replay()
-        ctrl.log_event("WARN", "已请求停止仿真演示/3D 预演")
+        ctrl.log_event("WARN", "已停止仿真演示/3D 预演（可点击【重新开始】或【复位场景】）")
         return JSONResponse({"ok": True})
+
+    async def api_sim_pause_demo(_req: Request):
+        ok = ctrl.sim.pause_full_demo()
+        return JSONResponse(
+            {"ok": ok, "paused": ctrl.sim.demo_paused, "phase": ctrl.sim.active_phase},
+            status_code=200 if ok else 409,
+        )
+
+    async def api_sim_resume_demo(_req: Request):
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停再继续"}, status_code=409)
+        ok = ctrl.sim.resume_full_demo()
+        return JSONResponse(
+            {"ok": ok, "paused": ctrl.sim.demo_paused, "phase": ctrl.sim.active_phase},
+            status_code=200 if ok else 409,
+        )
+
+    async def api_sim_reset_scene(req: Request):
+        if ctrl.source != "sim":
+            return JSONResponse({"ok": False, "error": "仅 MuJoCo 仿真模式支持场景复位"}, status_code=409)
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        pose_id = body.get("pose_id")
+        ctrl.estop_active = False
+        res = await asyncio.to_thread(ctrl.sim.reset_scene, pose_id=pose_id)
+        return JSONResponse({"ok": True, "estop_active": False, **res})
+
+    async def api_sim_restart_demo(req: Request):
+        if ctrl.source != "sim":
+            return JSONResponse({"ok": False, "error": "仅 MuJoCo 仿真模式支持一键重新开始"}, status_code=409)
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        scope = str(body.get("scope", ctrl.sim.demo_scope or "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        vmax = float(np.clip(float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s)), 0.05, 0.70))
+        ctrl.speed_tier_rad_s = vmax
+        obs = bool(body.get("inject_obstacle", True))
+        pose_id = body.get("pose_id")
+        ctrl_mode = str(body.get("controller_mode", "B"))
+        if ctrl_mode not in ("B", "C_RL"):
+            ctrl_mode = "B"
+        real_lag = bool(body.get("real_lag_mirror", False))
+        ctrl.estop_active = False
+        ok = await asyncio.to_thread(
+            ctrl.sim.restart_full_demo,
+            scope=scope,
+            speed_rad_s=vmax,
+            inject_obstacle=obs,
+            pose_id=pose_id,
+            controller_mode=ctrl_mode,
+            real_lag_mirror=real_lag,
+        )
+        return JSONResponse(
+            {"ok": ok, "running": ctrl.sim.demo_running, "scope": scope, "controller_mode": ctrl_mode},
+            status_code=200 if ok else 409,
+        )
 
     async def api_plan_replay(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
@@ -1122,6 +1257,10 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/storage/status", api_storage_status),
             Route("/api/sim/run_demo", api_sim_run_demo, methods=["POST"]),
             Route("/api/sim/stop_demo", api_sim_stop_demo, methods=["POST"]),
+            Route("/api/sim/pause_demo", api_sim_pause_demo, methods=["POST"]),
+            Route("/api/sim/resume_demo", api_sim_resume_demo, methods=["POST"]),
+            Route("/api/sim/reset_scene", api_sim_reset_scene, methods=["POST"]),
+            Route("/api/sim/restart_demo", api_sim_restart_demo, methods=["POST"]),
             Route("/api/plan/replay", api_plan_replay, methods=["POST"]),
             Route("/api/plan/stop", api_plan_stop, methods=["POST"]),
             Route("/api/sim/obstacle", api_sim_obstacle, methods=["POST"]),

@@ -166,6 +166,35 @@ class Ros2TelemetryBridge:
         except Exception:  # noqa: BLE001
             return False, list(required)
 
+    def call_ft_tare_service(self, timeout_s: float = 1.0) -> tuple[bool, str]:
+        """Call C++17 kwr75_rt_driver_node `/ft_sensor/tare` (std_srvs/Trigger) if online."""
+        with self._lock:
+            node = self._ros_node
+        if node is None:
+            return False, "ros_node_not_ready"
+        try:
+            from std_srvs.srv import Trigger as _Trig
+
+            cli = node.create_client(_Trig, "/ft_sensor/tare")
+            try:
+                if not cli.wait_for_service(timeout_sec=min(0.4, timeout_s)):
+                    return False, "tare_service_unavailable"
+                fut = cli.call_async(_Trig.Request())
+                deadline = time.monotonic() + timeout_s
+                while not fut.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if not fut.done():
+                    return False, "tare_service_timeout"
+                res = fut.result()
+                return bool(getattr(res, "success", False)), str(getattr(res, "message", ""))
+            finally:
+                try:
+                    node.destroy_client(cli)
+                except Exception:
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+
     def emergency_stop_robot(self) -> dict[str, Any]:
         """Millisecond-level physical robot stop directly from the warm ROS 2 bridge node (<15 ms).
 

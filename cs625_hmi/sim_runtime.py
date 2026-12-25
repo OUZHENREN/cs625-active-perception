@@ -134,8 +134,12 @@ class MuJoCoSimRuntime:
 
         self._demo_thread: threading.Thread | None = None
         self._demo_stop = threading.Event()
+        self._demo_pause = threading.Event()
         self.demo_running: bool = False
+        self.demo_paused: bool = False
         self.demo_scope: str = "load"
+        self.demo_interrupted_phase: str = ""
+        self._last_demo_kwargs: dict[str, Any] = {}
         self.demo_last_result: dict[str, Any] | None = None
         self._plan_thread: threading.Thread | None = None
         self._plan_stop = threading.Event()
@@ -567,8 +571,19 @@ class MuJoCoSimRuntime:
             if self.demo_running:
                 return False
             self.demo_running = True
+            self.demo_paused = False
             self.demo_scope = scope
+            self.demo_interrupted_phase = ""
+            self._last_demo_kwargs = {
+                "scope": scope,
+                "speed_rad_s": speed_rad_s,
+                "inject_obstacle": inject_obstacle,
+                "pose_id": pose_id,
+                "controller_mode": ctrl_mode,
+                "real_lag_mirror": bool(real_lag_mirror),
+            }
             self._demo_stop.clear()
+            self._demo_pause.clear()
             self.demo_last_result = None
             self.payload_profile = "empty"
             self.carrying_workpiece = False
@@ -592,7 +607,11 @@ class MuJoCoSimRuntime:
                     self._emit("INFO", str(info["log"]))
                 with self._lock:
                     self._sync_telemetry_locked(c, info)
-                time.sleep(0.016)  # ~60 steps/s -> live 60 FPS Studio + ~18 fps HD web stream
+                # Pause freezes cleanly on the current physics frame until resumed or stopped
+                while self._demo_pause.is_set() and not self._demo_stop.is_set():
+                    time.sleep(0.05)
+                if not self._demo_stop.is_set():
+                    time.sleep(0.016)  # ~60 steps/s -> live 60 FPS Studio + ~18 fps HD web stream
 
             try:
                 res = run_full_thesis_pipeline(
@@ -608,11 +627,21 @@ class MuJoCoSimRuntime:
                     stop_event=self._demo_stop,
                     save_report=(scope == "load" and wp_pose_world is None),
                 )
+                stopped_mid = self._demo_stop.is_set()
                 with self._lock:
+                    prev_phase = self.active_phase
                     self.demo_last_result = res
-                    self.active_phase = "DONE" if res.get("passed") else "IDLE"
-                    self.payload_profile = "empty"
-                    self.carrying_workpiece = False
+                    if res.get("passed"):
+                        self.active_phase = "DONE"
+                        self.demo_interrupted_phase = ""
+                        self.payload_profile = "empty"
+                        self.carrying_workpiece = False
+                    elif stopped_mid:
+                        self.demo_interrupted_phase = prev_phase if prev_phase not in ("IDLE", "STOPPED", "DONE") else ""
+                        self.active_phase = "STOPPED"
+                    else:
+                        self.demo_interrupted_phase = prev_phase if prev_phase not in ("IDLE", "STOPPED", "DONE") else ""
+                        self.active_phase = "IDLE"
                     self._sync_telemetry_locked(cell)
                 if res.get("passed"):
                     if scope == "unload":
@@ -632,14 +661,94 @@ class MuJoCoSimRuntime:
                 self._emit("ALARM", f"仿真演示异常: {exc}")
             finally:
                 with self._lock:
+                    self._demo_pause.clear()
+                    self.demo_paused = False
                     self.demo_running = False
 
         self._demo_thread = threading.Thread(target=_worker, name="mujoco-demo-worker", daemon=True)
         self._demo_thread.start()
         return True
 
+    def pause_full_demo(self) -> bool:
+        with self._lock:
+            if not self.demo_running or self.demo_paused:
+                return False
+            self._demo_pause.set()
+            self.demo_paused = True
+            ph = self.active_phase
+        self._emit("INFO", f"仿真已暂停（定格于 {ph}），可点击【继续】原位续跑或【重新开始】")
+        return True
+
+    def resume_full_demo(self) -> bool:
+        with self._lock:
+            if not self.demo_running or not self.demo_paused:
+                return False
+            self._demo_pause.clear()
+            self.demo_paused = False
+            ph = self.active_phase
+        self._emit("INFO", f"仿真已从 {ph} 原位继续")
+        return True
+
     def stop_full_demo(self) -> None:
         self._demo_stop.set()
+        self._demo_pause.clear()
+        with self._lock:
+            self.demo_paused = False
+
+    def reset_scene(self, *, pose_id: str | None = None) -> dict[str, Any]:
+        """Stop any running/paused demo or replay and cleanly reset arm, gripper, workpiece, and obstacle."""
+        self.stop_full_demo()
+        self.stop_plan_replay()
+        if self._demo_thread is not None and self._demo_thread.is_alive():
+            self._demo_thread.join(timeout=1.5)
+        if self._plan_thread is not None and self._plan_thread.is_alive():
+            self._plan_thread.join(timeout=1.0)
+        cell = self._ensure_cell()
+        with self._lock:
+            cell.reset()
+            try:
+                mid = cell.model.body("dynamic_obstacle").mocapid[0]
+                cell.data.mocap_pos[mid] = np.array([0.95, 0.28, -5.0])
+            except Exception:
+                pass
+            self.obstacle_visible = False
+            if pose_id and pose_id != "default":
+                for rec in load_recorded_workpiece_poses():
+                    if rec["id"] == pose_id:
+                        t_xyz = rec["translation"]
+                        q_xyzw = rec["quaternion"]
+                        # Convert [x, y, z, w] -> MuJoCo [w, x, y, z]
+                        wxyz = [float(q_xyzw[3]), float(q_xyzw[0]), float(q_xyzw[1]), float(q_xyzw[2])]
+                        cell.set_workpiece_pose(t_xyz, wxyz)
+                        break
+            self.active_phase = "IDLE"
+            self.demo_interrupted_phase = ""
+            self.demo_paused = False
+            self.demo_last_result = None
+            self.carrying_workpiece = False
+            self.payload_profile = "empty"
+            self.force_state.update({
+                "state": "APPROACH",
+                "state_since": time.time(),
+                "depth_mm": 0.0,
+                "theta_deg": 0.0,
+                "off_x_mm": 0.0,
+                "off_y_mm": 0.0,
+                "contact_class": "FREE",
+            })
+            self._sync_telemetry_locked(cell)
+        self._emit("INFO", "MuJoCo 仿真场景已复位至初始待命状态")
+        return {"ok": True, "phase": self.active_phase}
+
+    def restart_full_demo(self, **kwargs) -> bool:
+        """Stop any running/paused demo cleanly, wait for worker exit, and launch a fresh run."""
+        self.stop_full_demo()
+        self.stop_plan_replay()
+        if self._demo_thread is not None and self._demo_thread.is_alive():
+            self._demo_thread.join(timeout=1.5)
+        merged = dict(self._last_demo_kwargs)
+        merged.update({k: v for k, v in kwargs.items() if v is not None})
+        return self.start_full_demo(**merged)
 
     def has_saved_plan(self) -> bool:
         return PLAN_TRAJECTORY_PATH.is_file()

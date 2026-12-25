@@ -202,3 +202,64 @@ def test_hmi_ros2_offline_isolation_and_live_demo_frame_motion():
         # Must NOT leak simulated wrist frame into offline ROS2 camera!
         assert r_ros_w.content != f_wrist
 
+
+def test_hmi_sim_pause_resume_reset_and_ft_limits_from_common():
+    import time
+
+    app = create_app(source="sim")
+    with TestClient(app) as client:
+        st0 = client.get("/api/state").json()
+        # Authoritative KWR75 thresholds from config/tasks/common.yaml (no hardcoded 35/60/12/18 mismatch)
+        fl = st0["ft_limits"]
+        assert fl["contact_warn_f_n"] == 25.0
+        assert fl["contact_hard_f_n"] == 55.0
+        assert fl["contact_warn_m_nm"] == 3.5
+        assert fl["contact_hard_m_nm"] == 13.5
+        assert fl["raw_warn_m_nm"] == 16.0
+        assert fl["raw_hard_m_nm"] == 17.5
+
+        # Pause when idle should return 409
+        assert client.post("/api/sim/pause_demo").status_code == 409
+
+        # Start demo -> pause -> verify frozen -> resume -> stop -> verify STOPPED -> reset_scene -> verify IDLE
+        assert client.post("/api/sim/run_demo", json={"scope": "load", "speed_tier_rad_s": 0.50}).status_code == 200
+        time.sleep(0.5)
+        r_pause = client.post("/api/sim/pause_demo")
+        assert r_pause.status_code == 200 and r_pause.json()["paused"] is True
+        st_p1 = client.get("/api/state").json()
+        assert st_p1["demo_running"] is True and st_p1["demo_paused"] is True
+        q_frozen = list(st_p1["joints_deg"])
+        time.sleep(0.35)
+        st_p2 = client.get("/api/state").json()
+        assert st_p2["joints_deg"] == q_frozen, "Joints kept moving while paused!"
+
+        # Resume from exact paused frame
+        r_res = client.post("/api/sim/resume_demo")
+        assert r_res.status_code == 200 and r_res.json()["paused"] is False
+        time.sleep(0.3)
+
+        # Stop mid-way -> reset_scene returns cleanly to IDLE & nominal ready pose
+        assert client.post("/api/sim/stop_demo").status_code == 200
+        for _ in range(30):
+            if not client.get("/api/state").json()["demo_running"]:
+                break
+            time.sleep(0.1)
+        st_stopped = client.get("/api/state").json()
+        assert st_stopped["demo_running"] is False
+        assert st_stopped["mission_phase"] == "STOPPED"
+
+        r_rst = client.post("/api/sim/reset_scene", json={"pose_id": "default"})
+        assert r_rst.status_code == 200 and r_rst.json()["phase"] == "IDLE"
+        st_idle = client.get("/api/state").json()
+        assert st_idle["mission_phase"] == "IDLE"
+        assert st_idle["estop_active"] is False
+        assert st_idle["demo_interrupted_phase"] == ""
+
+        # Reset scene and offline FT tare must be blocked cleanly in ros2 mode
+        assert client.post("/api/mode", json={"source": "ros2"}).status_code == 200
+        assert client.post("/api/sim/reset_scene").status_code == 409
+        assert client.post("/api/sim/restart_demo").status_code == 409
+        assert client.post("/api/ft/tare").status_code == 503
+        assert client.post("/api/ft/baseline", json={"enable": True}).status_code == 503
+
+
