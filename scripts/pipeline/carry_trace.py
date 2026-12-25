@@ -98,12 +98,16 @@ def append_carry_trace_waypoints(
     q_list_rad: Sequence[Sequence[float]],
     *,
     min_step_rad: float = 0.015,
+    max_reconnect_rad: float = 0.15,
     path: pathlib.Path = CARRY_TRACE_PATH,
 ) -> int:
     """Append deduplicated dense carrying joint waypoints right BEFORE dispatching motion.
 
-    Recording before dispatch ensures that even if E-stop or abort occurs mid-trajectory,
-    the trace already contains the exact collision-free path up to and through where the arm stopped.
+    2026-12-25 晚间事故根治（防止重试拼接出 1263 mm 瞬移跳变导致放回桌面后二次强抬）：
+      若上一次搬运在中途失败（例如 +2 mm 处中断），上一次下发前写入的尾部未执行航点仍在
+      trace 末尾；本次重试从桌面或中断点重新下发时，先比对新段起点 `q_first` 与尾部 `wps[-1]`：
+      若偏差 > max_reconnect_rad，则从尾向前找到最近的已执行匹配点并**截断其后所有未执行残留尾部**，
+      确保 `last_carry_trace.json` 永远是单连通、无折返、无瞬移跳变的连续路径。
     """
     if not q_list_rad or not path.is_file():
         return 0
@@ -114,28 +118,54 @@ def append_carry_trace_waypoints(
     if not isinstance(data, dict) or not data.get("active", False):
         return 0
 
-    wps: list[dict[str, Any]] = list(data.get("waypoints") or [])
-    last_q = np.asarray(wps[-1]["q"], dtype=float) if wps else None
-    added = 0
     raw_pts = [list(pt)[:6] for pt in q_list_rad if len(pt) >= 6]
     if not raw_pts:
         return 0
 
+    wps: list[dict[str, Any]] = list(data.get("waypoints") or [])
+    q_first = np.asarray(raw_pts[0], dtype=float)
+    truncated = False
+    if wps:
+        tail_diff = float(np.max(np.abs(q_first - np.asarray(wps[-1]["q"][:6], dtype=float))))
+        if tail_diff > float(max_reconnect_rad):
+            # Walk backwards to find the most recent prior waypoint matching new retry start
+            best_i = -1
+            best_d = float("inf")
+            for k in range(len(wps) - 1, -1, -1):
+                dk = float(np.max(np.abs(q_first - np.asarray(wps[k]["q"][:6], dtype=float))))
+                if dk < best_d:
+                    best_d = dk
+                    best_i = k
+                if dk <= 0.03:
+                    break
+            if best_i >= 0 and best_d <= float(max_reconnect_rad):
+                wps = wps[: best_i + 1]
+                truncated = True
+            else:
+                # Re-anchor cleanly at grasp_joints_rad if retry started right on table
+                grasp_q = np.asarray(data.get("grasp_joints_rad") or wps[0]["q"][:6], dtype=float)
+                if float(np.max(np.abs(q_first - grasp_q))) <= float(max_reconnect_rad):
+                    wps = [{"q": [round(float(v), 6) for v in grasp_q], "phase": "grip"}]
+                    truncated = True
+                else:
+                    # Refuse to splice a disconnected teleport jump onto stale waypoints
+                    wps = []
+                    truncated = True
+
+    last_q = np.asarray(wps[-1]["q"][:6], dtype=float) if wps else None
+    added = 0
     for idx, pt in enumerate(raw_pts):
         q_arr = np.asarray(pt, dtype=float)
         is_last = idx == len(raw_pts) - 1
         if last_q is None or is_last or float(np.max(np.abs(q_arr - last_q))) >= min_step_rad:
-            # Avoid exact duplicate of the immediately previous point
             if last_q is not None and float(np.max(np.abs(q_arr - last_q))) < 1e-5:
                 continue
             wps.append({"q": [round(float(v), 6) for v in q_arr], "phase": str(phase)})
             last_q = q_arr
             added += 1
 
-    if added > 0:
-        phases = list(data.get("phases") or [])
-        if str(phase) not in phases:
-            phases.append(str(phase))
+    if added > 0 or truncated:
+        phases = list(dict.fromkeys(str(w.get("phase", "")) for w in wps if w.get("phase")))
         data["phases"] = phases
         data["waypoints"] = wps
         data["updated_ts"] = round(time.time(), 3)
@@ -229,31 +259,57 @@ def build_reverse_table_plan(
         return ReverseTablePlan(False, "搬运轨迹航点不足（<2），无法逆向规划")
 
     q_now = np.asarray(list(q_now_rad)[:6], dtype=float)
-    q_list = [np.asarray(w["q"][:6], dtype=float) for w in raw_wps]
-    grasp_q = np.asarray(trace.get("grasp_joints_rad") or q_list[0], dtype=float)[:6]
+    q_list_all = [np.asarray(w["q"][:6], dtype=float) for w in raw_wps]
+    grasp_q = np.asarray(trace.get("grasp_joints_rad") or q_list_all[0], dtype=float)[:6]
     grasp_tcp = rrai.cs625_fk(grasp_q)["T_tcp"][:3, 3]
     now_tcp = rrai.cs625_fk(q_now)["T_tcp"][:3, 3]
 
-    # Continuous joint-space segment projection: stopping ANYWHERE between two sparse MoveIt
-    # waypoints projects smoothly onto segment [q_k, q_{k+1}] instead of falsely failing continuity!
-    best_seg_k = 0
-    best_proj_q = q_list[0].copy()
-    best_max_dq = float("inf")
-    for idx in range(len(q_list) - 1):
-        qa = q_list[idx]
-        qb = q_list[idx + 1]
-        d = qb - qa
-        denom = float(np.dot(d, d))
-        alpha = float(np.clip(np.dot(q_now - qa, d) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
-        qp = qa + alpha * d
-        mdq = float(np.max(np.abs(q_now - qp)))
-        # Tie-break toward deeper progress along the trace
-        if mdq < best_max_dq - 1e-4 or (abs(mdq - best_max_dq) <= 1e-4 and idx > best_seg_k):
-            best_max_dq = mdq
-            best_seg_k = idx
-            best_proj_q = qp
+    # 2026-12-25 晚间事故双重防火墙（即使磁盘上已有旧版/异常拼接的含大跳变 trace 也能安全隔离）：
+    #   1. 按内部跳变 > 0.35 rad 切分为若干连续段，仅在匹配当前位姿的那个连续段内逆向，绝不跨越瞬移跳变！
+    #   2. 逆向回退首次落到 grasp_q 附近（<= 0.025 rad 且 <= 8 mm）立即停住，绝不允许“落桌后又重新抬起”！
+    max_internal_jump_rad = 0.65  # 合法稀疏 MoveIt 段可达 ~30°；跨桌重试瞬移跳变 > 45–75°（今晚 72.2°/1263mm）必被切开隔离
+    runs: list[tuple[int, int]] = []
+    run_start = 0
+    for i in range(len(q_list_all) - 1):
+        if float(np.max(np.abs(q_list_all[i + 1] - q_list_all[i]))) > max_internal_jump_rad:
+            runs.append((run_start, i + 1))
+            run_start = i + 1
+    runs.append((run_start, len(q_list_all)))
 
-    best_idx = best_seg_k
+    # Project onto every continuous run (prefer latest matching run on tie)
+    best_run_idx = len(runs) - 1
+    best_seg_k = 0
+    best_proj_q = q_list_all[0].copy()
+    best_max_dq = float("inf")
+    for r_i, (r_lo, r_hi) in enumerate(runs):
+        sub_q = q_list_all[r_lo:r_hi]
+        if len(sub_q) < 2:
+            if len(sub_q) == 1:
+                mdq = float(np.max(np.abs(q_now - sub_q[0])))
+                if mdq < best_max_dq - 1e-4 or (abs(mdq - best_max_dq) <= 1e-4 and r_i >= best_run_idx):
+                    best_max_dq = mdq
+                    best_run_idx = r_i
+                    best_seg_k = 0
+                    best_proj_q = sub_q[0].copy()
+            continue
+        for idx in range(len(sub_q) - 1):
+            qa = sub_q[idx]
+            qb = sub_q[idx + 1]
+            d = qb - qa
+            denom = float(np.dot(d, d))
+            alpha = float(np.clip(np.dot(q_now - qa, d) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
+            qp = qa + alpha * d
+            mdq = float(np.max(np.abs(q_now - qp)))
+            if mdq < best_max_dq - 1e-4 or (abs(mdq - best_max_dq) <= 1e-4 and (r_i > best_run_idx or (r_i == best_run_idx and idx > best_seg_k))):
+                best_max_dq = mdq
+                best_run_idx = r_i
+                best_seg_k = idx
+                best_proj_q = qp
+
+    r_lo, r_hi = runs[best_run_idx]
+    q_list = q_list_all[r_lo:r_hi]
+    raw_wps_run = raw_wps[r_lo:r_hi]
+    best_idx = r_lo + best_seg_k
     matched_tcp = rrai.cs625_fk(best_proj_q)["T_tcp"][:3, 3]
     tcp_err_mm = float(np.linalg.norm(now_tcp - matched_tcp) * 1000.0)
 
@@ -268,16 +324,45 @@ def build_reverse_table_plan(
             tcp_continuity_mm=round(tcp_err_mm, 2),
         )
 
-    # Build continuous reversed backbone: exact live q_now -> projected point on segment -> q_k .. q_0 -> grasp_q
+    # Build continuous reversed backbone strictly within the matched continuous run,
+    # HARD-STOPPING on the VERY FIRST tabletop touchdown at grasp_q!
     rev_q: list[np.ndarray] = [q_now]
     if float(np.max(np.abs(best_proj_q - rev_q[-1]))) >= 1e-4:
         rev_q.append(best_proj_q)
+    reached_touchdown = False
     for k in range(best_seg_k, -1, -1):
         qk = q_list[k]
         if float(np.max(np.abs(qk - rev_q[-1]))) >= 1e-4:
             rev_q.append(qk)
-    if float(np.max(np.abs(grasp_q - rev_q[-1]))) >= 1e-4:
+        dq_g = float(np.max(np.abs(qk - grasp_q)))
+        tcp_k = rrai.cs625_fk(qk)["T_tcp"][:3, 3]
+        if dq_g <= 0.025 and float(np.linalg.norm(tcp_k - grasp_tcp) * 1000.0) <= 8.0:
+            reached_touchdown = True
+            break
+
+    # Verify the continuous run actually anchors back to grasp_q (never jump across space to reach grasp_q!)
+    end_dq_to_grasp = float(np.max(np.abs(rev_q[-1] - grasp_q)))
+    if not reached_touchdown and end_dq_to_grasp > 0.12:
+        return ReverseTablePlan(
+            False,
+            f"轨迹连续段起点与桌面 grasp_q 存在断链（Δq={math.degrees(end_dq_to_grasp):.1f}°），"
+            "拒绝跨段跳跃回放！请人工示教确认后再操作。",
+            matched_index=best_idx,
+            total_waypoints=len(raw_wps),
+        )
+    if end_dq_to_grasp >= 1e-4:
         rev_q.append(grasp_q)
+
+    # Final continuity assertion: ZERO internal teleport jumps allowed in emitted reverse plan
+    for pi in range(len(rev_q) - 1):
+        step_dq = float(np.max(np.abs(rev_q[pi + 1] - rev_q[pi])))
+        if step_dq > max_internal_jump_rad:
+            return ReverseTablePlan(
+                False,
+                f"逆向轨迹第 {pi}→{pi+1} 点检测到异常关节跳变 Δq={math.degrees(step_dq):.1f}°，已硬拦截拒绝执行！",
+                matched_index=best_idx,
+                total_waypoints=len(raw_wps),
+            )
 
     # Verify EVERY reversed waypoint against authoritative loaded joint limits
     loaded_limits = load_joint_limits_rad(profile="loaded")
@@ -307,13 +392,12 @@ def build_reverse_table_plan(
         transit_wps = [[round(float(v), 6) for v in qk] for qk in rev_q[: split_idx + 1]]
         descent_wps = [[round(float(v), 6) for v in qk] for qk in rev_q[split_idx:]]
     else:
-        # Already inside the final 150 mm above tabletop grasp: single ultra-slow descent only
         descent_wps = [[round(float(v), 6) for v in qk] for qk in rev_q]
 
     t_spd = float(np.clip(transit_speed_rad_s, 0.01, 0.08))
     d_spd = float(np.clip(descent_speed_rad_s, 0.01, 0.04))
     est_s = round(_estimate_path_duration_s(transit_wps, t_spd) + _estimate_path_duration_s(descent_wps, d_spd), 1)
-    phases_cov = list(dict.fromkeys(str(w.get("phase", "")) for w in raw_wps[: best_idx + 1] if w.get("phase")))
+    phases_cov = list(dict.fromkeys(str(w.get("phase", "")) for w in raw_wps_run[: best_seg_k + 1] if w.get("phase")))
 
     return ReverseTablePlan(
         ok=True,
@@ -349,10 +433,10 @@ def write_executor_chunk_json(
         if i > 0:
             dq = float(np.max(np.abs(np.asarray(q6) - np.asarray(waypoints_q[i - 1][:6]))))
             t_acc += max(0.08, dq / v)
-        pts.append({"q": q6, "time_from_start": round(t_acc, 4)})
+        pts.append({"q": q6, "t": round(t_acc, 4), "time_from_start": round(t_acc, 4)})
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
-        json.dumps({"name": list(JOINTS), "points": pts}, ensure_ascii=False, indent=2),
+        json.dumps({"joint_names": list(JOINTS), "name": list(JOINTS), "points": pts}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return out_path

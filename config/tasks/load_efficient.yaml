@@ -26,26 +26,26 @@ dwell_sec: 0.0
 max_chunks: 1
 phase_speeds:
   workpiece_coarse_efficient:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   slot_coarse:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   slot_fine:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   baseline:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   pre_grasp:
     velocity: 0.06
     time_scale: 1.0
     chunks: 1
-    joint_speed: 0.30
+    joint_speed: 0.20
   grasp:
     velocity: 0.045
     time_scale: 1.0

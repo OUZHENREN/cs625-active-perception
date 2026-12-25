@@ -372,9 +372,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if len(plan.descent_waypoints) >= 2:
             p_ds = write_executor_chunk_json(tdir / "return_descent.json", plan.descent_waypoints, plan.descent_speed_rad_s)
-            print(f"[return-to-table] 执行段 2：末段超慢垂直落桌 ({len(plan.descent_waypoints)} 点, v={plan.descent_speed_rad_s:.3f} rad/s + KWR75 触桌护卫)...")
+            print(f"[return-to-table] 执行段 2：末段超慢垂直落桌 ({len(plan.descent_waypoints)} 点, v={plan.descent_speed_rad_s:.3f} rad/s，力矩+弯矩护卫允许9.85kg平稳卸重)...")
+            # Trap-D 修复：9.85 kg (96.6 N) 落桌卸重必然引起 Fz 变化 > 20 N，不可开全向 20/25 N 差分力闸；
+            # 保留 execute_assembly_chunks 默认的 KWR75 绝对/增量弯矩闸 (22/10 N·m) + 45 N·m 关节力矩闸防止撞桌。
             ok_ds, det_ds = _run_chunk_executor(
-                p_ds, phase="return_descent", max_speed_rad_s=plan.descent_speed_rad_s, force_guard=True
+                p_ds, phase="return_descent", max_speed_rad_s=plan.descent_speed_rad_s, force_guard=False
             )
             if not ok_ds:
                 print(f"ABORT: 末段垂直落桌中止：{det_ds}")
@@ -404,9 +406,11 @@ def main(argv: list[str] | None = None) -> int:
         return 8
 
     print(f"[return-to-table] 已确认落座桌面 (偏差 {seat_err_mm:.2f} mm <= 5 mm)，执行闭合松爪与空载切换...")
-    rc_grip = subprocess.run([sys.executable, str(SCRIPTS_DIR / "gripper_ctl.py"), "pos:0"], cwd=str(REPO_ROOT)).returncode
-    if rc_grip != 0:
-        print(f"ABORT: 夹爪松爪失败 (rc={rc_grip})")
+    from pipeline.gripper_bridge import send_gripper_command
+
+    grip_res = send_gripper_command("close")
+    if not grip_res.get("ok"):
+        print(f"ABORT: 夹爪松爪失败 ({grip_res})")
         return 9
     subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"), "--profile", "empty"], cwd=str(REPO_ROOT))
     mark_carry_trace_released(path=trace_path)

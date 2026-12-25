@@ -53,7 +53,8 @@ struct RealSafetyLimits {
   double loaded_wrist_delta_deg = 45.0;
   double default_joint_speed_rad_s = 0.20;
   double hard_max_joint_speed_rad_s = 0.30;
-  double default_joint_accel_rad_s2 = 0.60;
+  double default_joint_accel_rad_s2 = 0.35;
+  double loaded_max_joint_accel_rad_s2 = 0.20;  // 16.26 kg carried smooth accel ceiling (prevents err=-4)
   double max_hand_guide_linear_m_s = 0.08;
   double max_hand_guide_angular_rad_s = 0.25;
 
@@ -364,7 +365,8 @@ inline bool cs625_check_tool_envelope(
     double min_self_clearance_m,
     const std::vector<AabbObstacle>& obstacles,
     double min_obs_clearance_m,
-    std::string* reason = nullptr) {
+    std::string* reason = nullptr,
+    bool carrying = false) {
   std::string pair;
   const double self_clr = cs625_tool_self_clearance_m(q, &pair);
   if (self_clr < min_self_clearance_m) {
@@ -375,24 +377,85 @@ inline bool cs625_check_tool_envelope(
     }
     return false;
   }
-  if (!obstacles.empty()) {
-    const Cs625FkResult fk = cs625_fk(q);
-    const Mat3 R_t = fk.T_ft.block<3, 3>(0, 0);
-    const Vec3 p_t = fk.T_ft.block<3, 1>(0, 3);
-    static const std::array<Vec3, 10> kEnvPts = {{
-        Vec3(0.1271, -0.1190, 0.045), Vec3(0.1271, 0.0600, 0.045),
-        Vec3(0.0200,  0.0860, 0.1845), Vec3(0.0200,-0.0860, 0.1845),
-        Vec3(-0.0500, 0.0860, 0.1845), Vec3(-0.0500,-0.0860, 0.1845),
-        Vec3(-0.0150, 0.0000, 0.1845), Vec3(-0.0320, 0.1200, 0.1050),
-        Vec3(-0.0320,-0.1200, 0.1050), Vec3(-0.0305, 0.0000, 0.0545),
-    }};
-    for (const auto& box : obstacles) {
-      for (const auto& pt : kEnvPts) {
-        const Vec3 pw = p_t + R_t * pt;
+
+  // Built-in rear silver counterweight on robot_base_table (synced with common.yaml:counterweight_aabb_m)
+  static const AabbObstacle kCounterweightAabb{
+      "counterweight", Vec3(-0.08, 0.14, 0.00), Vec3(0.34, 0.41, 0.30)};
+
+  const Cs625FkResult fk = cs625_fk(q);
+  const Mat3 R_t = fk.T_ft.block<3, 3>(0, 0);
+  const Vec3 p_t = fk.T_ft.block<3, 1>(0, 3);
+  const Mat3 R_tcp = fk.T_tcp.block<3, 3>(0, 0);
+  const Vec3 p_tcp = fk.T_tcp.block<3, 1>(0, 3);
+
+  // Empty tool/camera/motor-guard/finger boundary points in tool0 (ft_sensor) frame (flange + 229.5 mm)
+  static const std::array<Vec3, 10> kEnvPts = {{
+      Vec3(0.1271, -0.1190, 0.045), Vec3(0.1271, 0.0600, 0.045),
+      Vec3(0.0200,  0.0860, 0.1845), Vec3(0.0200,-0.0860, 0.1845),
+      Vec3(-0.0500, 0.0860, 0.1845), Vec3(-0.0500,-0.0860, 0.1845),
+      Vec3(-0.0150, 0.0000, 0.1845), Vec3(-0.0320, 0.1200, 0.1050),
+      Vec3(-0.0320,-0.1200, 0.1050), Vec3(-0.0305, 0.0000, 0.0545),
+  }};
+
+  // Exact carried 454.6x131x465 mm workpiece boundary points in TCP (my_end_effector_link) frame
+  // derived from STL + config/tasks/common.yaml:grasp_in_workpiece_frame:
+  //   X_tcp in [-0.099, +0.036], Y_tcp in [-0.230, +0.228], Z_tcp in [-0.145, +0.324] m
+  static const std::array<Vec3, 12> kCarriedWpPtsTcp = {{
+      Vec3( 0.0360, -0.2302, -0.1450), Vec3( 0.0360,  0.2282, -0.1450),
+      Vec3(-0.0990, -0.2302, -0.1450), Vec3(-0.0990,  0.2282, -0.1450),
+      Vec3( 0.0360, -0.2302,  0.3240), Vec3( 0.0360,  0.2282,  0.3240),
+      Vec3(-0.0990, -0.2302,  0.3240), Vec3(-0.0990,  0.2282,  0.3240),
+      Vec3(-0.0315,  0.0000,  0.3240), Vec3(-0.0315, -0.2302,  0.1500),
+      Vec3(-0.0315,  0.2282,  0.1500), Vec3( 0.0360,  0.0000,  0.1500),
+  }};
+
+  // Always check tool + motor-guard against built-in counterweight
+  for (const auto& pt : kEnvPts) {
+    const Vec3 pw = p_t + R_t * pt;
+    const double d = _point_to_aabb_signed_dist(pw, kCounterweightAabb);
+    if (d < min_obs_clearance_m) {
+      if (reason) {
+        *reason = "TOOL_ENVELOPE_SWEEP:counterweight clr=" + std::to_string(d * 1000.0) + "mm";
+      }
+      return false;
+    }
+  }
+
+  for (const auto& box : obstacles) {
+    for (const auto& pt : kEnvPts) {
+      const Vec3 pw = p_t + R_t * pt;
+      const double d = _point_to_aabb_signed_dist(pw, box);
+      if (d < min_obs_clearance_m) {
+        if (reason) {
+          *reason = "TOOL_ENVELOPE_SWEEP:" + box.name +
+                    " clr=" + std::to_string(d * 1000.0) + "mm";
+        }
+        return false;
+      }
+    }
+  }
+
+  if (carrying) {
+    for (const auto& pt_tcp : kCarriedWpPtsTcp) {
+      const Vec3 pw = p_tcp + R_tcp * pt_tcp;
+      if (pw.z() < -0.140) {
+        if (reason) {
+          *reason = "CARRIED_WORKPIECE_BELOW_TABLE:z=" + std::to_string(pw.z() * 1000.0) + "mm";
+        }
+        return false;
+      }
+      const double d_cw = _point_to_aabb_signed_dist(pw, kCounterweightAabb);
+      if (d_cw < min_obs_clearance_m) {
+        if (reason) {
+          *reason = "CARRIED_WORKPIECE_SWEEP:counterweight clr=" + std::to_string(d_cw * 1000.0) + "mm";
+        }
+        return false;
+      }
+      for (const auto& box : obstacles) {
         const double d = _point_to_aabb_signed_dist(pw, box);
         if (d < min_obs_clearance_m) {
           if (reason) {
-            *reason = "TOOL_ENVELOPE_SWEEP:" + box.name +
+            *reason = "CARRIED_WORKPIECE_SWEEP:" + box.name +
                       " clr=" + std::to_string(d * 1000.0) + "mm";
           }
           return false;

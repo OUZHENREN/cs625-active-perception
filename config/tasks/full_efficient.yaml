@@ -14,29 +14,29 @@ time_scale: 1.0
 dwell_sec: 0.0
 max_chunks: 1
 phase_speeds:
-  # 与 load_efficient.yaml + unload_efficient.yaml 效率提速口径完全同步：
-  # 空载安全换位 ≤ 0.30 rad/s，带件常规搬运 ≤ 0.20 rad/s，近工件/插槽严格分级慢速。
+  # 与 load_efficient.yaml + unload_efficient.yaml 永久安全默认速度口径同步（所有者 2026-12-25）：
+  # 空载与带件默认均 ≤ 0.20 rad/s（11.5°/s），近工件/插槽严格分级慢速；仅显式命令/切档才放行 0.30。
   workpiece_coarse_efficient:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   slot_coarse:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   slot_fine:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   baseline:
-    velocity: 0.35
-    joint_speed: 0.30
+    velocity: 0.25
+    joint_speed: 0.20
     chunks: 1
   pre_grasp:
     velocity: 0.06
     time_scale: 1.0
     chunks: 1
-    joint_speed: 0.30
+    joint_speed: 0.20
   grasp:
     velocity: 0.045
     time_scale: 1.0

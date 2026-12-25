@@ -30,7 +30,8 @@ def test_real_no_3x3_recapture_and_speed_limits_from_common():
     assert rpp.MEASURE_ATTEMPTS == 1
     loaded_v, unloaded_v = sl.load_speed_limits()
     assert loaded_v == 0.20
-    assert unloaded_v == 0.30
+    assert unloaded_v == 0.20
+    assert sl.load_explicit_fast_unloaded_max_rad_s() == 0.30
 
 
 def test_long_term_and_standby_park_profiles_dry_run():
@@ -245,18 +246,19 @@ def test_moveit_prefetcher_hit_fail_closed_guards_and_transit_corridor():
         res_s, msg_s = pf.consume("sig_case", q0, make_target_signature({"xyz": [0.99, 0.0, 0.80]}))
         assert res_s is None and msg_s == "MISS_TARGET_CHANGED"
 
-        # 4. Prefetched two-anchor transit uses +50 mm corridor, blend_r=0.03, and 0.12 drop cap
+        # 4. Prefetched high-corridor transit uses Z>=0.60 lift -> Z>=0.90 via -> +80 mm above_pre_insert,
+        #    blend_radii=[0.0, 0.08, 0.03], 0.10 drop cap, loaded accel 0.20, and contact_guard=False on lift-off
         plan = build_two_anchor_transit_prefetch_plan(
             FakeBackend(delay_s=0.0),
             here_tcp=np.array([0.85, 0.60, 0.22]),
             grasp_quat=(0.0, 1.0, 0.0, 0.0),
             pre_insert_xyz=np.array([1.05, -0.04, 0.74]),
             pre_insert_quat=(0.0, -1.0, 0.0, 0.0),
-            fallback_transit_xyz=np.array([0.94, 0.43, 0.83]),
+            fallback_transit_xyz=np.array([0.76, 0.48, 0.90]),
             start_q=q0,
         )
-        assert plan is not None and len(plan["segs"]) == 3
-        assert plan["blend_radii"] == [0.0, 0.03]
+        assert plan is not None and len(plan["segs"]) == 4
+        assert plan["blend_radii"] == [0.0, 0.08, 0.03]
 
         captured = {}
 
@@ -278,14 +280,15 @@ def test_moveit_prefetcher_hit_fail_closed_guards_and_transit_corridor():
             grasp_quat=(0.0, 1.0, 0.0, 0.0),
             pre_insert_xyz=np.array([1.05, -0.04, 0.74]),
             pre_insert_quat=(0.0, -1.0, 0.0, 0.0),
-            fallback_transit_xyz=np.array([0.94, 0.43, 0.83]),
+            fallback_transit_xyz=np.array([0.76, 0.48, 0.90]),
             start_q=q0,
             prefetched_plan=plan,
         )
-        assert used and ok and "above50_prefetched" in det
-        assert captured["segment_speed_caps"] == [0.12, 0.20, 0.12]
-        assert captured["junction_blend_radii"] == [0.0, 0.03]
-        assert captured["contact_guard"] is True
+        assert used and ok and "above80_prefetched" in det
+        assert captured["segment_speed_caps"] == [0.12, 0.20, 0.20, 0.10]
+        assert captured["junction_blend_radii"] == [0.0, 0.08, 0.03]
+        assert captured["contact_guard"] is False
+        assert captured["max_accel_rad_s2"] == 0.20
         assert len(captured["static_obstacles"]) == 1
     finally:
         pf.shutdown()

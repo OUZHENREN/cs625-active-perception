@@ -305,7 +305,8 @@
     if ($("#simPushBox")) $("#simPushBox").classList.toggle("hidden", isRos);
     const sel = $("#speedTierSel");
     if (isRos && sel && parseFloat(sel.value) > 0.30) {
-      sel.value = "0.30";
+      // 仿真专用档（>0.30）切回真机时落回默认 0.20；若用户已手动选 0.30 空载加速档则保留其选择
+      sel.value = "0.20";
     }
     updateRunButtonLabel();
   }

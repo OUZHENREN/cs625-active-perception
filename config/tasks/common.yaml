@@ -33,7 +33,8 @@ approach_motion:
   cartesian_dwell_s: 0.05        # 每段之间的停顿
   cartesian_velocity: 0.06       # 速度缩放上限（2026-12-24 效率档）
   pre_grasp_high_offset_m: 0.36  # 动态高空入口高度（grasp_z + 360 mm，避开实测工件静碰体）
-  graded_speed_caps_rad_s: [0.28, 0.10, 0.045]  # C++17 单发三级平滑降速（高空→预抓→最终垂直进槽）
+  graded_speed_caps_rad_s: [0.20, 0.10, 0.045]  # C++17 单发三级平滑降速（高空 0.20→预抓 0.10→最终垂直进槽 0.045）
+  motor_guard_backoff_tool_x_m: 0.010  # 预抓取沿工具 +X 偏置 +10 mm（真机/仿真单一权威，避开电机保护座）
   clearance_min_mm: 8            # 点云第 20 近邻距离低于此值拒绝（抗噪声）
   clearance_k: 20                # 用第 k 近邻而不是最近点
   gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
@@ -866,12 +867,24 @@ safety_limits:
   planning_recommended_j4_deg: [-120.0, 120.0]
   planning_max_wrist_delta_deg: 45.0
   max_joint_speed_rad_s: 0.20
-  hard_max_joint_speed_rad_s: 0.30
-  max_joint_accel_rad_s2: 0.60
+  hard_max_joint_speed_rad_s: 0.20
+  explicit_fast_unloaded_max_rad_s: 0.30
+  max_joint_accel_rad_s2: 0.35
+  loaded_max_joint_accel_rad_s2: 0.20
   max_joint_delta_rad: 0.44
   effort_cap_empty_nm: 25.0
   effort_cap_workpiece_nm: 45.0
   efficiency_step_speed_tiers_rad_s: [0.20, 0.35, 0.50, 0.70]
+  # 2026-12-25 晚间事故根治：仿真与真机唯一权威高走廊搬运参数（465 mm 工件底端全程严格高于 450 mm 插槽顶沿）
+  high_corridor:
+    lift_min_tcp_z_m: 0.60         # 离桌后先纯竖直抬升至 TCP Z >= 0.60 m（绝不低空斜飞）
+    lift_min_clear_mm: 280.0       # 保底纯竖直离桌增量（mm），取 max(lift_min_clear_mm, 抬到 0.60 m 所需)
+    via_tcp_xyz_m: [0.76, 0.48, 0.90]  # 跨桌高空安全过道点（465 mm 工件底端 Z>=0.435 m，肘角 <= -46°）
+    obs_reroute_max_z_m: 0.98      # 走廊遇障碍绕高上限（防止 1.06 m 撞 elbow=-45° 限位）
+    above_pre_insert_mm: 80.0      # 插槽正上方门廊高度（pre_insert + 80 mm），再以 <=0.10 rad/s 纯竖直落入
+    loaded_transit_accel_rad_s2: 0.20  # 16.26 kg 带件平滑加速度上限（杜绝 PATH_TOLERANCE_VIOLATED err=-4）
+  # 底座桌后缘实测银色配重块（带蓝色三角贴纸）统一碰撞禁区 AABB（base_link 系，m），真机 C++17 与 MuJoCo 共用
+  counterweight_aabb_m: [-0.08, 0.14, 0.00, 0.34, 0.41, 0.30]
 
 slot_collision_body_only: false
 

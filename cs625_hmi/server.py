@@ -80,7 +80,7 @@ class HMIController:
         self.limits_deg = sl.load_joint_limits_deg()
         self.ft_limits = self._load_ft_limits_from_common()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.30
+        self.speed_tier_rad_s: float = 0.20
         self.nbv_mode: str = "fisher_active"
 
         # Gripper & hand-guiding safety flags
@@ -1137,8 +1137,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if world == "real":
             real_cap = float(np.clip(speed_tier, 0.05, 0.30))
             if speed_tier > 0.30 + 1e-6:
-                ctrl.log_event("WARN", f"真机速度硬上限保护：所选 {speed_tier:.2f} rad/s 仅限仿真，已自动夹紧至 {real_cap:.2f} rad/s")
+                real_cap = 0.20
+                ctrl.log_event("WARN", f"真机速度硬上限保护：所选 {speed_tier:.2f} rad/s 仅限仿真，已自动回落至默认安全档 0.20 rad/s")
             cmd += ["--max-joint-speed", f"{real_cap:.3f}"]
+            if real_cap > 0.20 + 1e-6:
+                # 所有者在控制台手动切到 0.30 档时显式放行空载 0.30（带件段仍硬锁 ≤ 0.20）
+                cmd.append("--allow-fast-unloaded")
         if isinstance(phases, list) and phases:
             cmd += ["--phases", ",".join(str(p) for p in phases)]
 

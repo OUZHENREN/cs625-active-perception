@@ -1988,9 +1988,10 @@ class Runner(Node):
         static_obstacles_until_seg: int | None = None,
         contact_guard: bool = False,
         skip_collision_check: bool = False,
+        skip_collision_from_seg: int | None = None,
         blend_radius_rad: float = 0.06,
         junction_blend_radii: list[float] | None = None,
-        max_accel_rad_s2: float = 0.60,
+        max_accel_rad_s2: float = 0.35,
         timeout_s: float = 180.0,
     ) -> tuple[bool, bool, str]:
         """Try dispatching single/stitched trajectory to persistent C++17 smooth executor.
@@ -2038,8 +2039,16 @@ class Runner(Node):
                 from moveit_msgs.srv import GetStateValidity as _GSV
                 _sv_cli = self.create_client(_GSV, "/check_state_validity")
                 if _sv_cli.wait_for_service(timeout_sec=0.5):
-                    _all_pts = [q[:6] for seg in segments for q in seg if len(q) >= 6]
-                    _idxs = sorted(set(list(range(0, len(_all_pts), max(1, len(_all_pts) // 8))) + [len(_all_pts) - 1]))
+                    _segs_to_check = (
+                        segments[: int(skip_collision_from_seg)]
+                        if (skip_collision_from_seg is not None and 0 <= int(skip_collision_from_seg) <= len(segments))
+                        else segments
+                    )
+                    _all_pts = [q[:6] for seg in _segs_to_check for q in seg if len(q) >= 6]
+                    _idxs = (
+                        sorted(set(list(range(0, len(_all_pts), max(1, len(_all_pts) // 8))) + [len(_all_pts) - 1]))
+                        if _all_pts else []
+                    )
                     _jnames = [_jn for _jn, _, _ in _lims]
                     for _idx in _idxs:
                         _req = _GSV.Request()
@@ -2099,7 +2108,7 @@ class Runner(Node):
                 "req_id": req_id,
                 "phase": phase,
                 "speed_rad_s": float(speed_rad_s),
-                "max_accel_rad_s2": float(max_accel_rad_s2),
+                "max_accel_rad_s2": float(min(max_accel_rad_s2, 0.20) if carrying else max_accel_rad_s2),
                 "carrying": bool(carrying),
                 "safety_profile": str(eff_profile),
                 "contact_guard": bool(contact_guard),
@@ -2107,6 +2116,8 @@ class Runner(Node):
                 "blend_radius_rad": float(blend_radius_rad),
                 "segments": segments,
             }
+            if skip_collision_from_seg is not None:
+                payload["skip_collision_from_seg"] = int(skip_collision_from_seg)
             if junction_blend_radii is not None:
                 payload["junction_blend_radii"] = [float(r) for r in junction_blend_radii]
             if segment_speed_caps is not None:
@@ -2173,11 +2184,17 @@ class Runner(Node):
                     if self.max_joint_speed_cap > 0.0:
                         _spd = min(_spd, float(self.max_joint_speed_cap))
                     _spd = min(_spd, _phase_ceil)
+                    _eff_safety_prof = (
+                        "unloaded_observe"
+                        if (not _carrying_now and (phase.startswith(("observe:", "nbv:")) or phase in ("baseline", "standby", "standby_dual_table")))
+                        else "loaded"
+                    )
                     used_cpp, ok_cpp, detail_cpp = self._try_cpp_smooth_execute(
                         [_pts],
                         phase=phase,
                         speed_rad_s=_spd,
                         carrying=_carrying_now,
+                        safety_profile=_eff_safety_prof,
                         contact_guard=(phase in ("insert", "straighten", "grasp", "withdraw")),
                         skip_collision_check=_no_collision_check(phase),
                     )
@@ -2214,6 +2231,8 @@ class Runner(Node):
             eff_speed = min(base_req, float(self.max_joint_speed_cap), _fb_ceil)
         if eff_speed > 0.0:
             command += ["--max-joint-speed", f"{eff_speed:.4f}"]
+            if eff_speed > 0.20 + 1e-6 and _PAYLOAD.get("profile") != "workpiece":
+                command.append("--allow-fast-unloaded")
         if self.action_name:
             command += ["--action", self.action_name]
         command += ["--payload-profile", _PAYLOAD["profile"]]
@@ -2877,7 +2896,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                     contact_guard=False,
                     skip_collision_check=False,
                     junction_blend_radii=[0.0, 0.12],
-                    max_accel_rad_s2=0.55,
+                    max_accel_rad_s2=0.20,
                 )
                 if used_cpp:
                     if not ok_cpp:
@@ -2942,7 +2961,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                     [[float(v) for v in pt["q"][:6]] for pt in p_l2],
                     [[float(v) for v in pt["q"][:6]] for pt in p_b],
                 ]
-                spd_d9 = min(float(node.max_joint_speed_cap or 0.30), 0.30)
+                spd_d9 = min(float(node.max_joint_speed_cap or 0.20), 0.30)
                 used_cpp, ok_cpp, det_cpp = node._try_cpp_smooth_execute(
                     segs_d9,
                     phase="d9a_withdraw->d9b_lift->d9c_baseline",
@@ -2951,7 +2970,7 @@ def run_unload(node, args, cfg: UnloadConfig) -> list[dict]:
                     contact_guard=False,
                     skip_collision_check=False,
                     junction_blend_radii=[0.0, 0.12],
-                    max_accel_rad_s2=0.60,
+                    max_accel_rad_s2=0.35,
                 )
                 if used_cpp:
                     if not ok_cpp:
@@ -4789,7 +4808,7 @@ def main() -> int:
                             start_q=start_positions(),
                             here_tcp=here_tcp,
                             here_quat=here_quat,
-                            max_joint_speed_cap=float(node.max_joint_speed_cap or 0.30),
+                            max_joint_speed_cap=float(node.max_joint_speed_cap or 0.20),
                             mark_exec_fn=lambda: mark_exec(name),
                             plan_only=plan_only,
                             prefetched_plan=pf_pg,
@@ -5221,9 +5240,9 @@ def main() -> int:
                                     float(_g_xyz_b[2]) + float(_cfg_ab.get("pre_grasp_high_offset_m", 0.36) or 0.36),
                                     float(_cfg_ab.get("pre_grasp_min_high_z_m", 0.625) or 0.625),
                                 )
-                                _rc_b = _cfg_ab.get("graded_speed_caps_rad_s") or [0.28, 0.10, 0.045]
-                                _sg_b = float(node.max_joint_speed_cap or 0.30)
-                                _ch_b = min(float(_rc_b[0]) if len(_rc_b) > 0 else 0.28, _sg_b)
+                                _rc_b = _cfg_ab.get("graded_speed_caps_rad_s") or [0.20, 0.10, 0.045]
+                                _sg_b = float(node.max_joint_speed_cap or 0.20)
+                                _ch_b = min(_sg_b, 0.30) if _sg_b > 0.20 + 1e-6 else min(float(_rc_b[0]) if len(_rc_b) > 0 else 0.20, _sg_b)
                                 _cm_b = min(float(_rc_b[1]) if len(_rc_b) > 1 else 0.10, _sg_b)
                                 _cl_b = min(float(_rc_b[2]) if len(_rc_b) > 2 else 0.045, _sg_b)
                                 _q_now_b = node.arm_positions()
@@ -5332,7 +5351,7 @@ def main() -> int:
                                 contact_guard=False,
                                 skip_collision_check=False,
                                 blend_radius_rad=0.12,
-                                max_accel_rad_s2=0.60,
+                                max_accel_rad_s2=0.20,
                             )
                             if used_cpp:
                                 if ok_cpp:

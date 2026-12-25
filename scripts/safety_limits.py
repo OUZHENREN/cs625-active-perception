@@ -92,17 +92,64 @@ def load_min_self_clearance_mm(path: pathlib.Path = COMMON_YAML) -> float:
 
 
 def load_speed_limits(path: pathlib.Path = COMMON_YAML) -> tuple[float, float]:
-    """Return authoritative (loaded_max_joint_speed_rad_s, unloaded_hard_max_rad_s)."""
+    """Return authoritative (loaded_max_joint_speed_rad_s, unloaded_default_max_rad_s).
+
+    Owner 2026-12-25 permanent rule: default speed is 0.20 rad/s for BOTH loaded and unloaded;
+    0.30 rad/s requires explicit manual override (`load_explicit_fast_unloaded_max_rad_s`).
+    """
     sec = load_safety_limits(path)
     try:
         loaded = max(0.05, min(0.25, float(sec.get("max_joint_speed_rad_s", 0.20))))
     except Exception:
         loaded = 0.20
     try:
-        unloaded = max(loaded, min(0.35, float(sec.get("hard_max_joint_speed_rad_s", 0.30))))
+        unloaded = max(loaded, min(0.30, float(sec.get("hard_max_joint_speed_rad_s", 0.20))))
     except Exception:
-        unloaded = 0.30
+        unloaded = 0.20
     return loaded, unloaded
+
+
+def load_explicit_fast_unloaded_max_rad_s(path: pathlib.Path = COMMON_YAML) -> float:
+    """Explicit manual fast-unloaded ceiling (only honored on explicit owner flag/gear)."""
+    sec = load_safety_limits(path)
+    try:
+        return max(0.20, min(0.35, float(sec.get("explicit_fast_unloaded_max_rad_s", 0.30))))
+    except Exception:
+        return 0.30
+
+
+def load_loaded_accel_limit_rad_s2(path: pathlib.Path = COMMON_YAML) -> float:
+    """Authoritative smooth acceleration ceiling when carrying the 9.85 kg workpiece."""
+    sec = load_safety_limits(path)
+    try:
+        return max(0.10, min(0.30, float(sec.get("loaded_max_joint_accel_rad_s2", 0.20))))
+    except Exception:
+        return 0.20
+
+
+def load_high_corridor_config(path: pathlib.Path = COMMON_YAML) -> dict[str, Any]:
+    """Single authoritative high-corridor carrying parameters shared by real & MuJoCo."""
+    sec = load_safety_limits(path)
+    raw = sec.get("high_corridor") if isinstance(sec.get("high_corridor"), dict) else {}
+    via = raw.get("via_tcp_xyz_m")
+    via_xyz = [float(v) for v in via[:3]] if isinstance(via, (list, tuple)) and len(via) >= 3 else [0.76, 0.48, 0.90]
+    return {
+        "lift_min_tcp_z_m": float(raw.get("lift_min_tcp_z_m", 0.60)),
+        "lift_min_clear_mm": float(raw.get("lift_min_clear_mm", 280.0)),
+        "via_tcp_xyz_m": via_xyz,
+        "obs_reroute_max_z_m": float(raw.get("obs_reroute_max_z_m", 0.98)),
+        "above_pre_insert_mm": float(raw.get("above_pre_insert_mm", 80.0)),
+        "loaded_transit_accel_rad_s2": float(raw.get("loaded_transit_accel_rad_s2", 0.20)),
+    }
+
+
+def load_counterweight_aabb_m(path: pathlib.Path = COMMON_YAML) -> list[float]:
+    """Measured robot-base-table rear silver counterweight AABB [xmin,ymin,zmin,xmax,ymax,zmax] in base_link."""
+    sec = load_safety_limits(path)
+    raw = sec.get("counterweight_aabb_m")
+    if isinstance(raw, (list, tuple)) and len(raw) == 6:
+        return [float(v) for v in raw]
+    return [-0.08, 0.14, 0.00, 0.34, 0.41, 0.30]
 
 
 # KWR75D static gravity bending-moment guard (rated Mx/My/Mz = +-18.0 N*m).

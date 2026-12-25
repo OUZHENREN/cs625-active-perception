@@ -544,64 +544,38 @@ def build_two_anchor_transit_prefetch_plan(
     pre_insert_quat: tuple[float, float, float, float],
     fallback_transit_xyz: np.ndarray,
     start_q: list[float],
-    lift_clear_mm: float = 120.0,
-    above_pre_insert_mm: float = 50.0,
+    lift_clear_mm: float | None = None,
+    above_pre_insert_mm: float | None = None,
     assembly_vel: float = 0.04,
     transit_vel: float = 0.20,
     attached_objects: list[Any] | None = None,
 ) -> dict[str, Any] | None:
-    lift_xyz = np.asarray(here_tcp, dtype=float).copy()
-    lift_xyz[2] += max(float(lift_clear_mm), 120.0) / 1000.0
-    above_pre_xyz = np.asarray(pre_insert_xyz, dtype=float).copy()
-    above_pre_xyz[2] += max(float(above_pre_insert_mm), 40.0) / 1000.0
-    q_init = [float(v) for v in start_q[:6]]
+    """复用 grasp_and_transit.build_high_corridor_carry_segments 唯一权威高走廊构造器（彻底消除 Trap-E 重复代码）。"""
+    from pipeline.grasp_and_transit import build_high_corridor_carry_segments
 
-    p_lift = planner.plan_cartesian(lift_xyz, grasp_quat, assembly_vel, q_init, avoid_collisions=False)
-    if not p_lift:
-        return None
-    q_after_lift = [float(v) for v in p_lift[-1]["q"][:6]]
-    segs = [[[float(v) for v in pt["q"][:6]] for pt in p_lift]]
-    blend_radii: list[float] = []
-    route_tag = "safe_2anchor_above50_prefetched"
-
-    g_above = _call_ik(planner, above_pre_xyz, pre_insert_quat, q_after_lift, "loaded")
-    p_above = (
-        planner.plan_joint(g_above, transit_vel, q_after_lift, attached_objects=attached_objects)
-        if g_above else None
+    built = build_high_corridor_carry_segments(
+        planner,
+        here_tcp=here_tcp,
+        grasp_quat=grasp_quat,
+        pre_insert_xyz=pre_insert_xyz,
+        pre_insert_quat=pre_insert_quat,
+        fallback_transit_xyz=fallback_transit_xyz,
+        start_q=start_q,
+        obs_z=0.0,
+        lift_clear_mm=lift_clear_mm,
+        above_pre_insert_mm=above_pre_insert_mm,
+        assembly_vel=assembly_vel,
+        transit_vel=transit_vel,
+        attached_objects=attached_objects,
+        route_suffix="_prefetched",
     )
-    if p_above:
-        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above])
-        blend_radii = [0.0]
-    else:
-        g_via = _call_ik(planner, fallback_transit_xyz, grasp_quat, q_after_lift, "loaded")
-        p_via = (
-            planner.plan_joint(g_via, transit_vel, q_after_lift, attached_objects=attached_objects)
-            if g_via else None
-        )
-        g_above2 = _call_ik(planner, above_pre_xyz, pre_insert_quat, p_via[-1]["q"], "loaded") if p_via else None
-        p_above2 = (
-            planner.plan_joint(g_above2, transit_vel, p_via[-1]["q"], attached_objects=attached_objects)
-            if g_above2 else None
-        )
-        if not (p_via and p_above2):
-            return None
-        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_via])
-        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_above2])
-        blend_radii = [0.0, 0.08]
-        route_tag = "high_via+above50_prefetched"
-
-    q_at_above = segs[-1][-1]
-    p_drop = planner.plan_cartesian(pre_insert_xyz, pre_insert_quat, min(assembly_vel, 0.04), q_at_above, avoid_collisions=False)
-    if not p_drop:
+    if not built:
         return None
-    transit_until_seg = len(segs) - 1
-    segs.append([[float(v) for v in pt["q"][:6]] for pt in p_drop])
-    blend_radii.append(0.03)
     return {
-        "segs": segs,
-        "blend_radii": blend_radii,
-        "transit_until_seg": transit_until_seg,
-        "route_tag": route_tag,
+        "segs": built["segs"],
+        "blend_radii": built["blend_radii"],
+        "transit_until_seg": built["transit_until_seg"],
+        "route_tag": built["route_tag"],
     }
 
 

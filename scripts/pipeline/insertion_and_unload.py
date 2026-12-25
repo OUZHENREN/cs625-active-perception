@@ -57,7 +57,7 @@ def execute_withdraw_to_standby(
     withdraw_quat: tuple[float, float, float, float],
     safe_clear_mm: float,
     standby_pose: dict[str, Any] | None,
-    max_joint_speed_cap: float = 0.25,
+    max_joint_speed_cap: float = 0.20,
     start_q: list[float] | None = None,
     mark_exec_fn=None,
     plan_only: bool = False,
@@ -78,10 +78,10 @@ def execute_withdraw_to_standby(
             segment_speed_caps=seg_caps,
             carrying=False,
             safety_profile="unloaded_observe" if parked_standby else "loaded",
-            contact_guard=True,
+            contact_guard=(not parked_standby),  # 脱爪后空载高速返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
             skip_collision_check=False,
             junction_blend_radii=blend_radii,
-            max_accel_rad_s2=0.45,
+            max_accel_rad_s2=0.35,
         )
         return used, ok, ("standby_parked: prefetched: " if parked_standby else "linear_only: prefetched: ") + det
 
@@ -101,10 +101,12 @@ def execute_withdraw_to_standby(
     if standby_pose and standby_pose.get("xyz") and standby_pose.get("quat"):
         q_after = [float(v) for v in p_retreat[-1]["q"][:6]]
         g_sb = node.ik(standby_pose["xyz"], standby_pose["quat"], seed=q_after)
-        p_sb = node.plan_joint(g_sb, 0.25, q_after) if g_sb else None
+        p_sb = node.plan_joint(g_sb, 0.20, q_after) if g_sb else None
         if p_sb:
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_sb])
-            seg_caps.append(min(float(max_joint_speed_cap or 0.28), 0.28))
+            # 永久默认 0.20 rad/s；若所有者显式选 0.30 空载档则放行至 0.30
+            sb_cap = min(float(max_joint_speed_cap or 0.20), 0.30)
+            seg_caps.append(sb_cap)
             blend_radii.append(0.0)  # 槽口直线撤离完成前绝不提前拐弯
             parked_standby = True
 
@@ -127,9 +129,9 @@ def execute_withdraw_to_standby(
         segment_speed_caps=seg_caps,
         carrying=False,
         safety_profile="unloaded_observe" if parked_standby else "loaded",
-        contact_guard=True,
+        contact_guard=(not parked_standby),  # 脱爪后空载高速返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
         skip_collision_check=False,
         junction_blend_radii=blend_radii,
-        max_accel_rad_s2=0.45,
+        max_accel_rad_s2=0.35,
     )
     return used, ok, ("standby_parked: " if parked_standby else "linear_only: ") + det

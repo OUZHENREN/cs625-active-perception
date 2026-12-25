@@ -65,18 +65,18 @@ DEFAULT_ACTION = "/arm_controller/follow_joint_trajectory"
 # 执行器**不再信任计划文件里的时间戳**：它按这两个上限重新配时/拒绝执行。
 # 2026-11-18 事故：一份关节行程 47.6° 的计划被直接下发，机械臂最终停在"2 倍指令位移"
 # 的位置并越界（J1 128.7°、J6 156.8°），随后驱动失联。此后速度与行程由代码强制。
-MAX_JOINT_SPEED_RAD_S = 0.20     # 单关节速度默认上限 ≈ 11.5 °/s（所有者 2026-12-24 效率主流档批准）
+MAX_JOINT_SPEED_RAD_S = 0.10     # 非白名单近件/默认单关节速度上限 ≈ 5.7 °/s（原安全契约）
 # 为什么提高：2.86°/s 时控制周期（8 ms）内只前进 0.023°，已接近伺服死区，
 # 表现为「来回抖动」、累积落后；落后超过控制器的 0.2 rad 终点容差就会
 # Aborted due to state tolerance violation（走不到终点）。5.7°/s 仍远低于
 # 任何示教/装配需求，是原有速度的 2 倍。
 MAX_JOINT_DELTA_RAD = 0.44       # 单个计划文件里任一关节的行程硬上限 = 25°
 
-# 2026-11-24 所有者批准：**绝对安全的换位段**可以按 0.20 rad/s（11.5°/s）跑。
-# 只对下面这些阶段生效（白名单在代码里，不在调用方），其余一律 0.10。
-# 依据：这些段是"去固定示教观测位"和"从观测位到预抓取位上方"，不携带工件、
-# 不接触任何东西，也不在工件的 0.2 m 接近半径内。
-HARD_MAX_JOINT_SPEED_RAD_S = 0.30   # 空载白名单效率绝对上限 ≈ 17.2 °/s（所有者 2026-12-24 批准）
+# 2026-12-25 所有者永久定案：全仓默认速度回退并锁定 0.20 rad/s（11.5°/s）；
+# 仅当所有者显式开启 --allow-fast-unloaded（或控制台手动切到 0.30 空载加速档）时，
+# 空载白名单阶段才放行至 EXPLICIT_FAST_UNLOADED_MAX_RAD_S (0.30 rad/s)，绝不暗中夹死。
+HARD_MAX_JOINT_SPEED_RAD_S = 0.20   # 永久默认安全换位硬上限 ≈ 11.5 °/s（所有者 2026-12-25 回退锁定）
+EXPLICIT_FAST_UNLOADED_MAX_RAD_S = 0.30  # 所有者手动开启空载加速档时的硬上限 ≈ 17.2 °/s
 SAFE_TRANSIT_PHASES = (
     "observe:workpiece_coarse_efficient",
     "observe:tables",
@@ -416,13 +416,17 @@ def trajectory_within_safe_limits(data: dict, *, profile: str = "loaded") -> tup
     return True, ""
 
 
-def resolve_speed_cap(requested: float, phase: str) -> tuple[float, str]:
+def resolve_speed_cap(
+    requested: float,
+    phase: str,
+    *,
+    allow_fast_unloaded: bool = False,
+) -> tuple[float, str]:
     """决定这次下发用多大的关节速度上限。
 
-    规则（所有者 2026-11-24）：默认 0.10（5.7°/s）；只有 SAFE_TRANSIT_PHASES
-    白名单里的阶段可以提到最多 HARD_MAX_JOINT_SPEED_RAD_S（0.20）。任何超出
-    硬上限的请求都不是"降级放行"，而是**夹到硬上限并打印**——不再允许把速度
-    上限当成调用方随手可调的参数（2026-11-18 的速度事故就是这么来的）。
+    规则（所有者 2026-11-24 / 2026-12-25 修订）：默认非白名单 0.10（5.7°/s）；
+    SAFE_TRANSIT_PHASES 白名单默认上限 HARD_MAX_JOINT_SPEED_RAD_S（0.20 rad/s）；
+    若所有者显式开启 allow_fast_unloaded=True，白名单空载阶段可提至 0.30 rad/s。
     """
     try:
         asked = float(requested)
@@ -431,13 +435,14 @@ def resolve_speed_cap(requested: float, phase: str) -> tuple[float, str]:
     if asked <= 0:
         return MAX_JOINT_SPEED_RAD_S, "默认"
     if asked < MAX_JOINT_SPEED_RAD_S - 1e-9:
-        # 调用方显式请求"比默认更慢"：照办（2026-11-24 audit 发现旧代码会静默抬到 0.10，
-        # 任何"更慢"的请求都被反向加速）。plan 时间戳本身更慢时，治理器取 max 不会冲突。
         return asked, f"调用方请求更慢 {asked:.3f}"
     if phase.strip() not in SAFE_TRANSIT_PHASES:
         return MAX_JOINT_SPEED_RAD_S, f"阶段 {phase or '(空)'} 不在可提速白名单"
-    cap = min(asked, HARD_MAX_JOINT_SPEED_RAD_S)
-    note = "安全换位段" if cap < HARD_MAX_JOINT_SPEED_RAD_S - 1e-9 else "安全换位段（硬上限）"
+    ceiling = EXPLICIT_FAST_UNLOADED_MAX_RAD_S if allow_fast_unloaded else HARD_MAX_JOINT_SPEED_RAD_S
+    cap = min(asked, ceiling)
+    note = "安全换位段" if cap < ceiling - 1e-9 else (
+        "安全换位段（手动空载0.30上限）" if allow_fast_unloaded else "安全换位段（硬上限）"
+    )
     return cap, note
 
 
@@ -687,7 +692,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "（默认 0.70；上限 肩730/肘430/腕100 N·m）。0=关闭")
     parser.add_argument("--max-joint-speed", type=float, default=MAX_JOINT_SPEED_RAD_S,
                         help=f"请求的关节速度上限（rad/s）；默认 {MAX_JOINT_SPEED_RAD_S}，"
-                             f"硬上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
+                             f"默认安全换位上限 {HARD_MAX_JOINT_SPEED_RAD_S}")
+    parser.add_argument("--allow-fast-unloaded", action="store_true",
+                        help="显式放行空载白名单阶段至 0.30 rad/s（仅限所有者手动切档/命令行显式授权）")
     parser.add_argument("--single-segment-within-safe", action="store_true", default=True,
                         help="终点全程落在绝对安全关节区间内且碰撞校验通过时，不自动分段"
                              "直接一次性执行（2026-12-21 所有者定案默认启用：有 MoveIt plan 即可，"
@@ -996,7 +1003,11 @@ def main() -> int:
 
     for index, (path, data) in enumerate(jobs, 1):
         # --- 2026-11-19 硬闸 2：速度（不信任计划时间戳，按上限重新配时）---
-        speed_cap, cap_note = resolve_speed_cap(args.max_joint_speed, args.phase)
+        speed_cap, cap_note = resolve_speed_cap(
+            args.max_joint_speed,
+            args.phase,
+            allow_fast_unloaded=bool(getattr(args, "allow_fast_unloaded", False) and args.payload_profile != "workpiece"),
+        )
         governed, gov = govern_timestamps(
             data, args.time_scale, speed_cap,
             min_segment_sec=safe_transit_min_segment(args.phase))

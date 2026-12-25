@@ -536,25 +536,35 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         ft_breach_count_ = 0;
         effort_breach_count_ = 0;
         drop_breach_count_ = 0;
+        airborne_confirm_frames_ = 0;
+        peak_carrying_force_n_ = 0.0;
       } else {
         if (has_js_) {
           std::string jreason;
           const auto q_now = current_q_locked();
-          if (!limits_.check_joints(q_now, &jreason)) {
+          // Trap-A fix: honor active_safety_profile_ in 125 Hz watchdog (unloaded_observe allows J5 +-150 deg)
+          if (!limits_.check_joints(q_now, &jreason, active_safety_profile_)) {
             trip_reason = "JOINT_LIMIT:" + jreason;
           }
         }
         if (trip_reason.empty() && has_ft_) {
-          // Mid-air workpiece drop detection (24 ms / 3 consecutive frames):
-          // Only active when carrying in free space and baseline proved workpiece was suspended (>=115 N)
-          if (active_carrying_ && !active_contact_guard_ && has_baseline_wrench_) {
-            const double base_f = baseline_wrench_.head<3>().norm();
+          // Trap-B fix: dynamic airborne drop detection works even for fused lift->transit starting on table!
+          // Once carrying force sustains >= 120 N for 10 frames (80 ms, or baseline >= 115 N), any drop below
+          // 90 N or > 55 N below peak for 3 consecutive frames (24 ms) immediately triggers DROP_DETECTED.
+          if (active_carrying_ && !active_contact_guard_) {
             const double cur_f = latest_wrench_.head<3>().norm();
-            if (base_f >= 115.0 && (cur_f < 90.0 || (base_f - cur_f) > 55.0)) {
+            if (cur_f >= 120.0) {
+              if (airborne_confirm_frames_ < 1000) ++airborne_confirm_frames_;
+              peak_carrying_force_n_ = std::max(peak_carrying_force_n_, cur_f);
+            }
+            const double base_f = has_baseline_wrench_ ? baseline_wrench_.head<3>().norm() : 0.0;
+            const bool airborne_armed = (base_f >= 115.0) || (airborne_confirm_frames_ >= 10);
+            const double ref_f = std::max(base_f, peak_carrying_force_n_);
+            if (airborne_armed && (cur_f < 90.0 || (ref_f - cur_f) > 55.0)) {
               if (++drop_breach_count_ >= 3) {
                 std::ostringstream ds;
-                ds << "DROP_DETECTED:carrying_force_drop(base=" << std::fixed << std::setprecision(1)
-                   << base_f << "N->cur=" << cur_f << "N)";
+                ds << "DROP_DETECTED:carrying_force_drop(ref=" << std::fixed << std::setprecision(1)
+                   << ref_f << "N->cur=" << cur_f << "N)";
                 trip_reason = ds.str();
               }
             } else {
@@ -615,6 +625,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     const bool carrying = detail::extract_bool_field(payload, "carrying", false);
     const bool contact_guard = detail::extract_bool_field(payload, "contact_guard", false);
     const bool skip_collision = detail::extract_bool_field(payload, "skip_collision_check", false);
+    const int skip_collision_from_seg = static_cast<int>(
+        std::lround(detail::extract_double_field(payload, "skip_collision_from_seg", -1.0)));
     const bool skip_effort_guard = detail::extract_bool_field(payload, "skip_effort_guard", false);
     const bool ack_estop = detail::extract_bool_field(payload, "ack_estop", false);
     const std::string prof_str = detail::extract_string_field(payload, "safety_profile", "");
@@ -678,11 +690,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       return;
     }
 
-    // 1+2. Hard speed clamp + C2 S-curve OR single-shot multi-speed continuous retiming
+    // 1+2. Hard speed clamp + smooth loaded accel ceiling (0.20 rad/s^2 prevents 16.26 kg err=-4!)
     const double max_allowed =
         carrying ? limits_.default_joint_speed_rad_s : limits_.hard_max_joint_speed_rad_s;
     const double speed_cap = std::clamp(req_speed, 0.01, max_allowed);
-    const double accel_cap = std::clamp(req_accel, 0.15, 0.65);
+    const double max_accel_allowed = carrying ? limits_.loaded_max_joint_accel_rad_s2 : 0.45;
+    const double accel_cap = std::clamp(req_accel, 0.12, max_accel_allowed);
     std::vector<RetimedPoint> retimed;
     if (!seg_speed_caps.empty() && segments.size() > 1) {
       std::vector<double> clamped_caps;
@@ -755,7 +768,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       const auto& active_obs = (s_acc <= obs_arc_limit) ? static_obstacles : empty_obs;
       if (!cs625_check_tool_envelope(
               retimed[i].q, limits_.min_self_clearance_m,
-              active_obs, limits_.min_table_clearance_m, &reason)) {
+              active_obs, limits_.min_table_clearance_m, &reason, carrying)) {
         publish_exec_result(req_id, false, "ENVELOPE_REJECT:" + reason, 0.0, 0, elapsed_ms(t0));
         return;
       }
@@ -777,10 +790,43 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     }
     const double dur_s = retimed.back().time_s;
 
-    if (!skip_collision && val_client_->service_is_ready()) {
-      // Sample 10 evenly spaced points (incl. start, corners, end) for /check_state_validity
+    // Trap-C fix: support per-segment MoveIt collision validation (`skip_collision_from_seg`),
+    // so multi-segment pre_grasp validates high transit with MoveIt and ONLY relaxes final handle entry.
+    size_t col_check_end_idx = retimed.size();
+    if (!skip_collision && skip_collision_from_seg >= 0 &&
+        static_cast<size_t>(skip_collision_from_seg) < segments.size()) {
+      double col_arc_lim = 0.0;
+      for (size_t si = 0; si < static_cast<size_t>(skip_collision_from_seg); ++si) {
+        const auto& seg = segments[si];
+        for (size_t k = 1; k < seg.size(); ++k) {
+          double sq = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            const double d = seg[k][j] - seg[k - 1][j];
+            sq += d * d;
+          }
+          col_arc_lim += std::sqrt(sq);
+        }
+      }
+      double s_walk = 0.0;
+      col_check_end_idx = 0;
+      for (size_t i = 0; i < retimed.size(); ++i) {
+        if (i > 0) {
+          double sq = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            const double d = retimed[i].q[j] - retimed[i - 1].q[j];
+            sq += d * d;
+          }
+          s_walk += std::sqrt(sq);
+        }
+        if (s_walk <= std::max(0.0, col_arc_lim - 0.03)) {
+          col_check_end_idx = i + 1;
+        }
+      }
+    }
+
+    if (!skip_collision && col_check_end_idx > 0 && val_client_->service_is_ready()) {
       std::vector<size_t> check_indices;
-      const size_t n_pts = retimed.size();
+      const size_t n_pts = col_check_end_idx;
       const size_t n_checks = std::min<size_t>(n_pts, 10);
       for (size_t k = 0; k < n_checks; ++k) {
         size_t idx = (n_checks <= 1) ? 0 : (k * (n_pts - 1)) / (n_checks - 1);
@@ -789,15 +835,15 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       auto retimed_sp = std::make_shared<std::vector<RetimedPoint>>(std::move(retimed));
       auto indices_sp = std::make_shared<std::vector<size_t>>(std::move(check_indices));
       validate_indices_and_dispatch(req_id, phase, jt, retimed_sp, indices_sp, 0,
-                                    carrying, contact_guard, dur_s, t0);
+                                    carrying, contact_guard, safety_prof, dur_s, t0);
       return;
     }
-    if (!skip_collision && !val_client_->service_is_ready()) {
+    if (!skip_collision && col_check_end_idx > 0 && !val_client_->service_is_ready()) {
       publish_exec_result(req_id, false, "COLLISION_SERVICE_UNAVAILABLE", 0.0, 0, elapsed_ms(t0));
       return;
     }
 
-    dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, dur_s, t0);
+    dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof, dur_s, t0);
   }
 
   void validate_indices_and_dispatch(
@@ -809,10 +855,11 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       size_t cursor,
       bool carrying,
       bool contact_guard,
+      SafetyProfile safety_prof,
       double dur_s,
       std::chrono::steady_clock::time_point t0) {
     if (cursor >= indices->size()) {
-      dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, dur_s, t0);
+      dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof, dur_s, t0);
       return;
     }
     auto req = std::make_shared<moveit_msgs::srv::GetStateValidity::Request>();
@@ -820,7 +867,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     req->robot_state = make_robot_state((*retimed)[(*indices)[cursor]].q);
     val_client_->async_send_request(
         req,
-        [this, req_id, phase, jt, retimed, indices, cursor, carrying, contact_guard, dur_s, t0](
+        [this, req_id, phase, jt, retimed, indices, cursor, carrying, contact_guard, safety_prof, dur_s, t0](
             rclcpp::Client<moveit_msgs::srv::GetStateValidity>::SharedFuture fut) {
           auto resp = fut.get();
           if (!resp || !resp->valid) {
@@ -830,7 +877,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
             return;
           }
           validate_indices_and_dispatch(req_id, phase, jt, retimed, indices,
-                                        cursor + 1, carrying, contact_guard, dur_s, t0);
+                                        cursor + 1, carrying, contact_guard, safety_prof, dur_s, t0);
         });
   }
 
@@ -839,6 +886,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
                                 const trajectory_msgs::msg::JointTrajectory& jt,
                                 bool carrying,
                                 bool contact_guard,
+                                SafetyProfile safety_prof,
                                 double dur_s,
                                 std::chrono::steady_clock::time_point t0) {
     traj_pub_->publish(jt);
@@ -858,11 +906,19 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       active_req_id_ = req_id;
       active_carrying_ = carrying;
       active_contact_guard_ = contact_guard;
+      active_safety_profile_ = safety_prof;
       active_abort_reason_.clear();
       ft_breach_count_ = 0;
       effort_breach_count_ = 0;
+      drop_breach_count_ = 0;
+      airborne_confirm_frames_ = 0;
       has_baseline_wrench_ = has_ft_;
-      if (has_ft_) baseline_wrench_ = latest_wrench_;
+      if (has_ft_) {
+        baseline_wrench_ = latest_wrench_;
+        peak_carrying_force_n_ = latest_wrench_.head<3>().norm();
+      } else {
+        peak_carrying_force_n_ = 0.0;
+      }
     }
 
     FollowJT::Goal goal;
@@ -875,7 +931,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       goal.goal_tolerance.push_back(gtol);
       control_msgs::msg::JointTolerance ptol;
       ptol.name = jn;
-      ptol.position = 0.15;
+      ptol.position = carrying ? 0.22 : 0.15;
       ptol.velocity = 1.0;
       goal.path_tolerance.push_back(ptol);
     }
@@ -1086,9 +1142,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   bool goal_active_ = false;
   bool active_carrying_ = false;
   bool active_contact_guard_ = false;
+  SafetyProfile active_safety_profile_ = SafetyProfile::LOADED;
   int ft_breach_count_ = 0;
   int effort_breach_count_ = 0;
   int drop_breach_count_ = 0;
+  int airborne_confirm_frames_ = 0;
+  double peak_carrying_force_n_ = 0.0;
   bool brake_verify_active_ = false;
   std::chrono::steady_clock::time_point brake_dispatched_tp_{};
   std::chrono::steady_clock::time_point last_js_tp_{};

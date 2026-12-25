@@ -345,10 +345,16 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
     if nbv_mode:
         command += ["--nbv-mode", nbv_mode]
     max_js = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
+    allow_fast = bool(getattr(args, "allow_fast_unloaded", False))
+    real_cap_max = 0.30 if allow_fast else 0.20
     if max_js > 0.0:
         if getattr(args, "world", "real") == "real":
-            max_js = min(max_js, 0.30)
+            max_js = min(max_js, real_cap_max)
         command += ["--max-joint-speed", f"{max_js:.4f}"]
+    else:
+        # 2026-12-25 所有者永久回退：未显式指定速度时固定传 0.20 rad/s，绝不静默跑到 0.30
+        if getattr(args, "world", "real") == "real":
+            command += ["--max-joint-speed", "0.2000"]
     force_ctrl = str(getattr(args, "force_controller", "B") or "B")
     if force_ctrl:
         command += ["--force-controller", force_ctrl]
@@ -401,8 +407,10 @@ def main() -> int:
                         help="NBV 选位模式：fisher_active = 实拍经验黄金锥约束的主动 Fisher NBV（默认）；"
                              "fisher_local = 站位邻域局部最优；station = 传统预教站位查表")
     parser.add_argument("--max-joint-speed", type=float, default=0.0,
-                        help="用户自选单关节速度上限（rad/s，效率默认空载 ≤ 0.30 rad/s [17.2°/s]；"
-                             "带件搬运受 ≤ 0.20 rad/s [11.5°/s] 硬上限保护）")
+                        help="用户自选单关节速度上限（rad/s，永久默认 0.20 rad/s [11.5°/s]；"
+                             "如需空载手动提至 0.30 须同时显式传 --allow-fast-unloaded）")
+    parser.add_argument("--allow-fast-unloaded", action="store_true",
+                        help="仅在所有者明确要求空载手动加速至 0.30 rad/s 时显式放行（带件仍锁 ≤ 0.20 rad/s）")
     parser.add_argument("--force-controller", default="B",
                         choices=("B", "C_RL", "legacy"),
                         help="插装力控策略：B = 6-DOF 双滚轮轴解析分段导纳（默认）；"
@@ -427,11 +435,18 @@ def main() -> int:
     merged["nbv_mode"] = args.nbv_mode
     merged["reuse_slot_pose"] = bool(getattr(args, "reuse_slot_pose", False))
     user_speed_cap = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
+    allow_fast = bool(getattr(args, "allow_fast_unloaded", False))
+    real_ceiling = 0.30 if allow_fast else 0.20
     if user_speed_cap > 0.0:
-        if args.world == "real" and user_speed_cap > 0.30:
-            print(f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 0.300 rad/s（带件搬运 ≤ 0.200 rad/s）")
-            user_speed_cap = 0.30
+        if args.world == "real" and user_speed_cap > real_ceiling:
+            print(
+                f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 "
+                f"{real_ceiling:.3f} rad/s（永久默认 0.200 rad/s；空载提至 0.300 须显式加 --allow-fast-unloaded）"
+            )
+            user_speed_cap = real_ceiling
         merged["max_joint_speed_cap"] = round(user_speed_cap, 4)
+    elif args.world == "real":
+        merged["max_joint_speed_cap"] = 0.20
     effective = write_effective(args.scope, args.mode, merged)
 
     model_path = pathlib.Path(args.model) if args.model else latest_model_path()
@@ -442,7 +457,7 @@ def main() -> int:
     if user_speed_cap > 0.0:
         print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，空载≤{user_speed_cap:.2f} / 带件≤min({user_speed_cap:.2f}, 0.20))")
     else:
-        print("max joint speed  : 默认（带件搬运 ≤ 0.20 rad/s [11.5°/s]，空载效率段 ≤ 0.30 rad/s [17.2°/s]；可用 --max-joint-speed 0.05..0.30 调速）")
+        print("max joint speed  : 0.200 rad/s (11.5 °/s，永久默认空载/带件统一上限；空载 0.30 须显式 --allow-fast-unloaded)")
     print(f"effective config : {effective}")
     print(f"control action   : {merged.get('action', '/arm_controller/follow_joint_trajectory')}")
     print_model_summary(model, model_path)
@@ -477,7 +492,7 @@ def main() -> int:
                 band = speed.get("slow_band_mm")
                 extra = f" band={band}" if band else ""
                 print(f"    {name:<28} v={velocity:<6} chunks={chunks}{extra}")
-        print("  [速度上限] 实际执行按安全上限治理：空载白名单 ≤ 0.30 rad/s (17.2°/s)  带件搬运 ≤ 0.20 rad/s (11.5°/s)  "
+        print("  [速度上限] 实际执行按永久安全上限治理：空载与带件默认均 ≤ 0.20 rad/s (11.5°/s，带件加速度 ≤ 0.20 rad/s²)  "
               "近件零圆角直线 0.06→0.045 m/s  插装导纳 28/18/6.0 mm/s（遇阻自动降慢）")
         print("\ndry run: no motion, no planning")
         if not ok:
