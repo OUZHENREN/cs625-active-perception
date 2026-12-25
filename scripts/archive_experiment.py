@@ -57,7 +57,7 @@ DEFAULT_ARCHIVE = pathlib.Path.home() / "cs625_experiment_archive"
 ENV_ARCHIVE = "CS625_EXPERIMENT_ARCHIVE"
 
 IMAGE_NAME_RE = re.compile(
-    r"^img_(\d+)_(\d{8})_(\d{6})_(\d{3})_(.+)\.(png|ppm)$")
+    r"^(?:img|overhead_raw|overhead_overlay)_(\d+)_(\d{8})_(\d{6})_(\d{3})_(.+)\.(png|ppm|jpg|jpeg)$")
 
 EXIT_OK = 0
 EXIT_BAD_ARGS = 2
@@ -339,19 +339,35 @@ def select_images(images: list[dict], phases: list[dict], *,
         chosen[name] = {**image, "reason": reason}
         report[reason] += 1
 
-    windows = er.phase_windows(phases, t_end)
-    for window in windows:
-        add(_nearest(in_window, window["start"], tolerance_s), "phase_enter")
-        if window["end"] is not None:
-            add(_nearest(in_window, window["end"], tolerance_s), "phase_exit")
+    # Group by camera stream so overhead_raw / overhead_overlay JPEGs and wrist PNGs
+    # are each preserved at every phase boundary & periodic tick without crowding each other out.
+    streams: dict[str, list[dict]] = {}
+    for image in in_window:
+        cam = str(image.get("camera") or "")
+        if not cam:
+            fname = pathlib.Path(str(image.get("file") or "")).name
+            if fname.startswith("overhead_raw_"):
+                cam = "overhead_raw"
+            elif fname.startswith("overhead_overlay_"):
+                cam = "overhead_overlay"
+            else:
+                cam = "wrist"
+        streams.setdefault(cam, []).append(image)
 
+    windows = er.phase_windows(phases, t_end)
     span = [float(image["t_wall"]) for image in in_window]
     grid_start = float(t_start) if t_start is not None else min(span)
     grid_end = float(t_end) if t_end is not None else max(span)
-    moment = grid_start
-    while moment <= grid_end + tolerance_s and keep_every_s > 0:
-        add(_nearest(in_window, moment, tolerance_s), "periodic")
-        moment += float(keep_every_s)
+
+    for stream_imgs in streams.values():
+        for window in windows:
+            add(_nearest(stream_imgs, window["start"], tolerance_s), "phase_enter")
+            if window["end"] is not None:
+                add(_nearest(stream_imgs, window["end"], tolerance_s), "phase_exit")
+        moment = grid_start
+        while moment <= grid_end + tolerance_s and keep_every_s > 0:
+            add(_nearest(stream_imgs, moment, tolerance_s), "periodic")
+            moment += float(keep_every_s)
 
     if not chosen:
         # Nothing matched a boundary or the grid: keep the closest frame to the

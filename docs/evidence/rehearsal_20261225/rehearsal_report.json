@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-12-25T22:31:29",
-  "wall_time_s": 21.83,
+  "timestamp": "2026-12-26T00:11:13",
+  "wall_time_s": 18.8,
   "all_passed": true,
   "stage1_submm_perception": {
     "passed": true,
@@ -8,20 +8,20 @@
       "label": "workpiece_180542",
       "dataset": "/home/oy/projects/cs625-active-perception/runtime/vision_dataset/measure_20261225_180542/g00_m",
       "pose_valid": true,
-      "fitness": 0.998,
-      "rmse_mm": 1.16,
+      "fitness": 0.997,
+      "rmse_mm": 1.17,
       "edge_residual_px": 2.87,
-      "solve_ms": 2978.3,
+      "solve_ms": 242.6,
       "T_base_obj_t": [
-        0.13023,
-        0.95022,
-        0.13192
+        0.13027,
+        0.9502,
+        0.13193
       ],
       "T_base_obj_q_xyzw": [
-        0.203821,
-        0.978992,
-        6.8e-05,
-        -0.005527
+        0.203861,
+        0.978984,
+        3e-06,
+        -0.005544
       ],
       "overlay": "/home/oy/projects/cs625-active-perception/docs/evidence/rehearsal_20261225/01_wp_submm_180542.jpg"
     },
@@ -29,20 +29,20 @@
       "label": "slot_180554",
       "dataset": "/home/oy/projects/cs625-active-perception/runtime/vision_dataset/measure_20261225_180554/g00_m",
       "pose_valid": true,
-      "fitness": 0.976,
-      "rmse_mm": 0.95,
+      "fitness": 0.977,
+      "rmse_mm": 1.0,
       "edge_residual_px": 2.87,
-      "solve_ms": 761.1,
+      "solve_ms": 158.2,
       "T_base_obj_t": [
-        1.25993,
-        0.15703,
-        0.44371
+        1.25995,
+        0.15704,
+        0.44375
       ],
       "T_base_obj_q_xyzw": [
-        -0.002827,
-        0.007307,
-        -0.003045,
-        0.999965
+        -0.002808,
+        0.007485,
+        -0.002972,
+        0.999964
       ],
       "overlay": "/home/oy/projects/cs625-active-perception/docs/evidence/rehearsal_20261225/02_slot_submm_180554.jpg"
     }
@@ -58,27 +58,27 @@
     "passed": true,
     "high_corridor_verdict": "PASS",
     "min_self_clearance_mm": 105.3,
-    "min_motor_guard_clearance_mm": 194.7,
+    "min_motor_guard_clearance_mm": 194.9,
     "min_workpiece_slot_clearance_mm": 6.8,
     "low_graze_verdict": "BLOCK",
-    "low_graze_reason": "transit_low_181223: workpiece(465mm)↔slot_wall_y_pos (-25.8mm)",
+    "low_graze_reason": "transit_low_181223: workpiece(465mm)↔slot_wall_y_pos (-25.7mm)",
     "render": "/home/oy/projects/cs625-active-perception/docs/evidence/rehearsal_20261225/04_high_corridor_clearance.png"
   },
   "stage4_closed_loop_load_and_eccentric_y": {
     "passed": true,
     "load_B_v6": {
-      "cycle_s": 89.52,
+      "cycle_s": 89.23,
       "depth_mm": 449.64,
       "tilt_deg": 0.0,
-      "peak_fz_n": 20.0,
-      "motor_guard_min_mm": 2.78
+      "peak_fz_n": 20.04,
+      "motor_guard_min_mm": 2.93
     },
     "load_C_RL_v6": {
-      "cycle_s": 100.66,
+      "cycle_s": 100.09,
       "depth_mm": 449.64,
       "tilt_deg": 0.0,
-      "peak_fz_n": 20.34,
-      "motor_guard_min_mm": 2.86
+      "peak_fz_n": 19.72,
+      "motor_guard_min_mm": 3.02
     },
     "eccentric_y_pinch": {
       "B_v6": {

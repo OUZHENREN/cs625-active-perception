@@ -20,6 +20,8 @@ topic                           type                        used for
 wrench candidates               geometry_msgs/WrenchStamped f/t columns
 `/arm_controller/controller_state` control_msgs/...        liveness only
 `/camera/color/image_raw`       sensor_msgs/Image           images/ (0.8 fps)
+`/overhead_usb/image_raw/compressed` sensor_msgs/CompressedImage images/overhead_raw_* (phase+1 Hz)
+`/overhead_usb/image_overlay/compressed` sensor_msgs/CompressedImage images/overhead_overlay_* (phase+1 Hz)
 `/pipeline_state` (optional)    std_msgs/String             phase tag
 ==============================  ==========================  ==================
 
@@ -99,6 +101,8 @@ TOPIC_JOINTS = "/joint_states"
 TOPIC_TCP = "/tcp_pose_broadcaster/pose"
 TOPIC_CONTROLLER = "/arm_controller/controller_state"
 TOPIC_CAMERA = "/camera/color/image_raw"
+TOPIC_OVERHEAD_RAW_JPG = "/overhead_usb/image_raw/compressed"
+TOPIC_OVERHEAD_OVERLAY_JPG = "/overhead_usb/image_overlay/compressed"
 TOPIC_PHASE_SPEC = "/pipeline_state"
 # Probed in order; the first one that publishes wins and is written to run.json.
 WRENCH_CANDIDATES = (
@@ -503,7 +507,9 @@ def render_summary(run: dict, stats: dict, phases: list[dict],
     lines.append(f"- git commit：`{commit}`"
                  + ("（工作区有未提交改动）" if dirty else
                     "（工作区干净）" if dirty is False else ""))
-    lines.append(f"- 图像数量：{run.get('images', 0)}")
+    ov_cnt = int(run.get("overhead_images") or 0)
+    ov_note = f"（含顶置 USB 双流 {ov_cnt} 张）" if ov_cnt > 0 else ""
+    lines.append(f"- 图像数量：{run.get('images', 0)}{ov_note}")
     lines.append("")
     lines.append("## 2. 耗时")
     lines.append("")
@@ -705,15 +711,17 @@ class RecorderSession:
 
     def __init__(self, *, run_dir: pathlib.Path, experiment_id: str,
                  rate_hz: float, want_images: bool, image_period: float,
-                 t_start: float) -> None:
+                 t_start: float, overhead_period: float = 1.0) -> None:
         self.run_dir = pathlib.Path(run_dir)
         self.experiment_id = experiment_id
         self.rate_hz = float(rate_hz)
         self.want_images = bool(want_images)
         self.image_period = float(image_period)
+        self.overhead_period = max(0.1, float(overhead_period))
         self.t_start = float(t_start)
         self.rows = 0
         self.images = 0
+        self.overhead_images = 0
         self.phase = ""
         self.phase_entries: list[dict] = []
         self.image_entries: list[dict] = []
@@ -731,6 +739,8 @@ class RecorderSession:
         self._csv_handle = None
         self._csv_writer = None
         self._last_image_ts = 0.0
+        self._last_overhead_ts = 0.0
+        self._overhead_phase_dirty = False
         self.images_paused_by_budget = False
         self.last_activity_wall: float = float(t_start)
         self._prev_motion_joints: list[float] | None = None
@@ -834,6 +844,7 @@ class RecorderSession:
                     entry[key] = value
         self.phase_entries.append(entry)
         self.last_activity_wall = float(t_wall)
+        self._overhead_phase_dirty = True
         if isinstance(meta, dict) and (meta.get("failure_mode") or meta.get("gate_reason")):
             self._record_anomaly(
                 "phase_failure", float(t_wall),
@@ -947,6 +958,7 @@ class RecorderSession:
         self.image_entries.append({
             "seq": self.images - 1,
             "file": f"images/{written.name}",
+            "camera": "wrist",
             "t_wall": round(float(now), 6),
             "phase": self.phase,
             "width": int(width),
@@ -954,6 +966,57 @@ class RecorderSession:
             "encoding": encoding,
         })
         return written
+
+    def overhead_due(self, now: float) -> bool:
+        """True on every phase transition OR once per overhead_period (default 1 Hz)."""
+        if not self.want_images or self.images_paused_by_budget:
+            return False
+        if self._overhead_phase_dirty:
+            return True
+        return (now - self._last_overhead_ts) >= self.overhead_period
+
+    def maybe_save_overhead_pair(
+        self,
+        now: float,
+        *,
+        raw_jpeg: bytes | None = None,
+        overlay_jpeg: bytes | None = None,
+    ) -> list[pathlib.Path]:
+        """Persist raw + overlay overhead USB JPEGs verbatim (zero re-encode) on phase edge or 1 Hz."""
+        if not self.overhead_due(now):
+            return []
+        if not raw_jpeg and not overlay_jpeg:
+            return []
+        images_dir = self.run_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        phase_slug = sanitize_token(self.phase or "idle", default="idle")
+        stamp = (f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(now))}_"
+                 f"{int(round((now % 1.0) * 1000)):03d}_{phase_slug}")
+        trigger = "phase" if self._overhead_phase_dirty else "periodic"
+        saved: list[pathlib.Path] = []
+        for cam_name, payload in (("overhead_raw", raw_jpeg), ("overhead_overlay", overlay_jpeg)):
+            if not payload:
+                continue
+            fname = f"{cam_name}_{self.overhead_images:05d}_{stamp}.jpg"
+            out_path = images_dir / fname
+            out_path.write_bytes(payload)
+            self.overhead_images += 1
+            self.images += 1
+            self.image_entries.append({
+                "seq": self.images - 1,
+                "file": f"images/{fname}",
+                "camera": cam_name,
+                "t_wall": round(float(now), 6),
+                "phase": self.phase,
+                "encoding": "jpeg",
+                "bytes": len(payload),
+                "trigger": trigger,
+            })
+            saved.append(out_path)
+        if saved:
+            self._overhead_phase_dirty = False
+            self._last_overhead_ts = float(now)
+        return saved
 
     def drain_phase_inbox(self, now: float, t_ros: float | None) -> None:
         """Apply every phase tag written by ``set-phase`` since the last tick."""
@@ -1008,7 +1071,7 @@ class _RosSource:
         from geometry_msgs.msg import PoseStamped, WrenchStamped
         from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
-        from sensor_msgs.msg import Image, JointState
+        from sensor_msgs.msg import CompressedImage, Image, JointState
         from std_msgs.msg import String
 
         self.session = session
@@ -1024,10 +1087,22 @@ class _RosSource:
                                           True)])
         self._latest_image = None
         self._image_seq = 0
+        self._latest_overhead_raw: bytes | None = None
+        self._latest_overhead_overlay: bytes | None = None
+        self._overhead_raw_seq = 0
+        self._overhead_overlay_seq = 0
+        self._saved_overhead_raw_seq = 0
+        self._saved_overhead_overlay_seq = 0
         self.phase_topic = None
         self._phase_sub = None
-        self._counts = {TOPIC_JOINTS: 0, TOPIC_TCP: 0, TOPIC_CONTROLLER: 0,
-                        TOPIC_CAMERA: 0}
+        self._counts = {
+            TOPIC_JOINTS: 0,
+            TOPIC_TCP: 0,
+            TOPIC_CONTROLLER: 0,
+            TOPIC_CAMERA: 0,
+            TOPIC_OVERHEAD_RAW_JPG: 0,
+            TOPIC_OVERHEAD_OVERLAY_JPG: 0,
+        }
         self.wrench_topic = None
 
         self.node.create_subscription(JointState, TOPIC_JOINTS,
@@ -1038,6 +1113,10 @@ class _RosSource:
         if self.session.want_images:
             self.node.create_subscription(Image, TOPIC_CAMERA, self._on_image,
                                           self._qos_sensor)
+            self.node.create_subscription(CompressedImage, TOPIC_OVERHEAD_RAW_JPG,
+                                          self._on_overhead_raw, self._qos_sensor)
+            self.node.create_subscription(CompressedImage, TOPIC_OVERHEAD_OVERLAY_JPG,
+                                          self._on_overhead_overlay, self._qos_sensor)
 
         self._wrench_subs = {}
         for topic in WRENCH_CANDIDATES:
@@ -1121,6 +1200,16 @@ class _RosSource:
                               bytes(msg.data))
         self._image_seq += 1
 
+    def _on_overhead_raw(self, msg) -> None:
+        self._counts[TOPIC_OVERHEAD_RAW_JPG] += 1
+        self._latest_overhead_raw = bytes(msg.data)
+        self._overhead_raw_seq += 1
+
+    def _on_overhead_overlay(self, msg) -> None:
+        self._counts[TOPIC_OVERHEAD_OVERLAY_JPG] += 1
+        self._latest_overhead_overlay = bytes(msg.data)
+        self._overhead_overlay_seq += 1
+
     def _on_phase(self, msg) -> None:
         try:
             self.session.set_phase(str(msg.data), time.time(),
@@ -1147,12 +1236,33 @@ class _RosSource:
             return None
 
     def pump_image(self, now: float) -> None:
-        if self._latest_image is None or not self.session.image_due(now):
-            return  # keep the frame; the next tick may be allowed to save it
-        encoding, width, height, data = self._latest_image
-        self.session.maybe_save_image(now, encoding=encoding, width=width,
-                                      height=height, data=data)
-        self._latest_image = None  # never save the same frame twice
+        if self._latest_image is not None and self.session.image_due(now):
+            encoding, width, height, data = self._latest_image
+            self.session.maybe_save_image(now, encoding=encoding, width=width,
+                                          height=height, data=data)
+            self._latest_image = None  # never save the same frame twice
+        if self.session.overhead_due(now):
+            force_phase = self.session._overhead_phase_dirty
+            raw_b = (
+                self._latest_overhead_raw
+                if self._latest_overhead_raw is not None
+                and (force_phase or self._overhead_raw_seq > self._saved_overhead_raw_seq)
+                else None
+            )
+            ov_b = (
+                self._latest_overhead_overlay
+                if self._latest_overhead_overlay is not None
+                and (force_phase or self._overhead_overlay_seq > self._saved_overhead_overlay_seq)
+                else None
+            )
+            if raw_b or ov_b:
+                saved = self.session.maybe_save_overhead_pair(
+                    now, raw_jpeg=raw_b, overlay_jpeg=ov_b)
+                if saved:
+                    if raw_b:
+                        self._saved_overhead_raw_seq = self._overhead_raw_seq
+                    if ov_b:
+                        self._saved_overhead_overlay_seq = self._overhead_overlay_seq
 
     def topics_report(self) -> dict:
         report: dict = {}
@@ -1443,6 +1553,7 @@ def _finalize(run_dir: pathlib.Path, session: RecorderSession, args,
     extra = dict(extra or {})
     extra["clock_backsteps"] = session.clock_backsteps
     extra["anomalies_count"] = len(session.anomalies)
+    extra["overhead_images"] = session.overhead_images
     if session.anomalies:
         (run_dir / "anomalies.json").write_text(
             json.dumps({"id": args.experiment_id, "count": len(session.anomalies),

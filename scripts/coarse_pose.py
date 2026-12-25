@@ -744,15 +744,38 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
         info.update(guided)
     if T_base_cam is not None:
         LAST_TABLE_HEIGHT[0] = None
-        points = remove_table(points, T_base_cam, height_prior=table_prior)
-        points = height_crop(points, T_base_cam,
-                             clearance_m=0.02 if solver == "fast_6dof" else 0.03)
-    if T_base_cam is not None and focus is not None:
-        points = focus_crop(points, T_base_cam, focus[0], focus[1])
-    # 2026-12-25 修复：有先验时（工件精测与插槽精测均有先验）同样执行主连通簇去飞点，
-    # 剔除边缘结构光飞点与杂散噪点（keep_main_cluster 内部已自带 45% 点数保底保护）。
-    if T_base_cam is not None:
-        points = keep_main_cluster(points)
+        clearance_m = 0.02 if solver == "fast_6dof" else 0.03
+        used_cpp_prep = False
+        if solver == "fast_6dof" and focus is None:
+            try:
+                import perception_6dof as _p6_prep
+                prep = _p6_prep.preprocess_cloud_cpp(
+                    points,
+                    T_base_cam,
+                    height_prior=table_prior,
+                    plane_dist_m=0.010,
+                    clearance_m=clearance_m,
+                    cluster_voxel_m=0.008,
+                    cluster_eps_m=0.025,
+                    min_cluster_pts=30,
+                )
+                if prep is not None:
+                    pts_cpp, tz_cpp, n_tr, n_dr = prep
+                    if tz_cpp is not None:
+                        LAST_TABLE_HEIGHT[0] = tz_cpp
+                        print(f"   [table-cpp] 桌面在 base z={tz_cpp:.3f} m，剔除 {n_tr} 点，去飞点 {n_dr} 点（剩 {len(pts_cpp)}）", flush=True)
+                    else:
+                        print(f"   [table-cpp] 未检出水平桌面，去飞点 {n_dr} 点（剩 {len(pts_cpp)}）", flush=True)
+                    points = pts_cpp
+                    used_cpp_prep = True
+            except Exception:  # noqa: BLE001
+                used_cpp_prep = False
+        if not used_cpp_prep:
+            points = remove_table(points, T_base_cam, height_prior=table_prior)
+            points = height_crop(points, T_base_cam, clearance_m=clearance_m)
+            if focus is not None:
+                points = focus_crop(points, T_base_cam, focus[0], focus[1])
+            points = keep_main_cluster(points)
     if len(points) < MIN_POINTS:
         return {"group": directory.name, "error": f"工件区域太小（{len(points)} 点）"}
     if progress:
@@ -770,7 +793,8 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                 _cp = directory / _cname
                 if _cp.is_file():
                     import cv2 as _cv2
-                    bgr = _cv2.imread(str(_cp))
+                    _flag = _cv2.IMREAD_COLOR if overlay_out is not None else _cv2.IMREAD_GRAYSCALE
+                    bgr = _cv2.imread(str(_cp), _flag)
                     break
             solved = _p6.solve_pose_6dof_fast(
                 points, cad_points, template[0], template[1],

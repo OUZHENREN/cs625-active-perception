@@ -113,6 +113,17 @@ def load_cpp_batch_lib():
                 c_dbl_p, ctypes.c_int, c_dbl_p, c_dbl_p, c_dbl_p,
             ]
             lib.cs625_icp_remove_table_and_pca.restype = ctypes.c_int
+        if hasattr(lib, "cs625_icp_preprocess_cloud"):
+            lib.cs625_icp_preprocess_cloud.argtypes = [
+                c_dbl_p, ctypes.c_int,
+                c_dbl_p,
+                ctypes.c_int, ctypes.c_double,
+                ctypes.c_double, ctypes.c_double,
+                ctypes.c_double, ctypes.c_double, ctypes.c_int,
+                c_dbl_p, ctypes.c_int,
+                c_dbl_p, c_int_p, c_int_p,
+            ]
+            lib.cs625_icp_preprocess_cloud.restype = ctypes.c_int
         _LIB = lib
     except Exception:  # noqa: BLE001
         _LIB = None
@@ -152,6 +163,53 @@ def fast_remove_table_and_pca_cpp(
     if written < 20:
         return None
     return out_fg[:written].copy(), centroid.copy(), pca_rot.copy(), plane.copy()
+
+
+def preprocess_cloud_cpp(
+    pts_cam: np.ndarray,
+    T_base_cam: np.ndarray,
+    *,
+    height_prior: float | None = None,
+    plane_dist_m: float = 0.010,
+    clearance_m: float = 0.020,
+    cluster_voxel_m: float = 0.008,
+    cluster_eps_m: float = 0.025,
+    min_cluster_pts: int = 30,
+) -> tuple[np.ndarray, float | None, int, int] | None:
+    """Fast C++17 OpenMP table removal + height crop + voxel-hash main-cluster denoise (~12 ms vs 2,170 ms Python)."""
+    lib = load_cpp_batch_lib()
+    if lib is None or not hasattr(lib, "cs625_icp_preprocess_cloud"):
+        return None
+    pts = np.ascontiguousarray(pts_cam, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 50:
+        return None
+    tbc = np.ascontiguousarray(np.asarray(T_base_cam, dtype=np.float64).reshape(16))
+    out_buf = np.empty_like(pts)
+    out_tz = ctypes.c_double(float("nan"))
+    out_tr = ctypes.c_int(0)
+    out_dr = ctypes.c_int(0)
+    n_out = int(lib.cs625_icp_preprocess_cloud(
+        pts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        int(len(pts)),
+        tbc.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        1 if height_prior is not None else 0,
+        float(height_prior) if height_prior is not None else 0.0,
+        float(plane_dist_m),
+        float(clearance_m),
+        float(cluster_voxel_m),
+        float(cluster_eps_m),
+        int(min_cluster_pts),
+        out_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        int(len(out_buf)),
+        ctypes.byref(out_tz),
+        ctypes.byref(out_tr),
+        ctypes.byref(out_dr),
+    ))
+    if n_out <= 0:
+        return None
+    tz_val = float(out_tz.value)
+    table_z = tz_val if math.isfinite(tz_val) else None
+    return out_buf[:n_out].copy(), table_z, int(out_tr.value), int(out_dr.value)
 
 
 def get_cached_cad_handle(
@@ -285,6 +343,8 @@ def generate_6dof_candidates(
     c_cad = 0.5 * (b0 + b1)
 
     pts = np.asarray(obs_points, dtype=float)
+    if len(pts) > 5000:
+        pts = pts[:: max(1, len(pts) // 5000)]
     c_obs = pts.mean(axis=0)
     ray = c_obs / max(float(np.linalg.norm(c_obs)), 1e-6)
     # Visible surface centroid sits slightly closer to camera than true 3D volume center (~45 mm along ray)
@@ -533,130 +593,255 @@ def solve_pose_6dof_fast(
             hi[1] = b0[1] + 0.20 * (b1[1] - b0[1])
         feat_arr = np.ascontiguousarray(np.concatenate([lo, hi]), dtype=np.float64)
 
-    # Coarse CAD handle (~1.1k pts @ 18 mm) for ultra-fast Stage-1 screening,
-    # Medium CAD handle (~14k pts @ 4.0 mm) for exact 4 mm symmetry discrimination in Stage-2,
-    # Dense hemisphere-aligned analytical-normal CAD handle (@ 1.5 mm) for Stage-3 obs->vis_CAD sub-mm polish!
-    cad_coarse_h = get_cached_cad_handle(cad_points, voxel_m=0.018, cad_normals=cad_normals)
-    cad_fine_h = get_cached_cad_handle(cad_points, voxel_m=0.0040, cad_normals=cad_normals)
-    cad_submm_h = get_cached_cad_handle(cad_points, voxel_m=0.0015, cad_normals=cad_normals)
+    # Coarse CAD handle (~720 pts @ 22 mm) for ultra-fast Stage-1 screening,
+    # Medium CAD handle (~2.7k pts @ 9.0 mm) for fast symmetry discrimination in Stage-2,
+    # Dense hemisphere-aligned analytical-normal CAD handle (@ 2.0 mm) for Stage-3 obs->vis_CAD sub-mm polish!
+    cad_coarse_h = get_cached_cad_handle(cad_points, voxel_m=0.022, cad_normals=cad_normals)
+    cad_fine_h = get_cached_cad_handle(cad_points, voxel_m=0.0090, cad_normals=cad_normals)
+    cad_submm_h = get_cached_cad_handle(cad_points, voxel_m=0.0020, cad_normals=cad_normals)
     if not cad_coarse_h or not cad_fine_h:
         return {"valid": False, "error": "failed to build C++ CAD handles"}
 
-    # Subsample raw clouds only for Stage-1/2 global screening (6 mm voxel preserves 4 mm asymmetric slot flanges!)
-    obs_screen = obs[:: max(1, len(obs) // 35000)] if len(obs) > 40000 else obs
+    # Subsample raw clouds for Stage-1/2 global screening (8 mm voxel = half KD-tree nodes, 2x faster screening;
+    # full 2.2 mm sub-mm geometry is preserved in Stage-3!)
+    obs_screen = obs[:: max(1, len(obs) // 25000)] if len(obs) > 30000 else obs
     obs_screen = np.ascontiguousarray(obs_screen, dtype=np.float64)
     obs_h = lib.cs625_icp_prepare_obs(
         obs_screen.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         int(len(obs_screen)),
-        0.006,
+        0.008,
         1,
     )
     if not obs_h:
         return {"valid": False, "error": "failed to prepare C++ obs KD-tree"}
 
     try:
-        cands = generate_6dof_candidates(
-            obs, b0, b1,
-            T_base_cam=T_base_cam,
-            prior_pose_base=prior_pose_base,
-            table_height_m=table_height_m,
-            extra_inits_cam=extra_inits_cam,
-        )
-        n_c = len(cands)
-        inits_flat = np.ascontiguousarray(np.stack(cands, axis=0).reshape(n_c, 16), dtype=np.float64)
-        outs_flat = np.zeros_like(inits_flat)
-        out_cov = np.zeros(n_c, dtype=np.float64)
-        out_rmse = np.zeros(n_c, dtype=np.float64)
-        out_feat = np.zeros(n_c, dtype=np.float64)
-        out_conv = np.zeros(n_c, dtype=np.int32)
-        scales1 = np.ascontiguousarray([0.085, 0.032], dtype=np.float64)
-        feat_ptr = feat_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if feat_arr is not None else ctypes.POINTER(ctypes.c_double)()
-
-        lib.cs625_icp_eval_batch(
-            cad_coarse_h, obs_h,
-            inits_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_c),
-            scales1.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales1)),
-            0.014, 0.025,
-            feat_ptr, 0.015,
-            outs_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_cov.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_rmse.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_feat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_conv.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
-        )
-
-        # Gather Stage-1 basins: rank jointly by overall coverage + asymmetric feature so a misaligned
-        # body-overlap handle hallucination can NEVER evict the true pose from Stage-2!
-        stage1 = []
-        for i in range(n_c):
-            if out_conv[i] == 0:
-                continue
-            Tm = outs_flat[i].reshape(4, 4).copy()
-            pen_mm = table_penetration_mm(Tm, T_base_cam, b0, b1, table_height_m)
-            stage1.append({
-                "idx": i,
-                "matrix": Tm,
-                "overall": float(out_cov[i]),
-                "rmse_mm": float(out_rmse[i]) * 1000.0,
-                "handle": float(out_feat[i]),
-                "pen_mm": pen_mm,
-            })
-        if not stage1:
-            return {"valid": False, "error": "no C++17 batch candidate converged"}
-
-        stage1.sort(
-            key=lambda it: (
-                0 if it["pen_mm"] > 35.0 else 1,
-                round(it["overall"] + (0.45 if use_feature else 0.55) * it["handle"], 3),
-                it["overall"],
-                -it["rmse_mm"],
-            ),
-            reverse=True,
-        )
-        # Keep top 6 distinct basins + explicitly inject 180-deg symmetry flips of the top-1 basin so
-        # upright/180-deg-flipped orientations ALWAYS compete head-to-head in Stage-2!
-        top_mats: list[np.ndarray] = []
-        top_r: list[R] = []
         c_cad = 0.5 * (b0 + b1)
+        feat_ptr = feat_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if feat_arr is not None else ctypes.POINTER(ctypes.c_double)()
+        scales1 = np.ascontiguousarray([0.085, 0.030], dtype=np.float64)
+        scales2 = np.ascontiguousarray([0.024, 0.012, 0.006], dtype=np.float64)
 
-        def _try_add(mat: np.ndarray, limit: int = 8) -> None:
-            if len(top_mats) >= limit:
-                return
-            rc = R.from_matrix(mat[:3, :3])
-            if all(math.degrees((rc * kr.inv()).magnitude()) > 15.0 for kr in top_r):
-                top_mats.append(mat)
-                top_r.append(rc)
+        # Dual-path acceleration: when a prior pose is supplied (fine WP / slot measurement), test a compact
+        # 6-candidate prior basin (+-12 deg Z + 3x180 deg flips) FIRST (~25-35 ms). Only accept fast path when
+        # coverage >= 0.90, table penetration <= 35 mm, AND (if use_feature) handle >= 0.50 with distinct margin >= 0.15;
+        # otherwise seamlessly fall back to full 40-candidate global 6-DOF search so large moves/flips are NEVER missed!
+        fast_path_accepted = False
+        n_c = 0
+        n_t = 0
+        outs2 = None
+        cov2 = None
+        rmse2 = None
+        feat2 = None
+        conv2 = None
 
-        # Guarantee top-2 by overall coverage AND top-2 by joint score enter Stage-2
-        for it in sorted(stage1, key=lambda x: (0 if x["pen_mm"] > 35.0 else 1, x["overall"], -x["rmse_mm"]), reverse=True)[:3]:
-            _try_add(it["matrix"], limit=8)
-        for it in stage1:
-            _try_add(it["matrix"], limit=8)
-        if top_mats:
-            base0 = top_mats[0]
-            for ax in ("x", "y", "z"):
-                _try_add(base0 @ _about_centre(R.from_euler(ax, 180.0, degrees=True).as_matrix(), c_cad), limit=10)
+        if prior_pose_base is not None and T_base_cam is not None:
+            T_p = np.linalg.inv(np.asarray(T_base_cam, dtype=float)) @ np.asarray(prior_pose_base, dtype=float)
+            fast_inits = [
+                T_p,
+                T_p @ _about_centre(R.from_euler("z", 12.0, degrees=True).as_matrix(), c_cad),
+                T_p @ _about_centre(R.from_euler("z", -12.0, degrees=True).as_matrix(), c_cad),
+                T_p @ _about_centre(R.from_euler("x", 180.0, degrees=True).as_matrix(), c_cad),
+                T_p @ _about_centre(R.from_euler("y", 180.0, degrees=True).as_matrix(), c_cad),
+                T_p @ _about_centre(R.from_euler("z", 180.0, degrees=True).as_matrix(), c_cad),
+            ]
+            # Step A: fast coarse screening on 18 mm CAD (~5 ms) so 180-deg flips never burn dense ICP iterations!
+            n_f0 = len(fast_inits)
+            inits_f0 = np.ascontiguousarray(np.stack(fast_inits, axis=0).reshape(n_f0, 16), dtype=np.float64)
+            outs_f0 = np.zeros_like(inits_f0)
+            cov_f0 = np.zeros(n_f0, dtype=np.float64)
+            rmse_f0 = np.zeros(n_f0, dtype=np.float64)
+            feat_f0 = np.zeros(n_f0, dtype=np.float64)
+            conv_f0 = np.zeros(n_f0, dtype=np.int32)
+            scales_f0 = np.ascontiguousarray([0.055, 0.022], dtype=np.float64)
+            lib.cs625_icp_eval_batch(
+                cad_coarse_h, obs_h,
+                inits_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_f0),
+                scales_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales_f0)),
+                0.014, 0.025,
+                feat_ptr, 0.015,
+                outs_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                cov_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                rmse_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                feat_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                conv_f0.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            )
+            f0_rows = []
+            for fi in range(n_f0):
+                if conv_f0[fi] == 0:
+                    continue
+                Tm_f0 = outs_f0[fi].reshape(4, 4).copy()
+                pen_f0 = table_penetration_mm(Tm_f0, T_base_cam, b0, b1, table_height_m)
+                f0_rows.append((pen_f0, float(cov_f0[fi]), float(feat_f0[fi]), float(rmse_f0[fi]), Tm_f0))
+            f0_rows.sort(
+                key=lambda x: (
+                    1 if x[0] <= 35.0 else 0,
+                    round(x[1] + (0.45 if use_feature else 0.55) * x[2], 3),
+                    x[1],
+                    -x[3],
+                ),
+                reverse=True,
+            )
+            # Step B: deduplicate to top 3 distinct basins (always including best flip >45 deg) and refine on 8 mm CAD (~8 ms)
+            fast_top_mats: list[np.ndarray] = []
+            fast_top_r: list[R] = []
+            for row in f0_rows:
+                if len(fast_top_mats) >= 3:
+                    break
+                rc = R.from_matrix(row[4][:3, :3])
+                if all(math.degrees((rc * kr.inv()).magnitude()) > 15.0 for kr in fast_top_r):
+                    fast_top_mats.append(row[4])
+                    fast_top_r.append(rc)
+            if fast_top_mats:
+                n_f = len(fast_top_mats)
+                inits_f = np.ascontiguousarray(np.stack(fast_top_mats, axis=0).reshape(n_f, 16), dtype=np.float64)
+                outs_f = np.zeros_like(inits_f)
+                cov_f = np.zeros(n_f, dtype=np.float64)
+                rmse_f = np.zeros(n_f, dtype=np.float64)
+                feat_f = np.zeros(n_f, dtype=np.float64)
+                conv_f = np.zeros(n_f, dtype=np.int32)
+                scales_f = np.ascontiguousarray([0.016, 0.006], dtype=np.float64)
+                lib.cs625_icp_eval_batch(
+                    cad_fine_h, obs_h,
+                    inits_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_f),
+                    scales_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales_f)),
+                    0.010, 0.020,
+                    feat_ptr, 0.012,
+                    outs_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    cov_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    rmse_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    feat_f.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    conv_f.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                )
+                f_rows = []
+                for fi in range(n_f):
+                    if conv_f[fi] == 0:
+                        continue
+                    Tm_f = outs_f[fi].reshape(4, 4).copy()
+                    pen_f = table_penetration_mm(Tm_f, T_base_cam, b0, b1, table_height_m)
+                    f_rows.append((pen_f, float(cov_f[fi]), float(feat_f[fi]), float(rmse_f[fi]), Tm_f))
+                if f_rows:
+                    f_rows.sort(
+                        key=lambda x: (
+                            1 if x[0] <= 35.0 else 0,
+                            round(x[1] + (0.60 if use_feature else 0.65) * x[2], 4),
+                            x[2] if use_feature else x[1],
+                            -x[3],
+                        ),
+                        reverse=True,
+                    )
+                    top_f = f_rows[0]
+                    r_top = R.from_matrix(top_f[4][:3, :3])
+                    dist_alt = [
+                        x[2] for x in f_rows[1:]
+                        if math.degrees((r_top.inv() * R.from_matrix(x[4][:3, :3])).magnitude()) > 45.0
+                    ]
+                    f_margin = float(top_f[2] - max(dist_alt)) if dist_alt else 1.0
+                    feat_ok = (not use_feature) or (top_f[2] >= 0.50 and f_margin >= 0.15)
+                    if top_f[0] <= 35.0 and top_f[1] >= 0.90 and feat_ok:
+                        fast_path_accepted = True
+                        n_c = n_f0
+                        n_t = n_f
+                        outs2, cov2, rmse2, feat2, conv2 = outs_f, cov_f, rmse_f, feat_f, conv_f
 
-        n_t = len(top_mats)
-        inits2 = np.ascontiguousarray(np.stack(top_mats, axis=0).reshape(n_t, 16), dtype=np.float64)
-        outs2 = np.zeros_like(inits2)
-        cov2 = np.zeros(n_t, dtype=np.float64)
-        rmse2 = np.zeros(n_t, dtype=np.float64)
-        feat2 = np.zeros(n_t, dtype=np.float64)
-        conv2 = np.zeros(n_t, dtype=np.int32)
-        scales2 = np.ascontiguousarray([0.016, 0.008, 0.004], dtype=np.float64)
-        lib.cs625_icp_eval_batch(
-            cad_fine_h, obs_h,
-            inits2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_t),
-            scales2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales2)),
-            0.010, 0.020,
-            feat_ptr, 0.012,
-            outs2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            cov2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            rmse2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            feat2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            conv2.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
-        )
+        if not fast_path_accepted:
+            cands = generate_6dof_candidates(
+                obs, b0, b1,
+                T_base_cam=T_base_cam,
+                prior_pose_base=prior_pose_base,
+                table_height_m=table_height_m,
+                extra_inits_cam=extra_inits_cam,
+            )
+            n_c = len(cands)
+            inits_flat = np.ascontiguousarray(np.stack(cands, axis=0).reshape(n_c, 16), dtype=np.float64)
+            outs_flat = np.zeros_like(inits_flat)
+            out_cov = np.zeros(n_c, dtype=np.float64)
+            out_rmse = np.zeros(n_c, dtype=np.float64)
+            out_feat = np.zeros(n_c, dtype=np.float64)
+            out_conv = np.zeros(n_c, dtype=np.int32)
+
+            lib.cs625_icp_eval_batch(
+                cad_coarse_h, obs_h,
+                inits_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_c),
+                scales1.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales1)),
+                0.014, 0.025,
+                feat_ptr, 0.015,
+                outs_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out_cov.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out_rmse.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out_feat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                out_conv.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            )
+
+            # Gather Stage-1 basins: rank jointly by overall coverage + asymmetric feature so a misaligned
+            # body-overlap handle hallucination can NEVER evict the true pose from Stage-2!
+            stage1 = []
+            for i in range(n_c):
+                if out_conv[i] == 0:
+                    continue
+                Tm = outs_flat[i].reshape(4, 4).copy()
+                pen_mm = table_penetration_mm(Tm, T_base_cam, b0, b1, table_height_m)
+                stage1.append({
+                    "idx": i,
+                    "matrix": Tm,
+                    "overall": float(out_cov[i]),
+                    "rmse_mm": float(out_rmse[i]) * 1000.0,
+                    "handle": float(out_feat[i]),
+                    "pen_mm": pen_mm,
+                })
+            if not stage1:
+                return {"valid": False, "error": "no C++17 batch candidate converged"}
+
+            stage1.sort(
+                key=lambda it: (
+                    0 if it["pen_mm"] > 35.0 else 1,
+                    round(it["overall"] + (0.45 if use_feature else 0.55) * it["handle"], 3),
+                    it["overall"],
+                    -it["rmse_mm"],
+                ),
+                reverse=True,
+            )
+            # Keep top distinct basins + explicitly inject 180-deg symmetry flips of the top-1 basin so
+            # upright/180-deg-flipped orientations ALWAYS compete head-to-head in Stage-2!
+            top_mats: list[np.ndarray] = []
+            top_r: list[R] = []
+
+            def _try_add(mat: np.ndarray, limit: int = 8) -> None:
+                if len(top_mats) >= limit:
+                    return
+                rc = R.from_matrix(mat[:3, :3])
+                if all(math.degrees((rc * kr.inv()).magnitude()) > 15.0 for kr in top_r):
+                    top_mats.append(mat)
+                    top_r.append(rc)
+
+            # Guarantee top-2 by overall coverage AND top-2 by joint score enter Stage-2
+            for it in sorted(stage1, key=lambda x: (0 if x["pen_mm"] > 35.0 else 1, x["overall"], -x["rmse_mm"]), reverse=True)[:2]:
+                _try_add(it["matrix"], limit=4)
+            for it in stage1:
+                _try_add(it["matrix"], limit=4)
+            if top_mats:
+                base0 = top_mats[0]
+                for ax in ("x", "y", "z"):
+                    _try_add(base0 @ _about_centre(R.from_euler(ax, 180.0, degrees=True).as_matrix(), c_cad), limit=6)
+
+            n_t = len(top_mats)
+            inits2 = np.ascontiguousarray(np.stack(top_mats, axis=0).reshape(n_t, 16), dtype=np.float64)
+            outs2 = np.zeros_like(inits2)
+            cov2 = np.zeros(n_t, dtype=np.float64)
+            rmse2 = np.zeros(n_t, dtype=np.float64)
+            feat2 = np.zeros(n_t, dtype=np.float64)
+            conv2 = np.zeros(n_t, dtype=np.int32)
+            lib.cs625_icp_eval_batch(
+                cad_fine_h, obs_h,
+                inits2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(n_t),
+                scales2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), int(len(scales2)),
+                0.010, 0.020,
+                feat_ptr, 0.012,
+                outs2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                cov2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                rmse2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                feat2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                conv2.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            )
     finally:
         lib.cs625_icp_destroy_obs(obs_h)
 
@@ -723,7 +908,7 @@ def solve_pose_6dof_fast(
             dm_ptr = dm_f32.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
             k_ptr = k_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
             img_h_c, img_w_c = int(dm_f32.shape[0]), int(dm_f32.shape[1])
-        obs_for_polish = obs[:: max(1, len(obs) // 90000)] if len(obs) > 90000 else obs
+        obs_for_polish = obs[:: max(1, len(obs) // 38000)] if len(obs) > 38000 else obs
         obs_for_polish = np.ascontiguousarray(obs_for_polish, dtype=np.float64)
         ok_p = lib.cs625_icp_polish_rgbd_submm(
             cad_submm_h,
@@ -731,7 +916,7 @@ def solve_pose_6dof_fast(
             int(len(obs_for_polish)),
             t_in.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             0.015,   # 15 mm tight CAD-guided outlier crop
-            0.0016,  # 1.6 mm fine sub-mm observation voxel + planarity weighting
+            0.0022,  # 2.2 mm fine sub-mm observation voxel + planarity weighting
             dm_ptr, img_w_c, img_h_c, k_ptr, 0.25,
             t_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             ctypes.byref(c5), ctypes.byref(r5),
@@ -827,8 +1012,8 @@ class FastPerceptionSession:
             verts = np.asarray(mesh.vertices)
             bbox = (verts.min(axis=0), verts.max(axis=0))
             cad, normals = cp.sample_mesh_with_normals(mesh, 40000)
-            get_cached_cad_handle(cad, voxel_m=0.015, cad_normals=normals)
-            get_cached_cad_handle(cad, voxel_m=0.0035, cad_normals=normals)
+            get_cached_cad_handle(cad, voxel_m=0.022, cad_normals=normals)
+            get_cached_cad_handle(cad, voxel_m=0.0090, cad_normals=normals)
             get_cached_cad_handle(cad, voxel_m=0.0020, cad_normals=normals)
             self._cad_cache[p] = (bbox, cad, normals)
         return self._cad_cache[p]

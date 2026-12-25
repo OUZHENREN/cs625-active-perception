@@ -8,51 +8,51 @@
 > · 日期归属：跨零点连续工作一律归到**开始那一天**。
 > · 需求即时登记：所有者提出任何需求，当场写进这里再动手。
 
-**本周**：2026-12-14（周一）～ 2026-12-20（周日）
+**本周**：2026-12-21（周一）～ 2026-12-27（周日）
 
 ---
 
 ## ⚠️ 下一步就做
 
-- [ ] **离线联调确认 Web 工业控制台与数字孪生监测器**（见 `docs/reference/real_transfer_and_speedup_guide.md`）：启动 `python3 -m cs625_hmi.server --source sim --port 7800`（单入口内置实时三维视口并支持一键拉起 `:8766` Studio）确认界面、急停、六轴力矩曲线、示波器与轨迹碰撞预演符合操作习惯
-- [ ] **上机第一步（零运动只读/标定）**：真机四门全绿后接入 `cs625_hmi --source ros2` 与 `digital_twin_monitor.py --ros2`，并运行已修复的 `scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv` 与 `scripts/ft_contact_test.py --profile identify` 标定真机控制延迟与薄壁接触刚度 $k_c$
-- [ ] **上机第二步（实测推导 `--plan-only` + 空载拖拽）**：验证实测 `slot_origin` 推导链在 3–5 位置的重复性（`<1 mm`），并按 `scripts/freedrive_guard.py --dry-run` → `--apply` 验收空载柔顺拖拽
-- [ ] **上机第三步（阶梯提速 + 力控 P1/P2）**：在所有者在场确认下按 `0.20 → 0.35 → 0.50 → 0.70 rad/s` 阶梯验证自由空间转运提速，随后开展 P1/P2 实机力控与第 3 章 D1–D4 数据采集
+- [ ] **真机独立短对话完成端到端装入验收（先 `仅感知 → 3D 预演 → 执行抓插`）**：在 `0.20 rad/s` 默认档下验证最新 C++17 亚毫米感知（`< 250 ms`）、高位走廊 + 465 mm 带件包络与 `withdraw → standby_dual_table` 全程零擦碰，并同步留存顶置 USB 双流归档
+- [ ] **真机 `B_v6` 解析导纳 vs `C_RL_v6` 423 参数策略配对对照（P1/P2）**：每次实验前静止归零 KWR75，在真机插槽完成 `B_v6` 与 `C_RL_v6` 交替 444.6 mm 全程装入对比（目标各 ≥10 次、成功率 ≥80%、含中段 Y 微调对中与零保护停机）
+- [ ] **补齐第 3 章真机数据采集（D1 留出 / D2 站位 / D3 Gage R&R / D4 遮挡）**：使用当前 C++17 亚毫米感知与 6-DOF 主动 NBV 完成全部 4 组实测表格并落盘 `runtime/ch3_*.csv`
+- [ ] **1.20 返乡前收尾：论文图表/章节同步与场景重做结构方案**：1 月上中旬完成第 3–5 章实测数据与仿真对照表入文，并给出斜置/竖置插槽与工件简易桌结构加工图方案
 
 ---
 
-## 一、真机主线（仿真调优完成后的上机验收清单）
+## 一、真机主线（安全复核与效率主线验收）
 
-- [ ] **真机指令延迟与接触刚度实测**：运行已修复的 `scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv` 与 `scripts/ft_contact_test.py --profile identify`，标定真机控制延迟与薄壁接触刚度 $k_c$
-- [ ] **真机落点偏差复核与实测 `slot_origin` 推导链 `--plan-only` 验收**：在 3–5 个位置验证 `pre_insert / insert / straighten` 实时推导落点（重复性 `<1 mm`）
-- [ ] **新夹爪开合跨距与形锁承载复核**：记录指令宽度 ↔ 实测外跨（240→292 mm）与向下慢载脱座余量
-- [ ] **效率模式阶梯提速上机验证**（每步需所有者在场确认）：按 MuJoCo 预验证结果阶梯放开 `0.20 → 0.35 → 0.50 → 0.70 rad/s` 并取消自由空间 25° 强切段，冲刺全流程 `<2 min`
-- [ ] **空载柔顺拖拽上机试跑**：验证官方 `freedrive_guard.py` 封装与 C++ `KWR75` 实时导纳拖拽（含归零、死区、虚拟墙与死人开关）
-- [ ] **可选扩展：采购百元级 60 fps USB 眼在手外相机并标定接入**：利用阶段三/四预留的 OpenCV 眼在手外标定口解除工件摆放小范围限制并开启实时动态避障
+- [ ] **真机全流程端到端装入 + 取出闭环验收（`0.20 rad/s` 默认档）**：确认顶置 USB 粗定位 → 主动 NBV → `< 250 ms` 亚毫米精测 → 预抓三级减速 → 跨桌高位直飞 → `444.6 mm` 柔顺插装 → 退槽回 `standby_dual_table` 一次通过
+- [ ] **真机实测 `slot_origin` 推导链重复性复核**：在 3–5 个位置验证 `pre_insert / insert / straighten` 实时推导落点（重复性 `< 1 mm`）
+- [ ] **真机指令延迟与薄壁接触刚度实测**：运行 `scripts/ft_latency_probe.py --apply --out-csv runtime/ft_latency.csv` 与 `scripts/ft_contact_test.py --profile identify`，复核 `0.22 s` 伺服滞后与接触刚度 $k_c$
+- [ ] **空载档 `0.30 rad/s`（`--allow-fast-unloaded`）人工确认提速验收**：默认保持 `0.20 rad/s`（带件永不自动提速），在所有者确认下单独验收空载段 `0.30 rad/s` 与总周期压缩（目标接近 `60–80 s`）
+- [ ] **空载柔顺拖拽与长期停机位上机复核**：验收 `freedrive_guard.py` / KWR75 导纳拖拽，并在返乡前验证 `15 cm` 泡棉托盘长期停机位 `[78, -116, -117, -37, 90, 78]°`（零垫块悬空备用位已同步校核）
 
 ## 二、第 3 章真机数据采集（D1/D2/D3/D4）
 
 - [ ] **D1 手眼留出台账**：现有 34 组（28 标定 + 6 留出，留出 0.50 mm）扩到 ≥15 标定 + 15–20 留出 → `runtime/ch3_handeye_holdout.csv`
-- [ ] **D2 站位对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 2 模式 × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
+- [ ] **D2 站位与主动 NBV 对照**：5 独立 TCP 站位（`-44/-29/-9/0/+18`）× 固定站位/主动 Fisher NBV × 3 重复 = 30 次 → `runtime/ch3_station_compare.csv`
 - [ ] **D3 双会话 Gage R&R**：5 位置 × 2 会话 × 3 重复 = 30 次 → `runtime/ch3_rr.csv`，跑 `rr_analysis.py`
-- [ ] **D4 简化外部遮挡（O2-mini）**：`0@20261120` × `{0%,30%,50%}` × 3 次 = 9 次 → `runtime/ch3_occlusion.csv`
+- [ ] **D4 简化外部遮挡（O2-mini）**：`0@20261120` × `{0%, 30%, 50%}` × 3 次 = 9 次 → `runtime/ch3_occlusion.csv`
 
 ## 三、力控真机实验（P1/P2）
 
-- [ ] **P1 力控找可靠插入路径**（≥10 次，成功率 ≥80%，无保护停止）→ `docs/plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`
-- [ ] **P2 配对对照**：A 组位置控制（KWR75 仅记录）/ B 组分段位置型导纳闭环，各 ≥10 次交替执行，配套人工标注 5.3 节接触状态混淆矩阵
-- [ ] **每次实验前必须重新静止归零（tare）**（40 min 零漂约 1.5 N，存盘值仅作起点）
+- [ ] **P1 力控可靠插入路径验收**（≥10 次，成功率 ≥80%，无保护停机）→ `docs/plans/2026-12_PLAN_FORCE_CONTROL_INSERTION.md`
+- [ ] **P2 配对对照（A 纯位置 / `B_v6` 解析导纳 / `C_RL_v6` 变阻尼与中段 Y 微调）**：各 ≥10 次交替执行，配套记录顶置 USB 双流视频帧与 5.3 节接触状态混淆矩阵
+- [ ] **每次上机力控实验前必须重新静止归零（tare）**（40 min 零漂约 1.5 N，存盘值仅作起点）
 
-## 五、论文与文献
+## 五、论文与 1.20 返乡前收尾
 
-- [ ] **论文口径纪律**：① 插槽只写同会话重复性不写绝对精度；② 关节力矩只写中位/P90/RMS；③ 样本 `n<10` 不写显著；④ 统一更新大论文质量为 `9.85 kg` 工件 / `5.897 kg` 下游 / `16.259 kg` 带件、行程 `ΔZ = 444.6 mm`
-- [ ] 3.6 R&R 补齐 AIAG MSA 第 4 版与 ISO 9283 全文挂接
+- [ ] **论文口径与数值全面刷新**：① 插槽只写同会话重复性不写绝对精度；② 关节力矩只写中位/P90/RMS；③ 样本 `n<10` 不写显著；④ 统一更新大论文质量为 `9.85 kg` 工件 / `5.897 kg` 下游 / `16.259 kg` 带件、行程 `ΔZ = 444.6 mm`，并补齐第 4/5 章最新 63 组实测感知与 `B_v6`/`C_RL_v6` 180 局配对基准图表
+- [ ] **3.6 R&R 补齐 AIAG MSA 第 4 版与 ISO 9283 全文挂接**
+- [ ] **机械场景重构方案与 1.20 返乡期学习/简历计划落实**：梳理斜置/竖置插槽与工件简易桌结构加工图，并在 1.11 后按需衔接灵巧手与 C/C++、ROS 2、动力学基础补课
 
 ## 七、遗留与低优先级跟踪
 
 - [ ] **`config/tasks/common.yaml` 卸料 `insert_tcp` / `entrance_q` 参考键同步**（待真机卸料复验后与 `straighten` / `insert_q` 统一）
 - [ ] **与师兄换算链对比核查**：工件→抓取、插槽→插入/转正两条链留档复核
-- [ ] **环境模型台面高度异常告警**：多视角建模型时与固定基线比对防异常跳变
+- [ ] **10–11 月遗留 4 个超大旧归档目录（约 54 GB）按需清理确认**（待所有者确认保留清单后执行）
 
 ## 八、已定稿（只读，避免重复讨论）
 
@@ -63,23 +63,20 @@
 · 质量与夹持：工件 9.85 kg / 下游 5.897 kg / 空载 6.409 kg / 带件 16.259 kg；外撑形锁（内跨 244 / 闭合 240 / 撑住 292 mm）
 · 插入行程与位姿权威：路径 450 mm / ΔZ = 444.6 mm；预插入/插入/转正一律以当次实测 slot_origin 推导为准，静态仅兜底参考
 · 手眼外参（2026-12-14）：彩色光学系 camera_color_optical_frame，T_tcp_cam=[125.74, 43.01, 18.44] mm，留出 0.50 mm
+· 顶置 USB 相机（2026-12-24/25）：VID_0C45&PID_6370，Windows SYSTEM 计划任务 CS625_OverheadCam_Off/On 无 UAC 断电/唤醒，三桌白平衡中性 ROI（绿偏置 FP=0）
 · KWR75 标定（2026-12-15）：单位 N/N·m，CoG=[3.5, 1.7, 68.5] mm（传感器系），量程 500/500/700 N、18 N·m
 · 串口：KWR75 = COM7 (460800) / WSL usbipd /dev/ttyUSB0 (1 kHz)；夹爪 = COM9 (115200)
-· 统一安全限位：config/tasks/common.yaml:safety_limits（执行硬限 ±110 / -135..+15 / -160..-45 / ±160°，规划建议 J4 ±120°）
+· 统一安全限位（2026-12-25）：config/tasks/common.yaml:safety_limits（J1 -110°..+150° 非对称开放右 3/4 木桌、J2 -135°..+15°、J3 -160°..-45°、J4/J6 ±160°、J5 ±120° 带件 / ±150° 空载观测；永久默认 0.20 rad/s，空载提速需 --allow-fast-unloaded；8.5 cm 底座配重块已同步 MoveIt 与 MuJoCo）
+· 停机位与常规基准位（2026-12-25）：日常双桌基准位 standby_dual_table；长期 15 cm 泡棉托盘停机位 [78, -116, -117, -37, 90, 78]°
+· 力控最新基准（2026-12-25）：B_v6（B_y=1400 + 中段 [140,360) mm Y 微调对中 + 转正解冻 Y）与 C_RL_v6（423 参数解耦 X/Y，177/180 配对全胜、C++17 对齐误差 2.9e-11）
 · 手拖/中止恢复：python3 scripts/rehang_after_manual.py --apply --accept-drift
 · 跨零点工作归开始那天
 ```
 
 ## 九、本周已完成
 
-- [x] **阶段六收口：论文 5.5 节被动变阻尼 RL 消融与真机迁移提速手册（2026-12-20）**：`sim_mujoco/rl_variable_damping.py` 完成 24 核可解释 8 参数被动变阻尼策略训练与 N=30 留出配对对照（固定阻尼 `B_klat0` 29/30 = 96.7%，被动变阻尼 RL 27/30 = 90.0%、$\alpha_t \in [0.916, 1.396]$、峰值侧力/俯仰力矩小幅下降）；落地真机迁移与阶梯提速操作手册 `docs/reference/real_transfer_and_speedup_guide.md`
-- [x] **阶段五收口：统一 Web 工业控制台（`cs625_hmi/` :7800）与 5 套旧 UI 归档（2026-12-20）**：Starlette+Uvicorn+WebSockets 20 Hz 遥测、浅色工业/深色 SCADA 双主题、4 档字号、60 fps Canvas 双示波器、带 9.85 kg 工件松爪 HTTP 403 / 未归零拖拽 HTTP 409 服务端硬互锁；8 份旧 UI 脚本与 6 份纯旧 UI 单测归档至 `docs/archive/2026-12-20-legacy-uis/`
-- [x] **阶段四收口：C++17 实时核心与 25 kHz MuJoCo 实时数字孪生监测（2026-12-20）**：不新增 ROS 2 包（保持 12 包边界），在 `cs625_motion_adapter`/`cs625_sensor_adapter`/`cs625_target_perception` 落地 5 个 C++17+Eigen 3.4+OpenCV 4 实时节点（导纳 `p50=0.076 µs`、KWR75 10 万帧 1.74 ms、真实 PCA 法向 CAD-ICP 4.68 ms）与 `sim_mujoco/digital_twin_monitor.py`（无头 25,137 Hz、支持真机 `/joint_states` 镜像与运动前轨迹碰撞预演）
-- [x] **阶段三收口：MuJoCo 双相机闭环 NBV、端到端 39.08 s 演示与 ROS 2 NBV 10 项修复（2026-12-20）**：眼在手外 60 fps USB 粗定位/动态避障 + 腕部真实遮挡/12° 炫光 6-DOF Fisher NBV（5 方案对照，2 视角 3.8–4.6 s 收敛至 3.12–3.27 mm / 0.14–0.15°，100% 通过 `real_strict`）；全流程端到端含动态障碍绕行耗时 39.08 s（`<120 s` 目标）；修复 ROS 2 NBV 栈 10 处缺陷
-- [x] **阶段二收口：MuJoCo 4.1 形锁抓取、444.6 mm 绕枢轴导纳插装、提速预演与空载拖拽（2026-12-20）**：FK 对齐 ROS 0.104 mm / 0.009°；Gate-0 9.85 kg 形锁抬升滑移 0.003 mm / `-154.47 N`（含 $\mu=0.02$ 纯形锁与未撑开负对照）；全臂物理抓—运—插—放 32.56 s；24 核 N=30 配对基准 A1/A2 0/30 vs 解析导纳 B 26/30（86.7%）vs `B_klat0` 29/30（96.7%）；`0.10→0.70 rad/s` 五档全部通过 `real_strict`；空载拖拽与 `scripts/freedrive_guard.py` 通过验证
-- [x] **阶段一深度重构与高危安全漏洞修复（2026-12-20）**：总方案与统一规格落盘；`AGENTS.md` 瘦身至 ≤15 KB 且安全红线置顶；清理 `.dsh*` 污染并归档 17 个孤儿脚本、3 份弃用配置与 2 份冲突交接；7 个论文工具迁至 `scripts/paper_tools/`；拆分 `common.yaml` 235 行旧示教键至 `legacy_teaching.yaml`；统一 6 处运动脚本读取 `common.yaml:safety_limits`；修复 `run_pick_and_place.py` 实测 `slot_origin` 优先与仿真容差、`execute_assembly_chunks.py` 六维力卫士连续帧与基线分母、`scene_attach_workpiece.py` 62.5 mm 错位、`ft_sensor_node.py` 单位参数与重力补偿、`ft_latency_probe.py` 崩溃、`force_control_admittance.py` 方向与退出码、`force_admittance_stream.py` 死循环与重力扣除；清理全部核心文档过期坐标与 `check_docs.py` 加固
-- [x] **手眼重标定（2026-12-14）**：留出 0.50 mm / 0.043°，三解法互差 ≤0.54 mm，写入 `config/handeye/tcp_to_camera.json`
-- [x] **KWR75 力传感器标定（2026-12-15）**：零点/质量/CoG/符号/温漂/大角度全部完成，写入 `config/real/ft_sensor_calibration.json`
-- [x] **抓取/释放接负载切换（2026-12-15）**：`set_payload --profile workpiece|empty` 已接入主流程
-- [x] **效率模式默认跳过环境模型重建 `model:*`（2026-12-19/20）**：`load_efficient.yaml` 与 `full_efficient.yaml` 均已补齐 `skip_environment_model: true`，保留桌面碰撞体发布
-- [x] **建立问题台账与架构审计（2026-12-19）**：`docs/QUESTIONS.md`、`scripts/question_week.py` 与 32 批清理基础落地
+- [x] **C++17 感知端到端 `< 250 ms` 提速、顶置 USB 双流归档与 TODO 滚动（2026-12-25）**：将去桌面/高度裁切/主簇去噪整体下沉至 C++17 `cs625_icp_preprocess_cloud`（`2,173 ms → 13–19 ms`），并优化 cache-local `KdTree3D`、零堆分配 `k_nearest_fixed`、OpenMP 线程上限防抖动与先验快通道（12 月 21–25 日 72 组实拍基准：WP 端到端中位 `225.3 ms` / `180542` 冷启 `234.6 ms`、先验快通道 `141.8 ms`；Slot 端到端中位 `145.3 ms` / `180554` 冷启 `154.2 ms`、先验快通道 `117.6 ms`；坏先验无缝回退 `0.000 mm` 误差，亚毫米精度与倾斜 6-DOF 零退化）；`experiment_recorder.py` 与 `archive_experiment.py` 接入 `/overhead_usb/image_raw/compressed` + `/overhead_usb/image_overlay/compressed` 阶段边沿+1 Hz 零重编码双流归档
+- [x] **12-25 晚间真机审计五切片重构与上机前深度复核（2026-12-25，`5d0f75d`..`280f78c`）**：默认速度回退 `0.20 rad/s`（保留 `--allow-fast-unloaded` 0.30 权利）；C++17 465 mm 带件包络与高位走廊封堵 5 类碰撞陷阱；Stage-3 `obs→vis_CAD` 解析法向 ICP 恢复亚毫米精度（`180542` 1.16 mm / `180554` 0.95 mm）与顶置三桌 ROI 绿偏置 FP=0；对齐 8.5 cm 底座配重块至 MoveIt/MuJoCo、HMI 三步闭环（先感知→3D 预演→抓插）实点验收、`15 cm` 泡棉托盘停机位与进程内负载切换；训练并归档 `B_v6` / `C_RL_v6`（423 参数解耦 X/Y，极端压力 24/30 vs 18/30）；完成 `rehearse_real_scene_e2e.py` 六门端到端真机实景预演与 6 张视口复核图
+- [x] **三桌实测建模、非对称 J1 `[-110°, +150°]` 扩展、双桌基准位与实拍边界批量回放（2026-12-25）**：基于手眼点云更新三张真实桌面几何，扩展 `+J1` 至 `+150°` 覆盖右 3/4 工件桌，选优 `standby_dual_table` 并完成 50+ 边界实拍位姿回放与退槽/放回桌面闭环逻辑
+- [x] **顶置 USB 相机标定接入、无 UAC 计划任务断电、主动 6-DOF NBV 与 HMI 统一重构（2026-12-24/25）**：完成顶置 USB 相机（`VID_0C45&PID_6370`）外参标定、STL 外轮廓投影、Windows SYSTEM `CS625_OverheadCam_Off/On` 断电自检；重构分层安全区间、C++17 主动 Fisher NBV（清除静默跳过换位漏洞）与 Web HMI 单权威状态/三维预演/离线快失败
+- [x] **真机首次/二次/三次端到端装入联调与双滚轮轴力控演进（2026-12-21..24）**：定位并根治纯视觉插槽偏心卡死、KWR75 过载保护阈值、低空斜扫工件与负载对账漏洞；完成多代 `B`/`C_RL` 力控训练与反演标定验证，并将「现场执行与离线重构隔离 + 小步切片 + 反自证 Mock + 前端真点终验」沉淀入全局与仓库 `AGENTS.md`
