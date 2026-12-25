@@ -266,3 +266,111 @@ def test_high_corridor_config_and_prefetch_share_single_builder():
     assert built["blend_radii"] == [0.0, 0.08, 0.03]
     assert built["lift_z_m"] >= 0.60
     assert built["via_z_m"] >= 0.86
+
+
+def test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542():
+    """Verify L-shaped pre_grasp -> grasp (+10 mm pure vertical -> +1.5 mm horizontal slide) clears motor_guard >= 2.2 mm
+    and matches Window B prefetch 1:1."""
+    import mujoco
+    import yaml
+    from scipy.spatial.transform import Rotation as R
+    from pipeline.grasp_and_transit import compute_l_shaped_grasp_waypoints
+    from pipeline.moveit_prefetch import build_single_shot_pre_grasp_prefetch_plan
+    from sim_mujoco.cell_env import CS625MuJoCoCell
+    from sim_mujoco.geometry_extract import xyzw_to_wxyz
+    from sim_mujoco.ik_trajectory import solve_site_ik
+
+    cm = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
+    am_cfg = cm["approach_motion"]
+    assert float(am_cfg["motor_guard_backoff_tool_x_m"]) == pytest.approx(0.010)
+    assert float(am_cfg["grasp_final_backoff_tool_x_m"]) == pytest.approx(0.0015)
+
+    rep = json.loads((REPO / "docs/evidence/rehearsal_20261225/rehearsal_report.json").read_text(encoding="utf-8"))
+    wp_t = np.array(rep["stage1_submm_perception"]["workpiece"]["T_base_obj_t"], dtype=float)
+    wp_q = np.array(rep["stage1_submm_perception"]["workpiece"]["T_base_obj_q_xyzw"], dtype=float)
+    T_wp = np.eye(4)
+    T_wp[:3, :3] = R.from_quat(wp_q).as_matrix()
+    T_wp[:3, 3] = wp_t
+    rel = cm["grasp_in_workpiece_frame"]
+    T_rel = np.eye(4)
+    T_rel[:3, :3] = R.from_quat(rel["quaternion"]).as_matrix()
+    T_rel[:3, 3] = rel["translation"]
+    T_grasp = T_wp @ T_rel
+    g_xyz = T_grasp[:3, 3]
+    g_rot = T_grasp[:3, :3]
+    g_quat = tuple(float(v) for v in R.from_matrix(g_rot).as_quat())
+
+    l_pts = compute_l_shaped_grasp_waypoints(g_xyz, g_quat, am_cfg)
+    # Zero lateral diagonal drift in tool Y across all L-shaped points!
+    for key, exp_dx in (("pre_l_xyz", 0.010), ("backoff_bottom_xyz", 0.010), ("grasp_final_xyz", 0.0015)):
+        local_off = g_rot.T @ (l_pts[key] - g_xyz)
+        assert abs(local_off[0] - exp_dx) < 1e-6, f"{key} tool_dx={local_off[0]}"
+        assert abs(local_off[1]) < 1e-6, f"{key} has non-zero tool_dy={local_off[1]}"
+    assert l_pts["high_above_xyz"][2] >= 0.625
+
+    # Real MuJoCo collision-geom check along vertical descent (+10 mm) + horizontal slide (+10 -> +1.5 mm)
+    cell = CS625MuJoCoCell(add_dynamic_obstacle=False)
+    cell.reset()
+    cell.set_workpiece_pose(wp_t, xyzw_to_wxyz(wp_q))
+    q_cur = cell.get_arm_joints()
+    pts = [l_pts["pre_l_xyz"] + (l_pts["backoff_bottom_xyz"] - l_pts["pre_l_xyz"]) * (k / 10.0) for k in range(11)]
+    pts += [l_pts["backoff_bottom_xyz"] + (l_pts["grasp_final_xyz"] - l_pts["backoff_bottom_xyz"]) * (k / 5.0) for k in range(1, 6)]
+    id_mg = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "tool0_motor_guard_col")
+    id_body = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "mod_body_main")
+    id_fl = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "finger_left_stop_flange")
+    id_fr = mujoco.mj_name2id(cell.model, mujoco.mjtObj.mjOBJ_GEOM, "finger_right_stop_flange")
+    min_mg = 999.0
+    min_flange = 999.0
+    for p in pts:
+        ik = solve_site_ik(cell.model, p, g_rot, q_init=q_cur, mode="unloaded_observe", max_iter=60)
+        assert ik.success
+        q_cur = ik.q
+        cell.data.qpos[cell.arm_qpos_idx] = q_cur
+        cell.data.qpos[cell.j_fl] = 0.0
+        cell.data.qpos[cell.j_fr] = 0.0
+        mujoco.mj_forward(cell.model, cell.data)
+        min_mg = min(min_mg, mujoco.mj_geomDistance(cell.model, cell.data, id_mg, id_body, 0.2, None) * 1000.0)
+        min_flange = min(
+            min_flange,
+            mujoco.mj_geomDistance(cell.model, cell.data, id_fl, id_body, 0.2, None) * 1000.0,
+            mujoco.mj_geomDistance(cell.model, cell.data, id_fr, id_body, 0.2, None) * 1000.0,
+        )
+    assert min_mg >= 2.2, f"L-shaped motor_guard clearance {min_mg:.2f} mm < 2.2 mm"
+    assert min_flange >= 2.5, f"L-shaped stop_flange clearance {min_flange:.2f} mm < 2.5 mm"
+
+    # Window B prefetch must emit exact 4-segment L-shaped trajectory with sharp L-corner blend_radii=[0.035, 0.0, 0.0]
+    cart_targets = []
+
+    class _RecordingPlanner:
+        def ik(self, xyz, quat, seed=None, safety_profile="unloaded_observe"):
+            return list(seed)
+
+        def plan_joint(self, goal, speed, start_positions=None):
+            return [{"q": list(start_positions), "t": 0.0}, {"q": list(goal), "t": 1.0}]
+
+        def plan_cartesian(self, xyz, quat, speed, start_positions=None, avoid_collisions=True):
+            cart_targets.append((np.asarray(xyz, dtype=float).copy(), float(speed)))
+            return [{"q": list(start_positions), "t": 0.0}, {"q": list(start_positions), "t": 0.5}]
+
+    pf = build_single_shot_pre_grasp_prefetch_plan(
+        _RecordingPlanner(),
+        grasp_xyz=g_xyz,
+        grasp_quat=g_quat,
+        pre_xyz=l_pts["pre_l_xyz"],
+        high_above=l_pts["high_above_xyz"],
+        here_tcp=np.array([0.85, 0.10, 0.80]),
+        here_quat=g_quat,
+        start_q=[0.6, -1.0, -2.0, -1.2, 1.57, 0.6],
+        cap_high=0.20,
+        cap_mid=0.10,
+        cap_low=0.045,
+        approach_cfg=am_cfg,
+    )
+    assert pf is not None
+    assert len(pf["segs"]) == 4
+    assert pf["blend_radii"] == [0.035, 0.0, 0.0]
+    assert len(cart_targets) == 3
+    assert np.allclose(cart_targets[0][0], l_pts["pre_l_xyz"], atol=1e-6)
+    assert np.allclose(cart_targets[1][0], l_pts["backoff_bottom_xyz"], atol=1e-6)
+    assert np.allclose(cart_targets[2][0], l_pts["grasp_final_xyz"], atol=1e-6)
+    assert cart_targets[2][1] == pytest.approx(0.025)

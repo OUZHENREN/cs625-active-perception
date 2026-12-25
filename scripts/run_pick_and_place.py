@@ -4862,20 +4862,23 @@ def main() -> int:
                 fused_done = False
                 if can_fuse_grasp:
                     try:
+                        from pipeline.grasp_and_transit import (
+                            compute_l_shaped_grasp_waypoints,
+                            plan_and_execute_single_shot_pre_grasp,
+                        )
+                        _l_pts_pg = compute_l_shaped_grasp_waypoints(grasp_xyz, grasp_quat, cfg.approach_motion)
                         if not plan_only:
                             if not node.ensure_gripper_initialized():
                                 step(name, False, "pre-move gripper closed check failed")
                                 break
                             from move_tcp_linear import CLEARANCE_MIN_M, workpiece_clearance
-                            for tag_c, pt_c in (("pre_grasp", pre), ("grasp", grasp_xyz)):
+                            for tag_c, pt_c in (("pre_grasp", _l_pts_pg["pre_l_xyz"]), ("grasp", _l_pts_pg["grasp_final_xyz"])):
                                 clr_m, _npts = workpiece_clearance(pt_c)
                                 if clr_m is not None and clr_m < CLEARANCE_MIN_M:
                                     raise RuntimeError(
                                         f"CLEARANCE_GATE_BLOCK({tag_c}): {clr_m*1000:.1f} mm < {CLEARANCE_MIN_M*1000:.1f} mm"
                                     )
-                        # 2026-12-25 模块化单条 C++17 分段限速连续抓取（[0.28, 0.10, 0.045] rad/s，零段间死停 + MoveIt/C++17 静态工件碰撞体）
-                        # 同构支持 plan_only=True，确保真机 3D 预演展示的正是新路线！
-                        from pipeline.grasp_and_transit import plan_and_execute_single_shot_pre_grasp
+                        # 2026-12-25 模块化单条 C++17 分段限速 L 型防擦碰抓取（+10mm 竖降→+1.5mm 滑入，与仿真/3D预演 100% 同构）
                         meas_wp_4x4 = measured_box_pose(
                             str(getattr(cfg, "workpiece_measurement", "") or ""),
                             getattr(cfg, "workpiece_frame_offset", None),
@@ -4886,15 +4889,13 @@ def main() -> int:
                             here_tcp, here_quat = current_tcp(), grasp_quat
                         pf_pg = None
                         if not plan_only:
-                            _cfg_a = cfg.approach_motion or {}
-                            _ha = np.asarray(pre, dtype=float).copy()
-                            _ha[2] = max(float(grasp_xyz[2]) + float(_cfg_a.get("pre_grasp_high_offset_m", 0.36) or 0.36),
-                                         float(_cfg_a.get("pre_grasp_min_high_z_m", 0.625) or 0.625))
                             _sig_pg = make_target_signature({
                                 "grasp_xyz": grasp_xyz,
                                 "grasp_quat": [float(v) for v in grasp_quat],
-                                "pre_xyz": pre,
-                                "high_above": _ha,
+                                "pre_l_xyz": _l_pts_pg["pre_l_xyz"],
+                                "high_above": _l_pts_pg["high_above_xyz"],
+                                "backoff_bottom": _l_pts_pg["backoff_bottom_xyz"],
+                                "grasp_final": _l_pts_pg["grasp_final_xyz"],
                             })
                             pf_pg, _pf_pg_msg = prefetcher.consume("pre_grasp_single_shot", node.arm_positions(), _sig_pg)
                             _cleanup_prefetch_static_wp()
@@ -4922,12 +4923,12 @@ def main() -> int:
                                     step(name, True, det_ss)
                                     fused_done = True
                                 else:
-                                    ok_v = verify("grasp", grasp_xyz, grasp_quat)
+                                    ok_v = verify("grasp", _l_pts_pg["grasp_final_xyz"], grasp_quat)
                                     if ok_v:
                                         node._grasp_event.publish(String(data="grasp_confirmed"))
                                         # 负载切换与附着工件严格留在紧随其后的 grip 撑紧成功后再切（见 PAYLOAD_SWITCH_PHASES["grip"]）
                                         stitched_completed.update({"gripper_init", "grasp"})
-                                        step(name, True, f"C++17 单条分段限速连续直落 grasp (0.28→0.10→0.045 rad/s, 零停顿+静态工件防扫): {det_ss}")
+                                        step(name, True, f"C++17 L型防擦碰单条抓取 (+10mm竖降→+1.5mm滑入, 静态工件防扫): {det_ss}")
                                         fused_done = True
                                     else:
                                         step(name, False, "grasp endpoint verification failed")
@@ -5334,14 +5335,14 @@ def main() -> int:
                                 getattr(cfg, "workpiece_frame_offset", None),
                             )
                             if _meas_b is not None:
-                                from pipeline.grasp_and_transit import publish_static_workpiece_collision
+                                from pipeline.grasp_and_transit import (
+                                    compute_l_shaped_grasp_waypoints,
+                                    publish_static_workpiece_collision,
+                                )
                                 _g_xyz_b, _g_q_b, _pre_b, _ = grip_targets()
                                 _cfg_ab = cfg.approach_motion or {}
-                                _ha_b = np.asarray(_pre_b, dtype=float).copy()
-                                _ha_b[2] = max(
-                                    float(_g_xyz_b[2]) + float(_cfg_ab.get("pre_grasp_high_offset_m", 0.36) or 0.36),
-                                    float(_cfg_ab.get("pre_grasp_min_high_z_m", 0.625) or 0.625),
-                                )
+                                _l_pts_b = compute_l_shaped_grasp_waypoints(_g_xyz_b, _g_q_b, _cfg_ab)
+                                _ha_b = _l_pts_b["high_above_xyz"]
                                 _rc_b = _cfg_ab.get("graded_speed_caps_rad_s") or [0.20, 0.10, 0.045]
                                 _sg_b = float(node.max_joint_speed_cap or 0.20)
                                 _ch_b = min(_sg_b, 0.30) if _sg_b > 0.20 + 1e-6 else min(float(_rc_b[0]) if len(_rc_b) > 0 else 0.20, _sg_b)
@@ -5357,8 +5358,10 @@ def main() -> int:
                                 _sig_b = make_target_signature({
                                     "grasp_xyz": _g_xyz_b,
                                     "grasp_quat": [float(v) for v in _g_q_b],
-                                    "pre_xyz": _pre_b,
+                                    "pre_l_xyz": _l_pts_b["pre_l_xyz"],
                                     "high_above": _ha_b,
+                                    "backoff_bottom": _l_pts_b["backoff_bottom_xyz"],
+                                    "grasp_final": _l_pts_b["grasp_final_xyz"],
                                 })
                                 prefetcher.submit(
                                     "pre_grasp_single_shot",
@@ -5367,7 +5370,7 @@ def main() -> int:
                                     lambda pl, gx=_g_xyz_b.copy(), gq=tuple(float(v) for v in _g_q_b),
                                     px=_pre_b.copy(), ha=_ha_b.copy(),
                                     ht=_ht_b.copy() if _ht_b is not None else None, hq=_hq_b,
-                                    q0=list(_q_now_b), c1=_ch_b, c2=_cm_b, c3=_cl_b: build_single_shot_pre_grasp_prefetch_plan(
+                                    q0=list(_q_now_b), c1=_ch_b, c2=_cm_b, c3=_cl_b, ac=dict(_cfg_ab): build_single_shot_pre_grasp_prefetch_plan(
                                         pl,
                                         grasp_xyz=gx,
                                         grasp_quat=gq,
@@ -5379,6 +5382,7 @@ def main() -> int:
                                         cap_high=c1,
                                         cap_mid=c2,
                                         cap_low=c3,
+                                        approach_cfg=ac,
                                     ),
                                 )
                         except Exception as _pfb_exc:  # noqa: BLE001

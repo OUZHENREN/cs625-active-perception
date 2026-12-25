@@ -231,10 +231,11 @@ def _run_unload_stage(
     #    -> pure vertical 0° descent keeping motor guard clear -> horizontal slide-in to +1.5 mm safe grasp!
     am_cfg = common.get("approach_motion") or {}
     mg_backoff_m = float(am_cfg.get("motor_guard_backoff_tool_x_m", 0.010))
+    mg_final_m = float(am_cfg.get("grasp_final_backoff_tool_x_m", 0.0015))
     hc_cfg = (common.get("safety_limits") or {}).get("high_corridor") or {}
     hc_via_xyz = [float(v) for v in hc_cfg.get("via_tcp_xyz_m", [0.76, 0.48, 0.90])]
     hc_obs_max_z = float(hc_cfg.get("obs_reroute_max_z_m", 0.98))
-    grasp_safe_pos = slot_grasp_pos + slot_grasp_rot @ np.array([0.0015, 0.0, 0.0])
+    grasp_safe_pos = slot_grasp_pos + slot_grasp_rot @ np.array([mg_final_m, 0.0, 0.0])
     grasp_backoff_pos = slot_grasp_pos + slot_grasp_rot @ np.array([mg_backoff_m, 0.0, 0.0])
     slot_above_upright = grasp_backoff_pos + np.array([0.0, 0.0, 0.30])
     _, d1 = _step_joint_move_with_cb(
@@ -597,6 +598,7 @@ def run_full_thesis_pipeline(
         # Stage 2: Motor-Guard-Safe Top-Down Grasp (unified common.yaml backoff + high_corridor!)
         am_cfg = common.get("approach_motion") or {}
         mg_backoff_m = float(am_cfg.get("motor_guard_backoff_tool_x_m", 0.010))
+        mg_final_m = float(am_cfg.get("grasp_final_backoff_tool_x_m", 0.0015))
         hc_cfg = (common.get("safety_limits") or {}).get("high_corridor") or {}
         hc_lift_z = float(hc_cfg.get("lift_min_tcp_z_m", 0.60))
         hc_lift_mm = float(hc_cfg.get("lift_min_clear_mm", 280.0))
@@ -612,9 +614,9 @@ def run_full_thesis_pipeline(
         grasp_raw_pos, grasp_rot = T_w_grasp[:3, 3], T_w_grasp[:3, :3]
 
         # Tool +X points AWAY from workpiece front plate (+mg_backoff_m keeps motor guard >= 10.9 mm clear during descent;
-        # +1.5 mm at grasp keeps motor guard >= 2.4 mm clear while centering 24 mm tongue inside the D-handle eye!).
+        # +mg_final_m at grasp keeps motor guard >= 2.35 mm clear while centering 24 mm tongue inside the D-handle eye!).
         grasp_backoff_pos = grasp_raw_pos + grasp_rot @ np.array([mg_backoff_m, 0.0, 0.0])
-        grasp_pos = grasp_raw_pos + grasp_rot @ np.array([0.0015, 0.0, 0.0])
+        grasp_pos = grasp_raw_pos + grasp_rot @ np.array([mg_final_m, 0.0, 0.0])
 
         # High clearance point strictly ABOVE the backed-off descent column
         high_clear_z = max(float(grasp_backoff_pos[2]) + 0.24, 0.72)

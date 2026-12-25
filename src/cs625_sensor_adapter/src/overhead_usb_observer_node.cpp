@@ -873,7 +873,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       double& out_tilt,
       double& out_iou,
       double& out_edge_px,
-      std::array<cv::Point2f, 8>& out_uv) {
+      std::array<cv::Point2f, 8>& out_uv,
+      bool commit_lock = true) {
     if (!has_extrinsics_ || modes_.empty()) return false;
     const double scale = 0.50;
     cv::Mat fg_small, gray_small, eq_small, edges_small, inv_edges, dist_small;
@@ -989,21 +990,23 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
     if (!track_locked_ && best_iou < 0.36) return false;
     if (track_locked_) {
-      // Smooth EMA temporal filter so the locked 3D wireframe stays rock-steady with zero jitter!
-      constexpr double kAlpha = 0.22;
-      double dyaw = best_yaw - track_yaw_;
-      while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
-      while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
-      track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_x;
-      track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_y;
-      track_yaw_ = track_yaw_ + kAlpha * dyaw;
-      track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_tilt;
-      std::vector<cv::Point> hull_s;
-      project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
-                       track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_uv, hull_s, &stl_outline_verts_);
-      best_mi = track_mode_idx_;
-      best_x = track_x_; best_y = track_y_; best_yaw = track_yaw_; best_tilt = track_tilt_;
-    } else {
+      if (commit_lock) {
+        // Smooth EMA temporal filter so the locked 3D wireframe stays rock-steady with zero jitter!
+        constexpr double kAlpha = 0.22;
+        double dyaw = best_yaw - track_yaw_;
+        while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
+        while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
+        track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_x;
+        track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_y;
+        track_yaw_ = track_yaw_ + kAlpha * dyaw;
+        track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_tilt;
+        std::vector<cv::Point> hull_s;
+        project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
+                         track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_uv, hull_s, &stl_outline_verts_);
+        best_mi = track_mode_idx_;
+        best_x = track_x_; best_y = track_y_; best_yaw = track_yaw_; best_tilt = track_tilt_;
+      }
+    } else if (commit_lock) {
       track_locked_ = true;
       lost_lock_frames_ = 0;
       track_mode_idx_ = best_mi;
@@ -1096,19 +1099,19 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     if (!has_extrinsics_ || (!table_poly_uv_.empty() && poly_img_cols_ == cols && poly_img_rows_ == rows)) return;
     poly_img_cols_ = cols;
     poly_img_rows_ = rows;
-    // 1. Wooden workpiece table right 3/4 active volume (synced with config/tasks/common.yaml)
-    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.50, 0.41, 1.50, table_z_, table_z_ + 0.50, cols, rows);
-    // 2. Slot table volume
-    slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.48, cols, rows);
-    // 3. Robot base table rear silver counterweight exclusion zone (common.yaml:counterweight_aabb_m, ~8 cm height)
-    counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.10, 0.36, 0.12, 0.43, 0.00, 0.095, cols, rows);
+    // 1. Wooden workpiece table right 3/4 active volume (synced with config/tasks/common.yaml; physical right edge X=1.45m)
+    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.41, 1.46, table_z_, table_z_ + 0.46, cols, rows);
+    // 2. Slot table tight surface footprint (keeps chairs/floor out of white-balance ROI)
+    slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.05, cols, rows);
+    // 3. Robot base table rear silver+blue counterweight exclusion zone (measured top rim reaches Y=0.487 m at Z=0.085 m)
+    counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.15, 0.32, 0.08, 0.495, 0.00, 0.095, cols, rows);
     // 4. Strict inter-table air corridor ROI (disjoint from workpiece table interior & floor reflections!)
     corridor_poly_uv_ = project_aabb_to_poly_uv(0.48, 1.06, 0.14, 0.42, 0.02, 0.48, cols, rows);
   }
 
   void draw_overlay(cv::Mat& vis, bool locked, const std::array<cv::Point2f, 8>& uv,
                     const std::string& mode_name, double iou, double edge_px, double live_fps,
-                    bool obs_det = false) const {
+                    bool obs_det = false, bool bg_tinted = false) const {
     // 1. Draw projected 3-table & strict corridor ROI boundaries (subtle guides)
     if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
       cv::polylines(vis, table_poly_uv_, true, cv::Scalar(120, 190, 90), 1, cv::LINE_AA);
@@ -1183,8 +1186,10 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     hud << std::fixed << std::setprecision(1)
         << (locked ? ("LOCK [" + mode_name + "]") : "SEARCHING")
         << " | IoU " << (iou * 100.0) << "% | Edge " << edge_px << " px | LK "
-        << last_flow_pts_ << " pts | " << live_fps << " FPS";
-    cv::rectangle(vis, cv::Point(8, 8), cv::Point(std::min(vis.cols - 8, 560), 34), cv::Scalar(15, 23, 42), -1);
+        << last_flow_pts_ << " pts | " << live_fps << " FPS"
+        << (bg_tinted ? " | BG_TINT" : "");
+    cv::rectangle(vis, cv::Point(8, 8), cv::Point(std::min(vis.cols - 8, bg_tinted ? 660 : 560), 34),
+                  cv::Scalar(15, 23, 42), -1);
     cv::putText(vis, hud.str(), cv::Point(14, 26), cv::FONT_HERSHEY_SIMPLEX, 0.52,
                 locked ? cv::Scalar(248, 224, 56) : cv::Scalar(148, 163, 184), 1, cv::LINE_AA);
   }
@@ -1235,6 +1240,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
       std::array<cv::Point2f, 8> box_uv{};
       bool ok_3d = false;
+      bool bg_tinted = false;
       cv::Mat fg;
       if (bg_bgr_.empty() || bg_bgr_.size() != bgr_blur.size()) {
         // Wait >= 35 frames (~1.0 s) on cold camera boot before saving background so USB AWB/AE settles
@@ -1279,37 +1285,56 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         };
         double bg_cast_ratio = 1.0;
         const cv::Mat bg_norm = wb_neutralize(bg_bgr_, &bg_cast_ratio);
-        cv::Mat bgr_norm = wb_neutralize(bgr_blur, nullptr);
-        // Match overall luminance inside wb_roi
-        cv::Mat bg_ng, cu_ng;
-        cv::cvtColor(bg_norm, bg_ng, cv::COLOR_BGR2GRAY);
-        cv::cvtColor(bgr_norm, cu_ng, cv::COLOR_BGR2GRAY);
-        const double l_bg = wb_roi.empty() ? cv::mean(bg_ng)[0] : cv::mean(bg_ng, wb_roi)[0];
-        const double l_cu = wb_roi.empty() ? cv::mean(cu_ng)[0] : cv::mean(cu_ng, wb_roi)[0];
-        bgr_norm.convertTo(bgr_norm, CV_8U, std::clamp(l_bg / std::max(l_cu, 5.0), 0.50, 2.00));
+        bg_tinted = (bg_cast_ratio > 1.80);
 
-        cv::Mat diff_bgr, ch[3], diff_max;
-        cv::absdiff(bgr_norm, bg_norm, diff_bgr);
-        cv::split(diff_bgr, ch);
-        cv::max(ch[0], ch[1], diff_max);
-        cv::max(diff_max, ch[2], diff_max);
-
-        // Lab chroma boost when background itself has clean WB (cast_ratio <= 1.35);
-        // under severe legacy green-cast bg, neutralized BGR max-diff stays rock-steady with zero false triggers.
         cv::Mat combined_diff;
-        if (bg_cast_ratio <= 1.35) {
-          cv::Mat bg_nlab, cur_lab, diff_lab, lch[3], chroma_diff;
-          cv::cvtColor(bg_norm, bg_nlab, cv::COLOR_BGR2Lab);
-          cv::cvtColor(bgr_norm, cur_lab, cv::COLOR_BGR2Lab);
-          cv::absdiff(cur_lab, bg_nlab, diff_lab);
-          cv::split(diff_lab, lch);
-          cv::addWeighted(lch[1], 1.1, lch[2], 1.1, 0.0, chroma_diff);
-          cv::max(diff_max, chroma_diff, combined_diff);
+        if (bg_tinted) {
+          // Severely channel-crushed legacy background (e.g., Dec 24 cold-boot neon-green bg B=23, G=148):
+          // 3-channel gray-world gain clamping explodes on the crushed channel; fall back cleanly to the
+          // well-exposed dominant channel luminance-matched inside wb_roi until clean bg is recaptured.
+          const cv::Scalar mb = wb_roi.empty() ? cv::mean(bg_bgr_) : cv::mean(bg_bgr_, wb_roi);
+          const cv::Scalar mc = wb_roi.empty() ? cv::mean(bgr_blur) : cv::mean(bgr_blur, wb_roi);
+          int dom_c = 1;
+          if (mb[0] >= mb[1] && mb[0] >= mb[2]) dom_c = 0;
+          else if (mb[2] >= mb[0] && mb[2] >= mb[1]) dom_c = 2;
+          cv::Mat bg_ch[3], cur_ch[3], bg_dom_norm;
+          cv::split(bg_bgr_, bg_ch);
+          cv::split(bgr_blur, cur_ch);
+          const double scale_dom = std::clamp(mc[dom_c] / std::max(mb[dom_c], 5.0), 0.40, 2.50);
+          bg_ch[dom_c].convertTo(bg_dom_norm, CV_8U, scale_dom);
+          cv::absdiff(cur_ch[dom_c], bg_dom_norm, combined_diff);
         } else {
-          combined_diff = diff_max;
+          cv::Mat bgr_norm = wb_neutralize(bgr_blur, nullptr);
+          // Match overall luminance inside wb_roi
+          cv::Mat bg_ng, cu_ng;
+          cv::cvtColor(bg_norm, bg_ng, cv::COLOR_BGR2GRAY);
+          cv::cvtColor(bgr_norm, cu_ng, cv::COLOR_BGR2GRAY);
+          const double l_bg = wb_roi.empty() ? cv::mean(bg_ng)[0] : cv::mean(bg_ng, wb_roi)[0];
+          const double l_cu = wb_roi.empty() ? cv::mean(cu_ng)[0] : cv::mean(cu_ng, wb_roi)[0];
+          bgr_norm.convertTo(bgr_norm, CV_8U, std::clamp(l_bg / std::max(l_cu, 5.0), 0.50, 2.00));
+
+          cv::Mat diff_bgr, ch[3], diff_max;
+          cv::absdiff(bgr_norm, bg_norm, diff_bgr);
+          cv::split(diff_bgr, ch);
+          cv::max(ch[0], ch[1], diff_max);
+          cv::max(diff_max, ch[2], diff_max);
+
+          // Lab chroma boost when background itself has clean WB (cast_ratio <= 1.35)
+          if (bg_cast_ratio <= 1.35) {
+            cv::Mat bg_nlab, cur_lab, diff_lab, lch[3], chroma_diff;
+            cv::cvtColor(bg_norm, bg_nlab, cv::COLOR_BGR2Lab);
+            cv::cvtColor(bgr_norm, cur_lab, cv::COLOR_BGR2Lab);
+            cv::absdiff(cur_lab, bg_nlab, diff_lab);
+            cv::split(diff_lab, lch);
+            cv::addWeighted(lch[1], 1.1, lch[2], 1.1, 0.0, chroma_diff);
+            cv::max(diff_max, chroma_diff, combined_diff);
+          } else {
+            combined_diff = diff_max;
+          }
         }
 
-        cv::threshold(combined_diff, fg, std::min(diff_thresh_, 28.0), 255, cv::THRESH_BINARY);
+        const double eff_thresh = bg_tinted ? std::min(diff_thresh_, 24.0) : std::min(diff_thresh_, 28.0);
+        cv::threshold(combined_diff, fg, eff_thresh, 255, cv::THRESH_BINARY);
         cv::Mat k_open = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
         cv::Mat k_close = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(13, 13));
         cv::morphologyEx(fg, fg, cv::MORPH_OPEN, k_open);
@@ -1342,7 +1367,13 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         cv::findContours(wp_mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
         std::sort(contours.begin(), contours.end(),
                   [](const auto& a, const auto& b) { return cv::contourArea(a) > cv::contourArea(b); });
-        const size_t max_cands = std::min<size_t>(contours.size(), 3);
+        const size_t max_cands = std::min<size_t>(contours.size(), 5);
+        double best_cand_score = -1e9;
+        int best_mi = 0;
+        double best_ex = 0.0, best_ey = 0.0, best_eyaw = 0.0, best_etilt = 0.0;
+        double best_ciou = 0.0, best_cedge = 25.0;
+        std::array<cv::Point2f, 8> best_cuv{};
+        std::vector<cv::Point> best_hull;
         for (size_t ci = 0; ci < max_cands; ++ci) {
           if (cv::contourArea(contours[ci]) < 1200.0) break;
           cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
@@ -1358,19 +1389,49 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
           double c_iou = 0.0, c_edge = 25.0;
           std::array<cv::Point2f, 8> c_uv{};
-          bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
-                                             mode_idx, est_x, est_y, est_yaw, est_tilt,
-                                             c_iou, c_edge, c_uv);
-          if (c_ok && est_x >= -0.35 && est_x <= 1.45 && est_y >= 0.38 && est_y <= 1.48) {
-            ok_3d = true;
-            last_wp_iou = c_iou;
-            last_edge_px = c_edge;
-            box_uv = c_uv;
-            active_mode = modes_[static_cast<size_t>(mode_idx)].name;
-            locked_wp_hull = std::move(cand_hull);
-            publish_coarse_6dof(modes_[static_cast<size_t>(mode_idx)], est_x, est_y, est_yaw, est_tilt);
-            break;
+          const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
+                                                   mode_idx, est_x, est_y, est_yaw, est_tilt,
+                                                   c_iou, c_edge, c_uv, /*commit_lock=*/false);
+          if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.38 && est_y <= 1.42) {
+            const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
+            if (sc > best_cand_score) {
+              best_cand_score = sc;
+              best_mi = mode_idx;
+              best_ex = est_x; best_ey = est_y; best_eyaw = est_yaw; best_etilt = est_tilt;
+              best_ciou = c_iou; best_cedge = c_edge;
+              best_cuv = c_uv;
+              best_hull = std::move(cand_hull);
+            }
           }
+        }
+        if (best_cand_score > -1e8) {
+          if (track_locked_) {
+            constexpr double kAlpha = 0.22;
+            double dyaw = best_eyaw - track_yaw_;
+            while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
+            while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
+            track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_ex;
+            track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_ey;
+            track_yaw_ = track_yaw_ + kAlpha * dyaw;
+            track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_etilt;
+            std::vector<cv::Point> hull_s;
+            project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
+                             track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_cuv, hull_s, &stl_outline_verts_);
+            best_mi = track_mode_idx_;
+            best_ex = track_x_; best_ey = track_y_; best_eyaw = track_yaw_; best_etilt = track_tilt_;
+          } else {
+            track_locked_ = true;
+            lost_lock_frames_ = 0;
+            track_mode_idx_ = best_mi;
+            track_x_ = best_ex; track_y_ = best_ey; track_yaw_ = best_eyaw; track_tilt_ = best_etilt;
+          }
+          ok_3d = true;
+          last_wp_iou = best_ciou;
+          last_edge_px = best_cedge;
+          box_uv = best_cuv;
+          active_mode = modes_[static_cast<size_t>(best_mi)].name;
+          locked_wp_hull = std::move(best_hull);
+          publish_coarse_6dof(modes_[static_cast<size_t>(best_mi)], best_ex, best_ey, best_eyaw, best_etilt);
         }
 
         // 2. Dynamic corridor obstacle check STRICTLY inside 3D-projected inter-table air corridor
@@ -1424,7 +1485,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         publish_bgr(image_pub_, frame);
         publish_compressed_jpeg(image_jpg_pub_, frame);
         cv::Mat overlay = frame.clone();
-        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load(), obstacle_detected);
+        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load(), obstacle_detected, bg_tinted);
         publish_bgr(overlay_pub_, overlay);
         publish_compressed_jpeg(overlay_jpg_pub_, overlay);
       }

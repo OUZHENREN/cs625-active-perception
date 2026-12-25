@@ -162,6 +162,44 @@ def query_corridor_obstacle_z(node: Any, timeout_s: float = 0.15) -> float:
         return 0.0
 
 
+def compute_l_shaped_grasp_waypoints(
+    grasp_xyz: np.ndarray,
+    grasp_quat: tuple[float, float, float, float],
+    approach_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """真机/预规划/3D预演唯一权威 L 型防擦碰入把航点计算（与 MuJoCo 闭环同构）。
+
+    消除旧版从 pre_grasp(+150 mm Z, -10 mm world Y) 到 grasp(dx=0) 斜线直落的两大擦碰源：
+      1. 去掉 `-2.08 mm` 工具系 Y 斜向分量，全程在工具 `Y=0` 对正扶手中心；
+      2. 在工具 `+X = +motor_guard_backoff_tool_x_m`（默认 `+10 mm`）退让线上纯竖直下降到抓取高度
+         （过扶手上拱全程电机保护座余量 `≥ +7.0 mm`），再以 `blend_r=0.0` 纯水平慢速滑入
+         `+grasp_final_backoff_tool_x_m`（默认 `+1.5 mm`，最终保护座余量由 `0.85 → 2.35 mm`）。
+    """
+    cfg_a = approach_cfg or {}
+    high_offset_m = float(cfg_a.get("pre_grasp_high_offset_m", 0.36) or 0.36)
+    min_high_z_m = float(cfg_a.get("pre_grasp_min_high_z_m", 0.625) or 0.625)
+    backoff_m = float(cfg_a.get("motor_guard_backoff_tool_x_m", 0.010) or 0.010)
+    final_backoff_m = float(cfg_a.get("grasp_final_backoff_tool_x_m", 0.0015))
+    slide_vel = float(cfg_a.get("grasp_slide_velocity", 0.025) or 0.025)
+
+    g_xyz = np.asarray(grasp_xyz, dtype=float).reshape(3)
+    R_g = R.from_quat(np.asarray(grasp_quat, dtype=float).reshape(4)).as_matrix()
+    pre_l_xyz = g_xyz + R_g @ np.array([backoff_m, 0.0, -0.150], dtype=float)
+    high_above_xyz = pre_l_xyz.copy()
+    high_above_xyz[2] = max(float(g_xyz[2]) + high_offset_m, min_high_z_m)
+    backoff_bottom_xyz = g_xyz + R_g @ np.array([backoff_m, 0.0, 0.0], dtype=float)
+    grasp_final_xyz = g_xyz + R_g @ np.array([final_backoff_m, 0.0, 0.0], dtype=float)
+    return {
+        "high_above_xyz": high_above_xyz,
+        "pre_l_xyz": pre_l_xyz,
+        "backoff_bottom_xyz": backoff_bottom_xyz,
+        "grasp_final_xyz": grasp_final_xyz,
+        "backoff_m": backoff_m,
+        "final_backoff_m": final_backoff_m,
+        "slide_vel": slide_vel,
+    }
+
+
 def plan_and_execute_single_shot_pre_grasp(
     node: Any,
     *,
@@ -178,16 +216,23 @@ def plan_and_execute_single_shot_pre_grasp(
     plan_only: bool = False,
     prefetched_plan: dict[str, Any] | None = None,
 ) -> tuple[bool, bool, str]:
-    """单条 C++17 分段限速连续 `pre_grasp → grasp`（零段间刹停 + 静态工件防侧扫）。
+    """单条 C++17 分段限速 L 型防擦碰 `pre_grasp → grasp`（零斜扫 + 全程保护座 ≥2.35 mm）。
 
     返回 `(attempted_cpp, ok, detail)`:
-      - 段 1（空域移至工件正上方 `Z >= max(grasp_z + 0.36, 0.625)`）：上限 `0.28 rad/s`，启用 MoveIt + C++17 工件碰撞包络；
-      - 段 2（垂直下降至 `pre_xyz` `+150 mm` 含 `-10 mm` 保护座偏置）：平滑减速至 `0.10 rad/s`；
-      - 段 3（最终垂直落入 `grasp_xyz`）：平滑减速至 `0.045 rad/s`，段 2/3 连接处 `blend_r=0.0` 保严格竖直直线。
+      - 段 1（空域移至 `+10 mm` 退让线正上方 `Z >= max(grasp_z + 0.36, 0.625)`）：上限 `0.20 rad/s`（空载切档可至 `0.30`），启用 MoveIt + C++17 工件静碰包络；
+      - 段 2（沿 `+10 mm` 退让线快速纯竖直降至 `+150 mm` 预抓口）：平滑减速至 `0.10 rad/s`；
+      - 段 3（沿 `+10 mm` 退让线慢速纯竖直降至抓取高度，全程保护座余量 `≥7.0 mm`）：`0.045 rad/s`，`blend_r=0.0`；
+      - 段 4（纯水平滑入 `+1.5 mm` 最终安全抓位，保护座余量 `≥2.35 mm`）：`0.035 rad/s`，`blend_r=0.0`（锐直角零切角）。
     """
+    _ = pre_xyz  # 统一改由 compute_l_shaped_grasp_waypoints 从 grasp_xyz 严格按工具 +X 派生，消除 -2.08 mm 斜偏
     cfg_a = approach_cfg or {}
-    high_offset_m = float(cfg_a.get("pre_grasp_high_offset_m", 0.36) or 0.36)
-    min_high_z_m = float(cfg_a.get("pre_grasp_min_high_z_m", 0.625) or 0.625)
+    l_pts = compute_l_shaped_grasp_waypoints(grasp_xyz, grasp_quat, cfg_a)
+    high_above = l_pts["high_above_xyz"]
+    pre_l_xyz = l_pts["pre_l_xyz"]
+    backoff_bottom_xyz = l_pts["backoff_bottom_xyz"]
+    grasp_final_xyz = l_pts["grasp_final_xyz"]
+    slide_vel = float(l_pts["slide_vel"])
+
     raw_caps = cfg_a.get("graded_speed_caps_rad_s") or [0.20, 0.10, 0.045]
     cap_high = float(raw_caps[0]) if len(raw_caps) > 0 else 0.20
     cap_mid = float(raw_caps[1]) if len(raw_caps) > 1 else 0.10
@@ -200,11 +245,9 @@ def plan_and_execute_single_shot_pre_grasp(
         cap_high = min(cap_high, spd_global)
     cap_mid = min(cap_mid, spd_global)
     cap_low = min(cap_low, spd_global)
+    cap_slide = min(cap_low, 0.035)
 
-    high_above = np.asarray(pre_xyz, dtype=float).copy()
-    high_above[2] = max(float(grasp_xyz[2]) + high_offset_m, min_high_z_m)
-
-    # 若命中后台并行预规划（在 observe:slot_fine 测量静止期已带静碰体完成 MoveIt 规划），直入执行省 5–7 s
+    # 若命中后台并行预规划（在 observe:slot_fine 测量静止期已带静碰体完成 L 型 MoveIt 规划），直入执行省 5–7 s
     if not plan_only and prefetched_plan and prefetched_plan.get("segs"):
         obs_aabbs = build_static_workpiece_aabb_list(measured_pose_4x4, margin_m=0.012)
         mark_exec_fn()
@@ -265,28 +308,39 @@ def plan_and_execute_single_shot_pre_grasp(
             publish_static_workpiece_collision(node, None, remove=True)
             injected_static = False
 
-        p_mid = node.plan_cartesian(pre_xyz, grasp_quat, 0.06, p_high[-1]["q"], avoid_collisions=False)
-        p_low = node.plan_cartesian(grasp_xyz, grasp_quat, 0.035, p_mid[-1]["q"], avoid_collisions=False) if p_mid else None
-        if not (p_mid and p_low):
-            return False, False, "vertical_descent_plan_failed"
+        p_mid = node.plan_cartesian(pre_l_xyz, grasp_quat, 0.06, p_high[-1]["q"], avoid_collisions=False)
+        p_vert = node.plan_cartesian(backoff_bottom_xyz, grasp_quat, 0.035, p_mid[-1]["q"], avoid_collisions=False) if p_mid else None
+        p_slide = node.plan_cartesian(grasp_final_xyz, grasp_quat, slide_vel, p_vert[-1]["q"], avoid_collisions=False) if p_vert else None
+        if not (p_mid and p_vert and p_slide):
+            return False, False, "l_shaped_descent_plan_failed"
 
         segs.append([[float(v) for v in pt["q"][:6]] for pt in p_mid])
         seg_caps.append(cap_mid)
-        blend_radii.append(0.035)  # 高空到位 → 垂直下降平滑过渡，不硬刹停
+        blend_radii.append(0.035)  # 高空到位 → 退让线竖直下降平滑过渡
 
-        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_low])
+        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_vert])
         seg_caps.append(cap_low)
-        blend_radii.append(0.0)    # 预抓取 → 最终入把严格直线零偏角
+        blend_radii.append(0.0)    # 退让线纯竖直下降零切角
+
+        segs.append([[float(v) for v in pt["q"][:6]] for pt in p_slide])
+        seg_caps.append(cap_slide)
+        blend_radii.append(0.0)    # 底部直角转纯水平慢滑入（绝不提前斜切进工件大面！）
 
         if plan_only:
-            # 同构 3D 预演：按与真机完全一致的高位入口与三段垂直落入记录轨迹，不触碰真机
-            if len(segs) > 3:
+            # 同构 3D 预演：按与真机完全一致的高位入口 + L 型纯竖直退让下降 + 水平滑入记录轨迹，不触碰真机
+            if len(segs) > 4:
                 node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[0])], phase="pre_grasp", safety_profile="loaded")
             node.advance_sim(p_high, phase="pre_grasp", safety_profile="loaded")
             node.advance_sim(p_mid, phase="pre_grasp", safety_profile="loaded")
             node.record_plan_gripper_transition("gripper_init", getattr(node, "_plan_gripper_span_mm", 240.0), 240.0, carrying_after=False, duration_s=0.4)
-            node.advance_sim(p_low, phase="grasp", safety_profile="loaded")
-            return True, True, f"plan-only 同构高位单条抓取 (Z>={high_above[2]:.3f}m, 静态工件防扫, 3段={len(p_high)}+{len(p_mid)}+{len(p_low)}点)"
+            node.advance_sim(p_vert, phase="grasp", safety_profile="loaded")
+            node.advance_sim(p_slide, phase="grasp", safety_profile="loaded")
+            return (
+                True,
+                True,
+                f"plan-only 同构高位 L 型抓取 (Z>={high_above[2]:.3f}m, +{l_pts['backoff_m']*1e3:.0f}mm竖降→+{l_pts['final_backoff_m']*1e3:.1f}mm滑入, "
+                f"4段={len(p_high)}+{len(p_mid)}+{len(p_vert)}+{len(p_slide)}点)",
+            )
 
         obs_aabbs = build_static_workpiece_aabb_list(measured_pose_4x4, margin_m=0.012)
         mark_exec_fn()
@@ -300,7 +354,7 @@ def plan_and_execute_single_shot_pre_grasp(
             carrying=False,
             safety_profile="loaded",
             contact_guard=False,
-            skip_collision_check=False,  # Trap-C 修复：高空段全程由 MoveIt+C++17 校验，仅垂直入把段放行
+            skip_collision_check=False,  # Trap-C 修复：高空段全程由 MoveIt+C++17 校验，仅退让线垂直/水平入把段放行
             skip_collision_from_seg=high_seg_idx + 1,
             junction_blend_radii=blend_radii,
             max_accel_rad_s2=0.35,

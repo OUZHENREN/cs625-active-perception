@@ -488,16 +488,29 @@ def build_single_shot_pre_grasp_prefetch_plan(
     cap_high: float,
     cap_mid: float,
     cap_low: float,
+    approach_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
+    """复用 grasp_and_transit.compute_l_shaped_grasp_waypoints 唯一权威 L 型防擦碰入把路径。"""
+    from pipeline.grasp_and_transit import compute_l_shaped_grasp_waypoints
+
+    _ = (pre_xyz, high_above)
+    l_pts = compute_l_shaped_grasp_waypoints(grasp_xyz, grasp_quat, approach_cfg)
+    ha_xyz = l_pts["high_above_xyz"]
+    pre_l_xyz = l_pts["pre_l_xyz"]
+    backoff_bottom_xyz = l_pts["backoff_bottom_xyz"]
+    grasp_final_xyz = l_pts["grasp_final_xyz"]
+    slide_vel = float(l_pts["slide_vel"])
+    cap_slide = min(float(cap_low), 0.035)
+
     segs: list[list[list[float]]] = []
     seg_caps: list[float] = []
     blend_radii: list[float] = []
     q_after_clear = [float(v) for v in start_q[:6]]
 
     if here_tcp is not None:
-        horiz_gap = float(np.hypot(high_above[0] - here_tcp[0], high_above[1] - here_tcp[1]))
+        horiz_gap = float(np.hypot(ha_xyz[0] - here_tcp[0], ha_xyz[1] - here_tcp[1]))
         if float(here_tcp[2]) < 0.60 and horiz_gap > 0.06:
-            lift_pt = np.array([float(here_tcp[0]), float(here_tcp[1]), max(float(high_above[2]) + 0.02, 0.65)], dtype=float)
+            lift_pt = np.array([float(here_tcp[0]), float(here_tcp[1]), max(float(ha_xyz[2]) + 0.02, 0.65)], dtype=float)
             lift_ori = here_quat if here_quat is not None else grasp_quat
             p_lift = planner.plan_cartesian(lift_pt, lift_ori, 0.05, q_after_clear, avoid_collisions=False)
             if p_lift:
@@ -507,24 +520,29 @@ def build_single_shot_pre_grasp_prefetch_plan(
                 q_after_clear = [float(v) for v in p_lift[-1]["q"][:6]]
 
     high_seg_idx = len(segs)
-    g_high = _call_ik(planner, high_above, grasp_quat, q_after_clear, "unloaded_observe")
+    g_high = _call_ik(planner, ha_xyz, grasp_quat, q_after_clear, "unloaded_observe")
     p_high = planner.plan_joint(g_high, 0.25, q_after_clear) if g_high else None
     if not p_high:
         return None
     segs.append([[float(v) for v in pt["q"][:6]] for pt in p_high])
     seg_caps.append(cap_high)
 
-    p_mid = planner.plan_cartesian(pre_xyz, grasp_quat, 0.06, p_high[-1]["q"], avoid_collisions=False)
-    p_low = planner.plan_cartesian(grasp_xyz, grasp_quat, 0.035, p_mid[-1]["q"], avoid_collisions=False) if p_mid else None
-    if not (p_mid and p_low):
+    p_mid = planner.plan_cartesian(pre_l_xyz, grasp_quat, 0.06, p_high[-1]["q"], avoid_collisions=False)
+    p_vert = planner.plan_cartesian(backoff_bottom_xyz, grasp_quat, 0.035, p_mid[-1]["q"], avoid_collisions=False) if p_mid else None
+    p_slide = planner.plan_cartesian(grasp_final_xyz, grasp_quat, slide_vel, p_vert[-1]["q"], avoid_collisions=False) if p_vert else None
+    if not (p_mid and p_vert and p_slide):
         return None
 
     segs.append([[float(v) for v in pt["q"][:6]] for pt in p_mid])
     seg_caps.append(cap_mid)
     blend_radii.append(0.035)
 
-    segs.append([[float(v) for v in pt["q"][:6]] for pt in p_low])
+    segs.append([[float(v) for v in pt["q"][:6]] for pt in p_vert])
     seg_caps.append(cap_low)
+    blend_radii.append(0.0)
+
+    segs.append([[float(v) for v in pt["q"][:6]] for pt in p_slide])
+    seg_caps.append(cap_slide)
     blend_radii.append(0.0)
 
     return {

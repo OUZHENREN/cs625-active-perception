@@ -34,7 +34,9 @@ approach_motion:
   cartesian_velocity: 0.06       # 速度缩放上限（2026-12-24 效率档）
   pre_grasp_high_offset_m: 0.36  # 动态高空入口高度（grasp_z + 360 mm，避开实测工件静碰体）
   graded_speed_caps_rad_s: [0.20, 0.10, 0.045]  # C++17 单发三级平滑降速（高空 0.20→预抓 0.10→最终垂直进槽 0.045）
-  motor_guard_backoff_tool_x_m: 0.010  # 预抓取沿工具 +X 偏置 +10 mm（真机/仿真单一权威，避开电机保护座）
+  motor_guard_backoff_tool_x_m: 0.010  # L 型预抓取纯竖直下降段沿工具 +X 退让 +10 mm（真机/仿真单一权威，全程保护座余量 ≥7 mm）
+  grasp_final_backoff_tool_x_m: 0.0015  # 水平慢滑入最终抓位保留 +1.5 mm 工具 +X 余量（保护座 0.85→2.35 mm，24 mm 夹爪舌仍吃满扶手孔）
+  grasp_slide_velocity: 0.025  # L 型末段纯水平滑入速度 (m/s)
   clearance_min_mm: 8            # 点云第 20 近邻距离低于此值拒绝（抗噪声）
   clearance_k: 20                # 用第 k 近邻而不是最近点
   gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
