@@ -103,7 +103,7 @@ def solve_workpiece_nbv_cpp(
         j_min = np.ascontiguousarray([x[1] for x in lim], dtype=np.float64)
         j_max = np.ascontiguousarray([x[2] for x in lim], dtype=np.float64)
         if q_ref is None:
-            q_ref_arr = np.ascontiguousarray(np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0]), dtype=np.float64)
+            q_ref_arr = np.ascontiguousarray(np.radians([35.0, -55.0, -115.0, -70.0, 115.0, 75.0]), dtype=np.float64)
         else:
             q_ref_arr = np.ascontiguousarray(q_ref, dtype=np.float64).reshape(6)
         T_obj = np.ascontiguousarray(cur_obj_pose, dtype=np.float64).reshape(4, 4)
@@ -178,7 +178,7 @@ def solve_dynamic_slot_fine_view(
         q_ref_arr = (
             np.ascontiguousarray(q_ref, dtype=np.float64).reshape(6)
             if q_ref is not None
-            else np.ascontiguousarray(np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0]), dtype=np.float64)
+            else np.ascontiguousarray(np.radians([35.0, -55.0, -115.0, -70.0, 115.0, 75.0]), dtype=np.float64)
         )
         clr_m = float(
             (min_self_clearance_mm if min_self_clearance_mm is not None else sl.load_min_self_clearance_mm())

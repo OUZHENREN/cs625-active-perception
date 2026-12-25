@@ -118,9 +118,11 @@ class OverheadMuJoCoObserver:
 
         pts_w, _, _ = backproject_mujoco_depth(self.cell.model, self.cell.data, "overhead_usb", depth, stride=1)
 
-        # Crop to volume directly above workpiece_table (15 mm..420 mm above tabletop, excluding arm above z=0.45)
+        # Crop to active right-3/4 workpiece placement volume above workpiece_table
+        # (excludes unused leftmost 1/4 x < -0.35 m and arm above z = 0.45 m)
+        active_x_min = max(float(self.table_xy_min[0]) - 0.05, -0.35)
         m = (
-            (pts_w[:, 0] >= self.table_xy_min[0] - 0.05)
+            (pts_w[:, 0] >= active_x_min)
             & (pts_w[:, 0] <= self.table_xy_max[0] + 0.05)
             & (pts_w[:, 1] >= self.table_xy_min[1] - 0.05)
             & (pts_w[:, 1] <= self.table_xy_max[1] + 0.05)

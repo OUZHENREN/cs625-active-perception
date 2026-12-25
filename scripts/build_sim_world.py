@@ -93,11 +93,11 @@ DEFAULT_FLOOR_TOP_Z = -0.20
 #   SIM_MODULE_LIE_FLAT  : 工件改为“131 mm 厚度朝上/下”的平放姿态，底面贴桌面
 # 2026-12-19 修正：工件投影 x 到 1.094 m，而工件桌 x 只到 0.990 m → **+x 侧悬出 104 mm**，
 # 于是工件被压歪（GUI 截图）。改为**只往 +x 侧**加长（−x 侧本来还有 478 mm 余量）。
-SIM_TABLE_EXTEND_X_M = 0.155          # 保留旧名（历史/其它引用），实际见下面两项
-# 2026-12-19 所有者选 A：工件桌沿 +x 加长到 1.110 m，同时把插槽桌 −x 边裁到 1.115 m，
-# 两桌相隔 5 mm 不相接、不重叠；夹具左端会有约 105 mm 悬空（所有者已接受）。
-SIM_TABLE_EXTEND_POS_X_M = 0.125
-SIM_SLOT_TABLE_TRIM_NEG_X_M = 0.110
+# 2026-12-25：config/cell_tables.yaml 已升级为 16.48° 顶置外参反演的三桌实测真实边界
+# （木桌 2.42×1.10 m、插槽板 1.23×0.84 m、底座板 0.70×0.81 m），不再需要旧的临时延展/裁切补丁。
+SIM_TABLE_EXTEND_X_M = 0.0
+SIM_TABLE_EXTEND_POS_X_M = 0.0
+SIM_SLOT_TABLE_TRIM_NEG_X_M = 0.0
 SIM_TABLE_EXTEND_NEG_X_M = 0.0
 SIM_MODULE_TABLE_MARGIN_M = 0.020      # 工件投影到桌沿的最小余量
 # 2026-12-19 所有者澄清：工件应**竖直**摆放（保持实测 CAD 姿态），
@@ -451,11 +451,18 @@ def load_measurements(
         with cell_tables_path.open(encoding="utf-8") as handle:
             overrides = (yaml.safe_load(handle) or {}).get("cell_tables") or {}
         for name, override in overrides.items():
-            if name not in tables:
-                continue
-            tables[name]["xy_min"] = [float(v) for v in override["xy_min"]]
-            tables[name]["xy_max"] = [float(v) for v in override["xy_max"]]
-            tables[name]["xy_source"] = "config/cell_tables.yaml（近似测绘边界）"
+            if name in tables:
+                tables[name]["xy_min"] = [float(v) for v in override["xy_min"]]
+                tables[name]["xy_max"] = [float(v) for v in override["xy_max"]]
+                tables[name]["xy_source"] = "config/cell_tables.yaml（16.48°顶置标定反演实测边界）"
+        if "robot_base_table" in overrides:
+            rb_ov = overrides["robot_base_table"]
+            tables["robot_base_table"] = {
+                "z": 0.0,
+                "xy_min": [float(v) for v in rb_ov["xy_min"]],
+                "xy_max": [float(v) for v in rb_ov["xy_max"]],
+                "xy_source": "config/cell_tables.yaml（16.48°顶置标定反演实测边界）",
+            }
         # 覆盖的目的就是消除重叠；覆盖之后仍然重叠说明这份近似数据本身是错的，
         # 与其生成一个物理上不可能的世界，不如在这里就停下来。
         w, s = tables["workpiece_table"], tables["slot_table"]
@@ -548,21 +555,22 @@ def plan_scene(
     }
 
     # --- 机械臂底座桌 -------------------------------------------------------
-    #
-    # base_link 的安装面在 z=0，而地面顶面在 floor_top_z（默认 -0.20），所以机械臂
-    # 原本是"悬空"的：没有东西托住基座，画面上一眼就能看出不对。这里补一张底座桌。
-    #
-    # 尺寸不是实测值（真机那里就是安装支撑，不影响任何任务位姿），由生成器自己定：
-    # 边长 0.58 m —— 比 0.60 略小，取这个数是为了和工件桌的 x_min=0.30 留出 10 mm 缝，
-    # 保证与两张桌子都不重叠（两张桌子的顶面都在 z=0 以下，底座桌顶面正好在 z=0）。
-    base_side = 0.58
+    # 2026-12-25：优先读取 config/cell_tables.yaml 的 16.48° 顶置实测底座光学面包板边界
+    # （默认 [-0.36, -0.42] → [+0.34, +0.39]，0.70×0.81 m），顶面严格保持 base_link 安装面 z=0.0。
+    rb_meas = measurements["tables"].get("robot_base_table")
+    if rb_meas and rb_meas.get("xy_min") and rb_meas.get("xy_max"):
+        rb_min = [float(v) for v in rb_meas["xy_min"]]
+        rb_max = [float(v) for v in rb_meas["xy_max"]]
+    else:
+        rb_min = [-0.36, -0.42]
+        rb_max = [0.34, 0.39]
     tables["robot_base_table"] = {
-        "xy_min": [-0.5 * base_side, -0.5 * base_side],
-        "xy_max": [0.5 * base_side, 0.5 * base_side],
+        "xy_min": rb_min,
+        "xy_max": rb_max,
         "top_z": 0.0,                       # = base_link 安装面
         "bottom_z": float(floor_top_z),
-        "centre": [0.0, 0.0, 0.5 * float(floor_top_z)],
-        "size": [base_side, base_side, 0.0 - float(floor_top_z)],
+        "centre": [0.5 * (rb_min[0] + rb_max[0]), 0.5 * (rb_min[1] + rb_max[1]), 0.5 * float(floor_top_z)],
+        "size": [rb_max[0] - rb_min[0], rb_max[1] - rb_min[1], 0.0 - float(floor_top_z)],
     }
 
     # --- 夹具：模型 origin 直接对齐 slot_origin（RVS 标定语义） -------------
@@ -954,6 +962,7 @@ def build_world_sdf(plan: dict, measurements: dict) -> str:
     module = plan["module"]
     workpiece_table = tables["workpiece_table"]
     slot_table = tables["slot_table"]
+    robot_base_table = tables["robot_base_table"]
     base_table = tables["robot_base_table"]
     module_bottom = module["bbox_world"]["min"][2]
     module_sink = workpiece_table["top_z"] - module_bottom
@@ -1122,6 +1131,7 @@ def build_scene_yaml(plan: dict, measurements: dict, world_path) -> str:
     tables = plan["tables"]
     workpiece_table = tables["workpiece_table"]
     slot_table = tables["slot_table"]
+    robot_base_table = tables["robot_base_table"]
 
     lines = [
         "# 本文件由 scripts/build_sim_world.py 从真机实测数据生成，勿手改。",
@@ -1164,6 +1174,12 @@ def build_scene_yaml(plan: dict, measurements: dict, world_path) -> str:
         f"        xy_max: {_inline(slot_table['xy_max'])}",
         f"        box_centre: {_inline(slot_table['centre'])}",
         f"        box_size: {_inline(slot_table['size'])}",
+        "      robot_base_table:",
+        f"        top_z: {robot_base_table['top_z']:.6f}",
+        f"        xy_min: {_inline(robot_base_table['xy_min'])}",
+        f"        xy_max: {_inline(robot_base_table['xy_max'])}",
+        f"        box_centre: {_inline(robot_base_table['centre'])}",
+        f"        box_size: {_inline(robot_base_table['size'])}",
         f"    floor_top_z: {plan['floor_top_z']:.6f}",
         "",
         "    # --- 夹具（静态） -----------------------------------------------------",

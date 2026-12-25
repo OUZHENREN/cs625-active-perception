@@ -713,7 +713,7 @@
     if (!Array.isArray(poses)) return;
     state.recordedPoses = poses;
     const opts = ['<option value="default">默认离位 (+45/-35 mm, +18°)</option>']
-      .concat(poses.map((p) => `<option value="${p.id}">实拍: ${p.label}</option>`))
+      .concat(poses.map((p) => `<option value="${p.id}">${p.label}</option>`))
       .join("");
     const curVal = $("#recordedPoseSel").value || "default";
     $("#recordedPoseSel").innerHTML = opts;

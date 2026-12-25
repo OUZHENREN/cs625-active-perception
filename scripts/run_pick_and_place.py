@@ -1402,8 +1402,10 @@ class Runner(Node):
     # rejects the goal.  Using several seeds and keeping the solution closest to
     # the current state keeps the chained plan on a physically sensible branch.
     FALLBACK_SEEDS = (
+        (0.6109, -0.9599, -2.0071, -1.2217, 2.0071, 1.3090),   # standby_dual_table [35,-55,-115,-70,115,75]
         (0.7375, -1.0201, -2.5573, 0.2778, 1.6366, 1.5576),   # coarse observation pose
         (0.5597, -0.8861, -2.6480, 0.0049, 1.8827, 1.4482),   # fine observation pose
+        (1.8326, -1.6581, -2.1817, -0.8727, 1.5708, 1.8326),  # left-table grasp seed [105,-95,-125,-50,90,105]
     )
     # A solution further than this from where the arm actually is means a
     # different branch: refuse instead of planning an arm-flip.
@@ -5081,7 +5083,7 @@ def main() -> int:
                         T_ov, ov_t_cad, ov_q_cad = convert_overhead_pose_to_cad_template(ov_c_m, ov_q_raw)
                         ov_mode = _p6.classify_placement_mode(T_ov)
                         ov_c_mm = [round(float(v) * 1000.0, 1) for v in ov_c_m]
-                        if not (-0.15 <= float(ov_c_m[0]) <= 1.20 and 0.32 <= float(ov_c_m[1]) <= 1.30):
+                        if not (-0.35 <= float(ov_c_m[0]) <= 1.45 and 0.35 <= float(ov_c_m[1]) <= 1.50):
                             node.get_logger().warn(
                                 f"[{name}] 顶置 USB 报出坐标 {ov_c_mm} mm 不在工件桌范围（可能尚未录空桌背景），回退腕部 fast_6dof 粗测"
                             )

@@ -169,7 +169,7 @@ class CS625MuJoCoCell:
         j_deg = sb.get("joints_deg")
         if isinstance(j_deg, (list, tuple)) and len(j_deg) == 6:
             return np.radians([float(v) for v in j_deg])
-        return np.radians([15.0, -65.0, -110.0, -60.0, 110.0, 75.0])
+        return np.radians([35.0, -55.0, -115.0, -70.0, 115.0, 75.0])
 
     def reset(self, q_arm_rad: np.ndarray | None = None, finger_q_m: float = 0.0) -> None:
         mujoco.mj_resetData(self.model, self.data)
@@ -301,7 +301,9 @@ class CS625MuJoCoCell:
         settle_s: float = 0.05,
     ) -> tuple[bool, float]:
         q0 = self.get_arm_joints()
-        ik = solve_site_ik(self.model, pos, rot, q_init=q0, mode=mode)
+        ik = solve_site_ik(self.model, pos, rot, q_init=q0, mode="real_strict") if mode == "sim_relaxed" else solve_site_ik(self.model, pos, rot, q_init=q0, mode=mode)
+        if not ik.success and mode == "sim_relaxed":
+            ik = solve_site_ik(self.model, pos, rot, q_init=q0, mode="sim_relaxed")
         if not ik.success:
             return False, 0.0
         traj, dur = minimum_jerk_trajectory(q0, ik.q, max_joint_speed_rad_s=max_joint_speed_rad_s, dt=self.dt)

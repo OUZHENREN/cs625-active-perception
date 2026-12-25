@@ -23,7 +23,7 @@ import scene_attach_workpiece as saw  # noqa: E402
 
 def test_single_source_joint_limits_match_all_motion_scripts():
     expected_deg = sl.load_joint_limits_deg()
-    assert expected_deg["shoulder_pan_joint"] == (-110.0, 110.0)
+    assert expected_deg["shoulder_pan_joint"] == (-110.0, 150.0)
     assert expected_deg["shoulder_lift_joint"] == (-135.0, 15.0)
     assert expected_deg["elbow_joint"] == (-160.0, -45.0)
     assert expected_deg["wrist_1_joint"] == (-160.0, 160.0)

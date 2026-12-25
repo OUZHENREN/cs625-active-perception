@@ -20,8 +20,8 @@ from scipy.spatial.transform import Rotation as R
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKPIECE_CENTER_LOCAL = np.array([-0.2085, 0.0634, -0.0184], dtype=float)
-WORKPIECE_TABLE_X_BOUNDS = (-0.15, 1.20)
-WORKPIECE_TABLE_Y_BOUNDS = (0.32, 1.30)
+WORKPIECE_TABLE_X_BOUNDS = (-0.35, 1.45)
+WORKPIECE_TABLE_Y_BOUNDS = (0.35, 1.50)
 
 
 def convert_overhead_pose_to_cad_template(

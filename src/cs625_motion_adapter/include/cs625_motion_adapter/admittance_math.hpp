@@ -38,13 +38,13 @@ struct RealSafetyLimits {
       -110.0 * kDegToRad, -135.0 * kDegToRad, -160.0 * kDegToRad,
       -160.0 * kDegToRad, -120.0 * kDegToRad, -160.0 * kDegToRad};
   std::array<double, 6> joint_max_rad{
-       110.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
+       150.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
        160.0 * kDegToRad,  120.0 * kDegToRad,  160.0 * kDegToRad};
   std::array<double, 6> unloaded_observe_min_rad{
       -110.0 * kDegToRad, -135.0 * kDegToRad, -160.0 * kDegToRad,
       -165.0 * kDegToRad, -150.0 * kDegToRad, -165.0 * kDegToRad};
   std::array<double, 6> unloaded_observe_max_rad{
-       110.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
+       150.0 * kDegToRad,   15.0 * kDegToRad,  -45.0 * kDegToRad,
        165.0 * kDegToRad,  150.0 * kDegToRad,  165.0 * kDegToRad};
   double min_self_clearance_m = 0.020;     // >= 20 mm hard clearance tool0/camera/motor-guard <-> arm
   double min_table_clearance_m = 0.005;    // >= 5 mm clearance tool0/motor-guard <-> table/static workpiece

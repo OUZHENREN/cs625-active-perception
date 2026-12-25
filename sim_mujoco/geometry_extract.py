@@ -878,13 +878,18 @@ def add_cell_environment(
     common = cfgs["common"]
     rc = cfgs["real_cell"]
 
-    # 1. Three physical tables (contype=1, conaffinity=15: collides with workpiece, fingers, arm)
-    # Robot base pedestal: top z = 0.0
+    # 1. Three physical tables (all read from authoritative cs625_real_cell_scene.yaml!)
+    # Robot base optical breadboard: top z = 0.0 (real 0.70 x 0.81 m from 16.48 deg overhead cal)
     base_tbl = spec.worldbody.add_geom()
     base_tbl.name = "robot_base_table"
     base_tbl.type = mujoco.mjtGeom.mjGEOM_BOX
-    base_tbl.pos = [0.0, 0.0, -0.10]
-    base_tbl.size = [0.29, 0.29, 0.10]
+    rb_cfg = (rc.get("tables") or {}).get("robot_base_table")
+    if rb_cfg and rb_cfg.get("box_centre") and rb_cfg.get("box_size"):
+        base_tbl.pos = [float(v) for v in rb_cfg["box_centre"]]
+        base_tbl.size = [float(v) * 0.5 for v in rb_cfg["box_size"]]
+    else:
+        base_tbl.pos = [-0.01, -0.015, -0.10]
+        base_tbl.size = [0.35, 0.405, 0.10]
     base_tbl.group = 0
     base_tbl.contype = 1
     base_tbl.conaffinity = 7

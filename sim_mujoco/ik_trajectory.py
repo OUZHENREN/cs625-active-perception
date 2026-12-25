@@ -48,9 +48,11 @@ UNLOADED_OBSERVE_LIMITS_RAD = np.array(
 )
 MIN_SELF_CLEARANCE_MM = float(sl.load_min_self_clearance_mm())
 
-# Clean elbow-up seeds covering both workpiece table (+Y) and slot table (-Y / +X)
+# Clean elbow-up seeds covering full right-3/4 workpiece table (left & right sides) and slot table
 DEFAULT_SEEDS_DEG = (
-    [43.69, -124.52, -99.07, -46.30, 90.07, 55.70],   # workpiece grasp neighborhood
+    [43.69, -124.52, -99.07, -46.30, 90.07, 55.70],   # workpiece grasp neighborhood (center-right)
+    [105.0, -95.0, -125.0, -50.0, 90.0, 105.0],       # workpiece grasp neighborhood (left side of 2.42m table)
+    [95.0, -70.0, -120.0, -65.0, 95.0, 95.0],         # left-table observation / NBV neighborhood
     [15.0, -105.0, -105.0, -60.0, 90.0, 15.0],        # transit / overhead
     [-12.0, -98.0, -110.0, -62.0, 90.0, -12.0],       # slot staging / pre_insert
     [-15.0, -82.0, -118.0, -70.0, 90.0, -15.0],       # slot insert / straighten

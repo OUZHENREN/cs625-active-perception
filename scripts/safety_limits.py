@@ -28,7 +28,7 @@ JOINT_ORDER: tuple[str, ...] = (
 #   - loaded（带 9.85 kg 工件与默认安全档）：守住 J1-J3 及 J5 ±120°
 #   - unloaded_observe（空载观测/NBV）：放宽 J5 ±150° / J4,J6 ±165°，且强制叠加 ≥20 mm 自碰撞净空检查
 _FALLBACK_JOINT_LIMITS_DEG: dict[str, tuple[float, float]] = {
-    "shoulder_pan_joint": (-110.0, 110.0),
+    "shoulder_pan_joint": (-110.0, 150.0),
     "shoulder_lift_joint": (-135.0, 15.0),
     "elbow_joint": (-160.0, -45.0),
     "wrist_1_joint": (-160.0, 160.0),
@@ -36,7 +36,7 @@ _FALLBACK_JOINT_LIMITS_DEG: dict[str, tuple[float, float]] = {
     "wrist_3_joint": (-160.0, 160.0),
 }
 _FALLBACK_UNLOADED_OBSERVE_LIMITS_DEG: dict[str, tuple[float, float]] = {
-    "shoulder_pan_joint": (-110.0, 110.0),
+    "shoulder_pan_joint": (-110.0, 150.0),
     "shoulder_lift_joint": (-135.0, 15.0),
     "elbow_joint": (-160.0, -45.0),
     "wrist_1_joint": (-165.0, 165.0),

@@ -45,7 +45,8 @@ JOINTS: tuple[str, ...] = (
 )
 
 FALLBACK_SEEDS: tuple[list[float], ...] = (
-    [0.26, -1.13, -1.92, -1.05, 1.92, 1.31],   # standby_dual_table
+    [0.61, -0.96, -2.01, -1.22, 2.01, 1.31],   # standby_dual_table [35,-55,-115,-70,115,75] deg
+    [1.83, -1.66, -2.18, -0.87, 1.57, 1.83],   # left-table grasp seed [105,-95,-125,-50,90,105] deg
     [0.76, -2.17, -1.73, -0.81, 1.57, 0.97],   # workpiece grasp neighborhood
     [0.26, -1.83, -1.83, -1.05, 1.57, 0.26],   # overhead transit
     [-0.21, -1.71, -1.92, -1.08, 1.57, -0.21], # slot staging / pre_insert

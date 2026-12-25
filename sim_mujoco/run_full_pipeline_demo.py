@@ -97,7 +97,10 @@ def _step_joint_move_with_cb(
             target_pos, target_rot, max_joint_speed_rad_s=max_joint_speed_rad_s, settle_s=settle_s
         )
     q0 = cell.get_arm_joints()
-    ik = solve_site_ik(cell.model, target_pos, target_rot, q_init=q0, mode="sim_relaxed", max_iter=80)
+    pref_mode = "real_strict" if carrying else "unloaded_observe"
+    ik = solve_site_ik(cell.model, target_pos, target_rot, q_init=q0, mode=pref_mode, max_iter=80)
+    if not ik.success:
+        ik = solve_site_ik(cell.model, target_pos, target_rot, q_init=q0, mode="sim_relaxed", max_iter=80)
     if not ik.success:
         return False, 0.0
     traj, dur = minimum_jerk_trajectory(q0, ik.q, max_joint_speed_rad_s=max_joint_speed_rad_s, dt=0.02)

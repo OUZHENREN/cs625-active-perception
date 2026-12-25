@@ -61,7 +61,7 @@ def test_sim_aligned_standby_single_view_nbv_and_clean_delta_tau():
     try:
         # 1. Default reset aligns with standby_dual_table from common.yaml
         q_init_deg = np.degrees(cell.get_arm_joints())
-        assert np.allclose(q_init_deg, [15.0, -65.0, -110.0, -60.0, 110.0, 75.0], atol=0.1)
+        assert np.allclose(q_init_deg, [35.0, -55.0, -115.0, -70.0, 115.0, 75.0], atol=0.1)
 
         # 2. Full load demo: 1-view early-stop NBV, returns to standby_dual_table, realistic sum|Delta tau|
         phase_max: dict[str, float] = {}
@@ -104,31 +104,72 @@ def test_hmi_console_clear_and_parking_catalog_actions():
 
 
 def test_standby_dual_table_fov_workspace_and_real_overhead_sync():
+    import math
+    import mujoco
+
     cell = CS625MuJoCoCell()
     try:
         # 1. Standby TCP inside MoveIt workspace_bounds (z <= 0.98 m)
         p, _ = cell.get_tcp_pose()
-        assert 0.05 <= p[0] <= 1.15 and -0.02 <= p[1] <= 1.20 and 0.0 <= p[2] <= 0.95
+        assert -0.35 <= p[0] <= 1.35 and -0.02 <= p[1] <= 1.35 and 0.0 <= p[2] <= 0.95
 
-        # 2. Wrist camera covers >= 90% of workpiece table at standby_dual_table
+        # 2. All 3 real tables in MuJoCo match calibrated xy & preserved top_z
+        tables = cell.cfgs["real_cell"]["tables"]
+        assert abs(tables["workpiece_table"]["top_z"] - (-0.10472)) < 1e-4
+        assert abs(tables["slot_table"]["top_z"] - (-0.03981)) < 1e-4
+        assert abs(tables["robot_base_table"]["top_z"] - 0.0) < 1e-4
+        assert tables["workpiece_table"]["xy_min"][0] <= -0.90 and tables["workpiece_table"]["xy_max"][0] >= 1.48
+        assert tables["slot_table"]["xy_min"][0] <= 0.50 and tables["slot_table"]["xy_max"][0] >= 1.70
+        assert tables["robot_base_table"]["xy_min"][0] <= -0.35 and tables["robot_base_table"]["xy_max"][0] >= 0.33
+
+        # 3. Wrist camera covers >= 75% of the REAL reachable right-3/4 2.42m wooden table
         intr = cell.cfgs["intrinsics"]
         fx, fy, cx, cy = float(intr["fx"]), float(intr["fy"]), float(intr["cx"]), float(intr["cy"])
         w, h = float(intr["width"]), float(intr["height"])
         cam_p, cam_R = cell.get_camera_optical_pose()
-        xs = np.linspace(0.32, 0.96, 9)
-        ys = np.linspace(0.32, 0.85, 9)
-        grid = np.array([[x, y, 0.12] for x in xs for y in ys])
+        grid = np.array([
+            [x, y, 0.12]
+            for x in np.linspace(-0.32, 1.30, 15)
+            for y in np.linspace(0.45, 1.30, 10)
+            if math.hypot(x, y) <= 1.32
+        ])
         pc = (cam_R.T @ (grid - cam_p).T).T
         u = fx * pc[:, 0] / np.maximum(pc[:, 2], 1e-6) + cx
         v = fy * pc[:, 1] / np.maximum(pc[:, 2], 1e-6) + cy
         cov = float(np.mean((pc[:, 2] > 0.25) & (u >= 0) & (u <= w) & (v >= 0) & (v <= h)))
-        assert cov >= 0.90, f"standby wrist coverage regressed: {cov*100:.1f}%"
+        assert cov >= 0.75, f"standby wrist coverage over real 3/4 table regressed: {cov*100:.1f}%"
 
-        # 3. MuJoCo overhead_usb synced with real 16.48 deg tilted T_base_overhead
+        # 4. MuJoCo overhead_usb synced with real 16.48 deg tilted T_base_overhead
         cid = cell.model.camera("overhead_usb").id
         oh_pos = cell.data.cam_xpos[cid]
         assert np.allclose(oh_pos, [0.9757, 0.1106, 2.1734], atol=0.01)
         assert 57.0 <= float(cell.model.cam_fovy[cid]) <= 62.0
+
+        # 5. All parking poses & standby clear ALL 3 enlarged real tables by >= 50 mm
+        t_gids = [cell.model.geom(n).id for n in ("workpiece_table", "slot_table", "robot_base_table")]
+        tool_gids = [
+            i for i in range(cell.model.ngeom)
+            if cell.model.geom_contype[i] != 0
+            and any(k in (cell.model.geom(i).name or "") for k in ("tool0_", "finger_", "ft_sensor", "gripper"))
+        ]
+        for pname, qd in (
+            ("standby", [35, -55, -115, -70, 115, 75]),
+            ("long_term", [35, -95, -150, -25, 90, 35]),
+            ("suspended", [35, -80, -135, -75, 90, 35]),
+        ):
+            cell.set_arm_joints_immediate(np.radians(qd))
+            min_mm = min(
+                float(mujoco.mj_geomDistance(cell.model, cell.data, tg, g, 1.0, None) * 1000.0)
+                for tg in t_gids for g in tool_gids
+            )
+            assert min_mm >= 50.0, f"{pname} too close to enlarged real tables: {min_mm:.1f} mm"
+
+        # 6. Asymmetric J1 [-110, +150] synced across common.yaml, safety_limits.py, and C++17 admittance_math.hpp
+        lim_l = sl.load_joint_limits_deg(profile="loaded")["shoulder_pan_joint"]
+        lim_u = sl.load_joint_limits_deg(profile="unloaded_observe")["shoulder_pan_joint"]
+        assert lim_l == (-110.0, 150.0) and lim_u == (-110.0, 150.0)
+        hpp = (REPO_ROOT / "src" / "cs625_motion_adapter" / "include" / "cs625_motion_adapter" / "admittance_math.hpp").read_text(encoding="utf-8")
+        assert "150.0 * kDegToRad" in hpp
     finally:
         cell.close()
 

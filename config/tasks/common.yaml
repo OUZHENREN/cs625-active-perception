@@ -252,19 +252,20 @@ observe:
     - 0.213452
     - 0.497544
     check: ''
-  # 2026-12-25 实测优化选定默认双桌常驻/退回位姿：腕部俯角 50.6° 覆盖工件桌 95.0% 且插槽同框，
-  # 在真机 16.48° 顶置 USB 镜头下防遮挡裕度 90.9 px，自碰撞净空 94.1 mm，TCP 位于 workspace_bounds 内。
+  # 2026-12-25 实测优化选定默认双桌常驻/退回位姿（面向 2.42 m 真实木桌右侧 3/4 区）：
+  # 腕部覆盖真实 3/4 木桌 80.4%（左侧工件亦直接入画），在真机 16.48° 顶置 USB 下零遮挡 (+60.4 px)，
+  # 自碰撞净空 83.3 mm，KWR75 静态弯矩 2.34 N·m，TCP 位于 workspace_bounds 内。
   standby_dual_table:
-    joints_deg: [15.0, -65.0, -110.0, -60.0, 110.0, 75.0]
+    joints_deg: [35.0, -55.0, -115.0, -70.0, 115.0, 75.0]
     xyz:
-    - 0.55667
-    - 0.06003
-    - 0.88327
+    - 0.38360
+    - 0.18550
+    - 0.85741
     quat:
-    - -0.293529
-    - 0.893710
-    - 0.165612
-    - 0.296136
+    - -0.449313
+    - 0.831000
+    - 0.249767
+    - 0.212539
     check: ''
 gripper_max_opening_mm: 52.0
 gripper_span_min_mm: 240.0
@@ -839,9 +840,9 @@ workpiece_views:
       --groups 3 --prior runtime/measurements/workpiece_coarse.json
 # 2026-12-25 分层单一权威安全限位表（execute_assembly_chunks / plan_pose_ik / C++17 执行器与 NBV 统一读取）
 safety_limits:
-  # 带 9.85 kg 工件与默认安全档（严控 J1-J3 及 J5 ±120°）
+  # 带 9.85 kg 工件与默认安全档（非对称 J1 [-110°,+150°] 覆盖木桌右侧 3/4 左区，插槽/后侧守死 -110°）
   joint_limits_deg:
-    shoulder_pan_joint: [-110.0, 110.0]
+    shoulder_pan_joint: [-110.0, 150.0]
     shoulder_lift_joint: [-135.0, 15.0]
     elbow_joint: [-160.0, -45.0]
     wrist_1_joint: [-160.0, 160.0]
@@ -849,7 +850,7 @@ safety_limits:
     wrist_3_joint: [-160.0, 160.0]
   # 空载观测/主动 NBV 分层放宽档（仅在不带件且通过 >=20 mm 自碰撞净空+MoveIt/MuJoCo 校验时启用）
   unloaded_observe_joint_limits_deg:
-    shoulder_pan_joint: [-110.0, 110.0]
+    shoulder_pan_joint: [-110.0, 150.0]
     shoulder_lift_joint: [-135.0, 15.0]
     elbow_joint: [-160.0, -45.0]
     wrist_1_joint: [-165.0, 165.0]
@@ -870,18 +871,18 @@ slot_collision_body_only: false
 
 workspace_bounds:
   x:
-  - 0.05
-  - 1.15
+  - -0.35
+  - 1.35
   y:
   - -0.02
-  - 1.20
+  - 1.35
   z:
   - 0.00
   - 0.98
   zones:
     workpiece:
-      x: [0.05, 1.15]
-      y: [-0.02, 1.20]
+      x: [-0.35, 1.35]
+      y: [-0.02, 1.35]
       z: [0.00, 0.98]
     slot:
       x: [0.52, 1.25]

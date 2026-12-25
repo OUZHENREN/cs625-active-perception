@@ -117,8 +117,11 @@ def body_specs(scene: dict, table_margin_mm: float = 0.0) -> list[dict]:
     for box in table_boxes(scene):
         cx, cy, cz = box["centre"]
         sx, sy, sz = box["size"]
-        if margin_m > 0.0:
-            new_sz = max(0.01, sz - margin_m)
+        # robot_base_table 顶面与 bolted base_link 同在 z=0.000，进 MoveIt 时顶面下收 5 mm
+        # 避免 MoveIt 将底座安装法兰零间隙误判为初始碰撞，同时完整防住臂杆/末端撞击底座钢板
+        eff_margin_m = margin_m + (0.005 if box["name"] == "robot_base_table" else 0.0)
+        if eff_margin_m > 0.0:
+            new_sz = max(0.01, sz - eff_margin_m)
             cz = cz - (sz - new_sz) / 2.0
             sz = new_sz
         specs.append({"id": f"real_cell_{box['name']}", "kind": "box",

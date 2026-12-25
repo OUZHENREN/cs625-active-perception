@@ -1234,8 +1234,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         if (has_extrinsics_) {
           if (table_poly_uv_.empty()) {
             std::vector<cv::Point> vol_pts;
-            for (double bx : {-0.20, 1.25}) {
-              for (double by : {0.32, 1.35}) {
+            // Synced with config/cell_tables.yaml:workpiece_active_zone (real 2.42m wooden table right 3/4)
+            for (double bx : {-0.35, 1.50}) {
+              for (double by : {0.38, 1.50}) {
                 for (double bz : {table_z_, table_z_ + 0.50}) {
                   const double cx = T_overhead_base_.at<double>(0, 0) * bx + T_overhead_base_.at<double>(0, 1) * by +
                                     T_overhead_base_.at<double>(0, 2) * bz + T_overhead_base_.at<double>(0, 3);
