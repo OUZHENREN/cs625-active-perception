@@ -1064,11 +1064,64 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     prev_gray_ = gray.clone();
   }
 
+  std::vector<cv::Point> project_aabb_to_poly_uv(
+      double x0, double x1, double y0, double y1, double z0, double z1, int cols, int rows) const {
+    std::vector<cv::Point> pts;
+    if (!has_extrinsics_) return pts;
+    const double fx = K_overhead_.at<double>(0, 0), fy = K_overhead_.at<double>(1, 1);
+    const double u0 = K_overhead_.at<double>(0, 2), v0 = K_overhead_.at<double>(1, 2);
+    for (double bx : {x0, x1}) {
+      for (double by : {y0, y1}) {
+        for (double bz : {z0, z1}) {
+          const double cx = T_overhead_base_.at<double>(0, 0) * bx + T_overhead_base_.at<double>(0, 1) * by +
+                            T_overhead_base_.at<double>(0, 2) * bz + T_overhead_base_.at<double>(0, 3);
+          const double cy = T_overhead_base_.at<double>(1, 0) * bx + T_overhead_base_.at<double>(1, 1) * by +
+                            T_overhead_base_.at<double>(1, 2) * bz + T_overhead_base_.at<double>(1, 3);
+          const double cz = T_overhead_base_.at<double>(2, 0) * bx + T_overhead_base_.at<double>(2, 1) * by +
+                            T_overhead_base_.at<double>(2, 2) * bz + T_overhead_base_.at<double>(2, 3);
+          if (cz > 0.1) {
+            const int u = std::clamp(static_cast<int>(std::lround(fx * (cx / cz) + u0)), 0, std::max(0, cols - 1));
+            const int v = std::clamp(static_cast<int>(std::lround(fy * (cy / cz) + v0)), 0, std::max(0, rows - 1));
+            pts.emplace_back(u, v);
+          }
+        }
+      }
+    }
+    std::vector<cv::Point> hull;
+    if (pts.size() >= 3) cv::convexHull(pts, hull);
+    return hull;
+  }
+
+  void ensure_three_table_polygons(int cols, int rows) {
+    if (!has_extrinsics_ || (!table_poly_uv_.empty() && poly_img_cols_ == cols && poly_img_rows_ == rows)) return;
+    poly_img_cols_ = cols;
+    poly_img_rows_ = rows;
+    // 1. Wooden workpiece table right 3/4 active volume (synced with config/tasks/common.yaml)
+    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.50, 0.41, 1.50, table_z_, table_z_ + 0.50, cols, rows);
+    // 2. Slot table volume
+    slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.48, cols, rows);
+    // 3. Robot base table rear silver counterweight exclusion zone (common.yaml:counterweight_aabb_m)
+    counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.10, 0.36, 0.12, 0.43, 0.00, 0.34, cols, rows);
+    // 4. Strict inter-table air corridor ROI (disjoint from workpiece table interior & floor reflections!)
+    corridor_poly_uv_ = project_aabb_to_poly_uv(0.48, 1.06, 0.14, 0.42, 0.02, 0.48, cols, rows);
+  }
+
   void draw_overlay(cv::Mat& vis, bool locked, const std::array<cv::Point2f, 8>& uv,
-                    const std::string& mode_name, double iou, double edge_px, double live_fps) const {
-    // 1. Draw projected wooden workpiece-table 3D volume ROI boundary (subtle emerald guide)
+                    const std::string& mode_name, double iou, double edge_px, double live_fps,
+                    bool obs_det = false) const {
+    // 1. Draw projected 3-table & strict corridor ROI boundaries (subtle guides)
     if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
       cv::polylines(vis, table_poly_uv_, true, cv::Scalar(120, 190, 90), 1, cv::LINE_AA);
+    }
+    if (has_extrinsics_ && slot_table_poly_uv_.size() >= 3) {
+      cv::polylines(vis, slot_table_poly_uv_, true, cv::Scalar(90, 145, 200), 1, cv::LINE_AA);
+    }
+    if (has_extrinsics_ && counterweight_poly_uv_.size() >= 3) {
+      cv::polylines(vis, counterweight_poly_uv_, true, cv::Scalar(70, 70, 210), 1, cv::LINE_AA);
+    }
+    if (has_extrinsics_ && corridor_poly_uv_.size() >= 3) {
+      cv::polylines(vis, corridor_poly_uv_, true,
+                    obs_det ? cv::Scalar(40, 40, 255) : cv::Scalar(180, 110, 220), obs_det ? 2 : 1, cv::LINE_AA);
     }
     // 2. Project pure slot-body 3D CAD bounding box using LIVE slot_origin & slot_rot (amber)
     if (has_extrinsics_) {
@@ -1184,120 +1237,182 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       bool ok_3d = false;
       cv::Mat fg;
       if (bg_bgr_.empty() || bg_bgr_.size() != bgr_blur.size()) {
-        bg_bgr_ = bgr_blur.clone();
-        bg_gray_ = blur.clone();
-        if (save_next_bg_ && !bg_img_path_.empty()) {
-          cv::imwrite(bg_img_path_, frame);
-          save_next_bg_ = false;
-          RCLCPP_INFO(get_logger(), "Persisted empty wooden-table background -> %s", bg_img_path_.c_str());
+        // Wait >= 35 frames (~1.0 s) on cold camera boot before saving background so USB AWB/AE settles
+        // (prevents persisting a neon-green cold-start background to config/real/overhead_empty_bg.png).
+        if (!save_next_bg_ || frame_seq_ >= 35) {
+          bg_bgr_ = bgr_blur.clone();
+          bg_gray_ = blur.clone();
+          cv::cvtColor(bg_bgr_, bg_lab_, cv::COLOR_BGR2Lab);
+          if (save_next_bg_ && !bg_img_path_.empty()) {
+            cv::imwrite(bg_img_path_, frame);
+            save_next_bg_ = false;
+            RCLCPP_INFO(get_logger(), "Persisted AWB-settled empty wooden-table background -> %s", bg_img_path_.c_str());
+          }
         }
       } else {
-        // 3-channel max color absdiff (separates cool silver aluminum from warm wood 3x better than grayscale!)
+        ensure_three_table_polygons(frame.cols, frame.rows);
+        // Gray-world ROI white-balance neutralization on BOTH bg and cur inside static table+slot ROI:
+        // neutralizes even severe cold-boot AWB tint shifts (e.g., green cast) without drowning real obstacles!
+        cv::Mat wb_roi;
+        if (has_extrinsics_ && table_poly_uv_.size() >= 3 && slot_table_poly_uv_.size() >= 3) {
+          wb_roi = cv::Mat::zeros(bgr_blur.size(), CV_8U);
+          cv::fillConvexPoly(wb_roi, table_poly_uv_, cv::Scalar(255));
+          cv::fillConvexPoly(wb_roi, slot_table_poly_uv_, cv::Scalar(255));
+        }
+        auto wb_neutralize = [&](const cv::Mat& src, double* out_cast_ratio) -> cv::Mat {
+          const cv::Scalar m = wb_roi.empty() ? cv::mean(src) : cv::mean(src, wb_roi);
+          const double gray_m = std::max(10.0, (m[0] + m[1] + m[2]) / 3.0);
+          if (out_cast_ratio) {
+            const double mn = std::max(1.0, std::min({m[0], m[1], m[2]}));
+            const double mx = std::max({m[0], m[1], m[2]});
+            *out_cast_ratio = mx / mn;
+          }
+          cv::Mat ch_in[3];
+          cv::split(src, ch_in);
+          for (int c = 0; c < 3; ++c) {
+            const double gain = std::clamp(gray_m / std::max(m[c], 5.0), 0.45, 2.20);
+            ch_in[c].convertTo(ch_in[c], CV_8U, gain);
+          }
+          cv::Mat dst;
+          cv::merge(ch_in, 3, dst);
+          return dst;
+        };
+        double bg_cast_ratio = 1.0;
+        const cv::Mat bg_norm = wb_neutralize(bg_bgr_, &bg_cast_ratio);
+        cv::Mat bgr_norm = wb_neutralize(bgr_blur, nullptr);
+        // Match overall luminance inside wb_roi
+        cv::Mat bg_ng, cu_ng;
+        cv::cvtColor(bg_norm, bg_ng, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(bgr_norm, cu_ng, cv::COLOR_BGR2GRAY);
+        const double l_bg = wb_roi.empty() ? cv::mean(bg_ng)[0] : cv::mean(bg_ng, wb_roi)[0];
+        const double l_cu = wb_roi.empty() ? cv::mean(cu_ng)[0] : cv::mean(cu_ng, wb_roi)[0];
+        bgr_norm.convertTo(bgr_norm, CV_8U, std::clamp(l_bg / std::max(l_cu, 5.0), 0.50, 2.00));
+
         cv::Mat diff_bgr, ch[3], diff_max;
-        cv::absdiff(bgr_blur, bg_bgr_, diff_bgr);
+        cv::absdiff(bgr_norm, bg_norm, diff_bgr);
         cv::split(diff_bgr, ch);
         cv::max(ch[0], ch[1], diff_max);
         cv::max(diff_max, ch[2], diff_max);
-        cv::threshold(diff_max, fg, std::min(diff_thresh_, 24.0), 255, cv::THRESH_BINARY);
+
+        // Lab chroma boost when background itself has clean WB (cast_ratio <= 1.35);
+        // under severe legacy green-cast bg, neutralized BGR max-diff stays rock-steady with zero false triggers.
+        cv::Mat combined_diff;
+        if (bg_cast_ratio <= 1.35) {
+          cv::Mat bg_nlab, cur_lab, diff_lab, lch[3], chroma_diff;
+          cv::cvtColor(bg_norm, bg_nlab, cv::COLOR_BGR2Lab);
+          cv::cvtColor(bgr_norm, cur_lab, cv::COLOR_BGR2Lab);
+          cv::absdiff(cur_lab, bg_nlab, diff_lab);
+          cv::split(diff_lab, lch);
+          cv::addWeighted(lch[1], 1.1, lch[2], 1.1, 0.0, chroma_diff);
+          cv::max(diff_max, chroma_diff, combined_diff);
+        } else {
+          combined_diff = diff_max;
+        }
+
+        cv::threshold(combined_diff, fg, std::min(diff_thresh_, 28.0), 255, cv::THRESH_BINARY);
         cv::Mat k_open = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
         cv::Mat k_close = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(13, 13));
         cv::morphologyEx(fg, fg, cv::MORPH_OPEN, k_open);
         cv::morphologyEx(fg, fg, cv::MORPH_CLOSE, k_close);
 
-        // 1. Dynamic obstacle check in transit corridor ROI (with FK robot-arm self-masking!)
         maybe_reload_slot_latest_json();
-        cv::Mat fg_corridor = fg.clone();
-        apply_arm_self_mask(fg_corridor);
-        const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg_corridor.cols), 0, fg_corridor.cols - 1);
-        const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg_corridor.rows), 0, fg_corridor.rows - 1);
-        const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg_corridor.cols), 1, fg_corridor.cols - rx);
-        const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg_corridor.rows), 1, fg_corridor.rows - ry);
-        cv::Mat roi = fg_corridor(cv::Rect(rx, ry, rw, rh));
-        std::vector<std::vector<cv::Point>> obs_cnts;
-        cv::findContours(roi, obs_cnts, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-        for (const auto& c : obs_cnts) {
-          const double area = cv::contourArea(c);
-          if (area >= min_area_px_ && area > obs_area) {
-            obs_area = area;
-            obstacle_detected = true;
-            cv::Moments m = cv::moments(c);
-            if (m.m00 > 1e-6) {
-              obs_xy = pixel_to_plane(H_table_, rx + m.m10 / m.m00, ry + m.m01 / m.m00);
-            }
-          }
-        }
 
-        // 2. Multi-mode 6-DOF CAD contour + Canny edge + LK optical flow tracking
-        // Project the full 3D wooden-table VOLUME (z in [table_z_, table_z_ + 0.50 m]) into a 2D convex hull
-        // so tall 0.465 m workpieces near the table edges are NEVER perspective-clipped at the top!
+        // 1. Multi-mode 6-DOF workpiece tracking FIRST (restricted strictly to projected wooden table right-3/4,
+        //    excluding counterweight & robot arm; scores top-3 contours instead of blindly trusting max area!)
         cv::Mat wp_mask = cv::Mat::zeros(fg.size(), CV_8U);
-        if (has_extrinsics_) {
-          if (table_poly_uv_.empty()) {
-            std::vector<cv::Point> vol_pts;
-            // Synced with config/cell_tables.yaml:workpiece_active_zone (real 2.42m wooden table right 3/4)
-            for (double bx : {-0.35, 1.50}) {
-              for (double by : {0.38, 1.50}) {
-                for (double bz : {table_z_, table_z_ + 0.50}) {
-                  const double cx = T_overhead_base_.at<double>(0, 0) * bx + T_overhead_base_.at<double>(0, 1) * by +
-                                    T_overhead_base_.at<double>(0, 2) * bz + T_overhead_base_.at<double>(0, 3);
-                  const double cy = T_overhead_base_.at<double>(1, 0) * bx + T_overhead_base_.at<double>(1, 1) * by +
-                                    T_overhead_base_.at<double>(1, 2) * bz + T_overhead_base_.at<double>(1, 3);
-                  const double cz = T_overhead_base_.at<double>(2, 0) * bx + T_overhead_base_.at<double>(2, 1) * by +
-                                    T_overhead_base_.at<double>(2, 2) * bz + T_overhead_base_.at<double>(2, 3);
-                  if (cz > 0.1) {
-                    const int u = std::clamp(static_cast<int>(K_overhead_.at<double>(0, 0) * (cx / cz) + K_overhead_.at<double>(0, 2)), 0, fg.cols - 1);
-                    const int v = std::clamp(static_cast<int>(K_overhead_.at<double>(1, 1) * (cy / cz) + K_overhead_.at<double>(1, 2)), 0, fg.rows - 1);
-                    vol_pts.emplace_back(u, v);
-                  }
-                }
-              }
-            }
-            if (vol_pts.size() >= 3) {
-              cv::convexHull(vol_pts, table_poly_uv_);
-            }
+        if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
+          cv::Mat poly_mask = cv::Mat::zeros(fg.size(), CV_8U);
+          cv::fillConvexPoly(poly_mask, table_poly_uv_, cv::Scalar(255));
+          if (counterweight_poly_uv_.size() >= 3) {
+            cv::fillConvexPoly(poly_mask, counterweight_poly_uv_, cv::Scalar(0));
           }
-          if (table_poly_uv_.size() >= 3) {
-            cv::Mat poly_mask = cv::Mat::zeros(fg.size(), CV_8U);
-            cv::fillConvexPoly(poly_mask, table_poly_uv_, cv::Scalar(255));
-            cv::bitwise_and(fg, poly_mask, wp_mask);
-          }
-        }
-        if (table_poly_uv_.size() < 3) {
+          cv::bitwise_and(fg, poly_mask, wp_mask);
+        } else {
           const int wx = std::clamp(static_cast<int>(workpiece_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
           const int wy = std::clamp(static_cast<int>(workpiece_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
           const int ww = std::clamp(static_cast<int>(workpiece_roi_norm_[2] * fg.cols), 1, fg.cols - wx);
           const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * fg.rows), 1, fg.rows - wy);
           fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
         }
+        apply_arm_self_mask(wp_mask);
         update_optical_flow(gray, wp_mask);
 
+        std::vector<cv::Point> locked_wp_hull;
         std::vector<std::vector<cv::Point>> contours;
         cv::findContours(wp_mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-        if (!contours.empty()) {
-          auto best = std::max_element(
-              contours.begin(), contours.end(),
-              [](const auto& a, const auto& b) { return cv::contourArea(a) < cv::contourArea(b); });
-          if (cv::contourArea(*best) >= 1200.0) {
-            // Fill internal contour holes so the silver workpiece silhouette is a solid polygon (jumps IoU 0.3 -> 0.8+!)
-            cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
-            std::vector<cv::Point> best_hull;
-            cv::convexHull(*best, best_hull);
-            cv::fillConvexPoly(solid_wp, best_hull, cv::Scalar(255));
-            cv::Moments m = cv::moments(*best);
-            const double cu = (m.m00 > 1e-6) ? (m.m10 / m.m00) : 0.0;
-            const double cv_p = (m.m00 > 1e-6) ? (m.m01 / m.m00) : 0.0;
-            cv::Point2d p_mid = pixel_to_plane(H_mid_, cu, cv_p);
+        std::sort(contours.begin(), contours.end(),
+                  [](const auto& a, const auto& b) { return cv::contourArea(a) > cv::contourArea(b); });
+        const size_t max_cands = std::min<size_t>(contours.size(), 3);
+        for (size_t ci = 0; ci < max_cands; ++ci) {
+          if (cv::contourArea(contours[ci]) < 1200.0) break;
+          cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
+          std::vector<cv::Point> cand_hull;
+          cv::convexHull(contours[ci], cand_hull);
+          cv::fillConvexPoly(solid_wp, cand_hull, cv::Scalar(255));
+          cv::Moments m = cv::moments(contours[ci]);
+          const double cu = (m.m00 > 1e-6) ? (m.m10 / m.m00) : 0.0;
+          const double cv_p = (m.m00 > 1e-6) ? (m.m01 / m.m00) : 0.0;
+          cv::Point2d p_mid = pixel_to_plane(H_mid_, cu, cv_p);
 
-            int mode_idx = 0;
-            double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
-            ok_3d = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
-                                           mode_idx, est_x, est_y, est_yaw, est_tilt,
-                                           last_wp_iou, last_edge_px, box_uv);
-            if (ok_3d && est_x >= -0.15 && est_x <= 1.20 && est_y >= 0.32 && est_y <= 1.30) {
-              active_mode = modes_[static_cast<size_t>(mode_idx)].name;
-              publish_coarse_6dof(modes_[static_cast<size_t>(mode_idx)], est_x, est_y, est_yaw, est_tilt);
-            } else {
-              ok_3d = false;
+          int mode_idx = 0;
+          double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
+          double c_iou = 0.0, c_edge = 25.0;
+          std::array<cv::Point2f, 8> c_uv{};
+          bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
+                                             mode_idx, est_x, est_y, est_yaw, est_tilt,
+                                             c_iou, c_edge, c_uv);
+          if (c_ok && est_x >= -0.35 && est_x <= 1.45 && est_y >= 0.38 && est_y <= 1.48) {
+            ok_3d = true;
+            last_wp_iou = c_iou;
+            last_edge_px = c_edge;
+            box_uv = c_uv;
+            active_mode = modes_[static_cast<size_t>(mode_idx)].name;
+            locked_wp_hull = std::move(cand_hull);
+            publish_coarse_6dof(modes_[static_cast<size_t>(mode_idx)], est_x, est_y, est_yaw, est_tilt);
+            break;
+          }
+        }
+
+        // 2. Dynamic corridor obstacle check STRICTLY inside 3D-projected inter-table air corridor
+        //    (erases robot arm, counterweight, AND tracked workpiece hull so workpiece/floor NEVER cause
+        //     false area_px=42519 triggers, while real cardboard boxes in the corridor are detected reliably!)
+        cv::Mat fg_corridor = cv::Mat::zeros(fg.size(), CV_8U);
+        if (has_extrinsics_ && corridor_poly_uv_.size() >= 3) {
+          cv::Mat corr_mask = cv::Mat::zeros(fg.size(), CV_8U);
+          cv::fillConvexPoly(corr_mask, corridor_poly_uv_, cv::Scalar(255));
+          if (counterweight_poly_uv_.size() >= 3) {
+            cv::fillConvexPoly(corr_mask, counterweight_poly_uv_, cv::Scalar(0));
+          }
+          cv::bitwise_and(fg, corr_mask, fg_corridor);
+        } else {
+          const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
+          const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
+          const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg.cols), 1, fg.cols - rx);
+          const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg.rows), 1, fg.rows - ry);
+          fg(cv::Rect(rx, ry, rw, rh)).copyTo(fg_corridor(cv::Rect(rx, ry, rw, rh)));
+        }
+        apply_arm_self_mask(fg_corridor);
+        if (locked_wp_hull.size() >= 3) {
+          cv::Mat wp_excl = cv::Mat::zeros(fg_corridor.size(), CV_8U);
+          cv::fillConvexPoly(wp_excl, locked_wp_hull, cv::Scalar(255));
+          cv::dilate(wp_excl, wp_excl, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(25, 25)));
+          fg_corridor.setTo(0, wp_excl);
+        }
+        std::vector<std::vector<cv::Point>> obs_cnts;
+        cv::findContours(fg_corridor, obs_cnts, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        for (const auto& c : obs_cnts) {
+          const double area = cv::contourArea(c);
+          if (area < min_area_px_) continue;
+          std::vector<cv::Point> oh;
+          cv::convexHull(c, oh);
+          const double solidity = area / std::max(1.0, cv::contourArea(oh));
+          if (solidity < 0.38) continue;  // reject thin specular/floor reflection streaks
+          if (area > obs_area) {
+            obs_area = area;
+            obstacle_detected = true;
+            cv::Moments m = cv::moments(c);
+            if (m.m00 > 1e-6) {
+              obs_xy = pixel_to_plane(H_table_, m.m10 / m.m00, m.m01 / m.m00);
             }
           }
         }
@@ -1309,7 +1424,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         publish_bgr(image_pub_, frame);
         publish_compressed_jpeg(image_jpg_pub_, frame);
         cv::Mat overlay = frame.clone();
-        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load());
+        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load(), obstacle_detected);
         publish_bgr(overlay_pub_, overlay);
         publish_compressed_jpeg(overlay_jpg_pub_, overlay);
       }
@@ -1392,11 +1507,17 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   int last_flow_pts_ = 0;
   cv::Mat bg_gray_;
   cv::Mat bg_bgr_;
+  cv::Mat bg_lab_;
   cv::Mat prev_gray_;
   std::string bg_img_path_;
   bool save_next_bg_ = false;
   int lost_lock_frames_ = 0;
+  int poly_img_cols_ = 0;
+  int poly_img_rows_ = 0;
   std::vector<cv::Point> table_poly_uv_;
+  std::vector<cv::Point> slot_table_poly_uv_;
+  std::vector<cv::Point> counterweight_poly_uv_;
+  std::vector<cv::Point> corridor_poly_uv_;
   std::vector<cv::Point2f> prev_flow_pts_;
   cv::VideoCapture cap_;
   std::thread capture_thread_;

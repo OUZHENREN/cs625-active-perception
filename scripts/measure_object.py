@@ -378,13 +378,14 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
     template_path = pathlib.Path(template_arg).expanduser()
+    cad_normals = None
     if session is not None:
-        bbox, cad = session.get_cad(template_path)
+        bbox, cad, cad_normals = session.get_cad_with_normals(template_path)
     else:
         bbox = cp.load_template_bbox(template_path)
         import open3d as o3d
         mesh = o3d.io.read_triangle_mesh(str(template_path))
-        cad = cp.sample_mesh(mesh, args.cad_points, seed=7)
+        cad, cad_normals = cp.sample_mesh_with_normals(mesh, args.cad_points, seed=7)
 
     offline_dirs: list[pathlib.Path] | None = None
     base_cam = None
@@ -517,7 +518,8 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
                                prior_pose_base=prior_pose_base,
                                progress=progress,
                                solver=args.solver,
-                               overlay_out=overlay_path)
+                               overlay_out=overlay_path,
+                               cad_normals=cad_normals)
         if base_cam is not None:
             row["T_base_cam"] = [[round(float(v), 6) for v in line] for line in base_cam]
         # fast_6dof already polishes against 40k dense CAD @ 3.5 mm in C++17 Stage 2; skip redundant Open3D refine

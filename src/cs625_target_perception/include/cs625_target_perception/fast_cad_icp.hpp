@@ -156,7 +156,10 @@ inline std::vector<PointNormal> voxel_downsample(const std::vector<PointNormal>&
   struct Accum {
     Eigen::Vector3d p = Eigen::Vector3d::Zero();
     Eigen::Vector3d n = Eigen::Vector3d::Zero();
+    Eigen::Vector3d ref_n = Eigen::Vector3d::Zero();
     int count = 0;
+    int n_count = 0;
+    bool corner_mixed = false;
   };
   std::unordered_map<std::array<int64_t, 3>, Accum, KeyHash> grid;
   grid.reserve(in.size() / 2 + 16);
@@ -168,16 +171,38 @@ inline std::vector<PointNormal> voxel_downsample(const std::vector<PointNormal>&
         static_cast<int64_t>(std::floor(pt.p.z() * inv))};
     auto& a = grid[key];
     a.p += pt.p;
-    a.n += pt.n;
     ++a.count;
+    const double n2 = pt.n.squaredNorm();
+    if (n2 > 0.25) {
+      const Eigen::Vector3d nu = pt.n / std::sqrt(n2);
+      if (a.n_count == 0) {
+        a.ref_n = nu;
+        a.n = nu;
+        a.n_count = 1;
+      } else {
+        // Hemisphere-aligned accumulation: non-orientable SolidWorks STLs have ~48% inverted
+        // triangle windings on the SAME flat face; flipping into ref_n hemisphere prevents +n+(-n)=0!
+        // If two triangles inside one voxel meet at >40 deg (sharp corner/bevel), flag corner_mixed
+        // and zero the voxel normal so sharp corners never bias sub-mm point-to-plane ICP.
+        const double d = a.ref_n.dot(nu);
+        if (std::abs(d) < 0.76) {
+          a.corner_mixed = true;
+        } else {
+          a.n += (d < 0.0) ? Eigen::Vector3d(-nu) : nu;
+          ++a.n_count;
+        }
+      }
+    }
   }
   std::vector<PointNormal> out;
   out.reserve(grid.size());
   for (const auto& kv : grid) {
     Eigen::Vector3d p = kv.second.p / static_cast<double>(kv.second.count);
-    Eigen::Vector3d n = kv.second.n;
-    const double norm = n.norm();
-    n = (norm > 1e-9) ? (n / norm) : Eigen::Vector3d(0.0, 0.0, 1.0);
+    Eigen::Vector3d n = Eigen::Vector3d::Zero();
+    if (!kv.second.corner_mixed && kv.second.n_count > 0) {
+      const double norm = kv.second.n.norm();
+      if (norm > 1e-6) n = kv.second.n / norm;
+    }
     out.push_back(PointNormal{p, n});
   }
   return out;

@@ -729,7 +729,8 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                   prior_pose_base: np.ndarray | None = None,
                   progress=None, table_prior: float | None = None,
                   solver: str = "fast_6dof",
-                  overlay_out: pathlib.Path | None = None) -> dict:
+                  overlay_out: pathlib.Path | None = None,
+                  cad_normals: np.ndarray | None = None) -> dict:
     o3d.utility.random.seed(7)          # RANSAC 可复现：不加这句同一组数据两次跑出不同结果
     depth, k = load_group(directory)
     expected = None
@@ -748,7 +749,9 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                              clearance_m=0.02 if solver == "fast_6dof" else 0.03)
     if T_base_cam is not None and focus is not None:
         points = focus_crop(points, T_base_cam, focus[0], focus[1])
-    if prior_pose_base is None and T_base_cam is not None:
+    # 2026-12-25 修复：有先验时（工件精测与插槽精测均有先验）同样执行主连通簇去飞点，
+    # 剔除边缘结构光飞点与杂散噪点（keep_main_cluster 内部已自带 45% 点数保底保护）。
+    if T_base_cam is not None:
         points = keep_main_cluster(points)
     if len(points) < MIN_POINTS:
         return {"group": directory.name, "error": f"工件区域太小（{len(points)} 点）"}
@@ -771,6 +774,7 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
                     break
             solved = _p6.solve_pose_6dof_fast(
                 points, cad_points, template[0], template[1],
+                cad_normals=cad_normals,
                 T_base_cam=T_base_cam,
                 prior_pose_base=prior_pose_base,
                 table_height_m=LAST_TABLE_HEIGHT[0],
@@ -1102,10 +1106,21 @@ def analyse_group(directory: pathlib.Path, template: tuple | None = None,
 
 def sample_mesh(mesh: o3d.geometry.TriangleMesh, count: int, seed: int = 7) -> np.ndarray:
     """按面积均匀采样网格表面，结果可复现（Open3D 的 sample_points_uniformly 不接受 seed）。"""
+    pts, _ = sample_mesh_with_normals(mesh, count, seed=seed)
+    return pts
+
+
+def sample_mesh_with_normals(
+    mesh: o3d.geometry.TriangleMesh, count: int, seed: int = 7
+) -> tuple[np.ndarray, np.ndarray]:
+    """按面积均匀采样网格表面并返回精确解析三角面片外法向（供 C++17 可见面剔除与法向一致门）。"""
     triangles = np.asarray(mesh.triangles)
     vertices = np.asarray(mesh.vertices)
     a, b, c = vertices[triangles[:, 0]], vertices[triangles[:, 1]], vertices[triangles[:, 2]]
-    areas = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    cross = np.cross(b - a, c - a)
+    norms = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * norms
+    tri_normals = np.divide(cross, np.maximum(norms[:, None], 1e-12))
     rng = np.random.default_rng(seed)
     picks = rng.choice(len(areas), size=count, p=areas / areas.sum())
     u = rng.random(count)[:, None]
@@ -1113,7 +1128,8 @@ def sample_mesh(mesh: o3d.geometry.TriangleMesh, count: int, seed: int = 7) -> n
     flip = (u + v) > 1.0
     u[flip] = 1.0 - u[flip]
     v[flip] = 1.0 - v[flip]
-    return a[picks] + u * (b[picks] - a[picks]) + v * (c[picks] - a[picks])
+    pts = a[picks] + u * (b[picks] - a[picks]) + v * (c[picks] - a[picks])
+    return pts, tri_normals[picks]
 
 
 def load_template_bbox(path: pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
