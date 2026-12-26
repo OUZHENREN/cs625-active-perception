@@ -306,18 +306,23 @@ def write_resume_state(scope: str, mode: str, world: str, step: str,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def failed_phase_from_log(log_path: pathlib.Path) -> tuple[str, int, int]:
-    """从阶段日志里取"失败的那个阶段"及其 0-based 序号与总数。"""
+def failed_phase_from_log(log_path: pathlib.Path, fallback_total: int = 0) -> tuple[str, int, int]:
+    """从阶段日志里取"失败的那个阶段"及其 0-based 序号与配置总阶段数（修复局部 --phases 打印 9/5）。"""
     try:
         record = json.loads(log_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return ("?", 0, 0)
+        return ("?", 0, max(0, int(fallback_total or 0)))
     for entry in reversed(record):
         if entry.get("ok") is False:
-            return (str(entry.get("phase", "?")),
-                    int(entry.get("index", 0)),
-                    len(record))
-    return ("?", 0, len(record))
+            idx = int(entry.get("index", 0))
+            entry_total = int(entry.get("phase_total") or 0)
+            fb_total = int(fallback_total or 0)
+            if entry_total > 0 or fb_total > 0:
+                total = max(entry_total, fb_total, len(record), idx + 1)
+            else:
+                total = len(record)
+            return (str(entry.get("phase", "?")), idx, total)
+    return ("?", 0, max(int(fallback_total or 0), len(record)))
 
 
 # --------------------------------------------------------------------- runner
@@ -629,8 +634,16 @@ def main() -> int:
             _write_summary(summary, args.summary)
             if completed.returncode != 0:
                 if not getattr(args, "plan_only", False) and not getattr(args, "dry_run", False):
+                    _cfg_total = 0
+                    try:
+                        _eff_cfg = yaml.safe_load(step_path.read_text(encoding="utf-8")) or {}
+                        _cfg_total = len(_eff_cfg.get("phases") or [])
+                    except Exception:  # noqa: BLE001
+                        _cfg_total = 0
                     failed_phase, failed_index, phases_total = failed_phase_from_log(
-                        RUNTIME / f"phase_log_{step}.json")
+                        RUNTIME / f"phase_log_{step}.json",
+                        fallback_total=_cfg_total,
+                    )
                     write_resume_state(
                         args.scope, args.mode, args.world, step,
                         failed_phase, failed_index, phases_total,

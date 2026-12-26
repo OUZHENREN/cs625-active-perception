@@ -134,7 +134,164 @@ class FrameParser:
 
 
 ZERO_FILE = REPO / "config" / "real" / "ft_sensor_calibration.json"
+COMMON_YAML = REPO / "config" / "tasks" / "common.yaml"
 STREAM_PS = r"C:\Users\Public\kwr75_stream.ps1"
+
+
+def load_gravity_model(
+    cal_path: pathlib.Path = ZERO_FILE,
+    common_path: pathlib.Path = COMMON_YAML,
+    gravity: float = G,
+) -> dict:
+    """加载单源空载/带件质量与传感器系质心（config/real/ft_sensor_calibration.json + common.yaml）。"""
+    empty_mass = 6.353
+    empty_cog = [0.0035, 0.0017, 0.0685]
+    try:
+        d = json.loads(cal_path.read_text(encoding="utf-8"))
+        if d.get("tool_mass_kg") is not None:
+            empty_mass = float(d["tool_mass_kg"])
+        cog_raw = d.get("cog_sensor_m") or d.get("cog_m")
+        if isinstance(cog_raw, list) and len(cog_raw) == 3:
+            empty_cog = [float(v) for v in cog_raw]
+    except Exception:  # noqa: BLE001
+        pass
+
+    wp_mass = 9.850
+    wp_cog_sensor = [-0.0460, 0.0, 0.3305]  # flange (-46, 0, 375.5) mm - ft_sensor (0, 0, 45) mm
+    try:
+        import yaml
+
+        cm = yaml.safe_load(common_path.read_text(encoding="utf-8")) or {}
+        if cm.get("tool_payload_with_workpiece_kg") and cm.get("tool_payload_empty_kg"):
+            wp_mass = float(cm["tool_payload_with_workpiece_kg"]) - float(cm["tool_payload_empty_kg"])
+        piv_mm = cm.get("workpiece_pivot_in_flange_mm")
+        if isinstance(piv_mm, list) and len(piv_mm) == 3:
+            wp_cog_sensor = [
+                float(piv_mm[0]) / 1000.0,
+                float(piv_mm[1]) / 1000.0,
+                (float(piv_mm[2]) - 45.0) / 1000.0,
+            ]
+    except Exception:  # noqa: BLE001
+        pass
+
+    carried_mass = empty_mass + wp_mass
+    carried_cog = [
+        (empty_mass * empty_cog[i] + wp_mass * wp_cog_sensor[i]) / max(carried_mass, 1e-6)
+        for i in range(3)
+    ]
+    return {
+        "empty_mass_kg": round(empty_mass, 4),
+        "empty_cog_sensor_m": [round(v, 5) for v in empty_cog],
+        "carried_mass_kg": round(carried_mass, 4),
+        "carried_cog_sensor_m": [round(v, 5) for v in carried_cog],
+        "gravity": float(gravity),
+    }
+
+
+class PoseGravityCompensator:
+    """Thread-safe real-time pose-tracked gravity compensator using single-source CS625 FK.
+
+    - Subscribes to `/joint_states` -> computes `R_base_to_sensor = cs625_fk(q)["T_ft"][:3, :3]`.
+    - Supports empty (`6.353 kg`) vs carried (`16.203 kg` + combined CoG) via `/cs625/grasp_state_event`
+      and `/ft_sensor/set_carrying` (`std_srvs/srv/SetBool`, aligned 1:1 with C++17 driver).
+    - When `/joint_states` has not arrived yet, safely falls back to passthrough (static tare only).
+    """
+
+    JOINTS = (
+        "shoulder_pan_joint",
+        "shoulder_lift_joint",
+        "elbow_joint",
+        "wrist_1_joint",
+        "wrist_2_joint",
+        "wrist_3_joint",
+    )
+
+    def __init__(self, model: dict | None = None) -> None:
+        m = model or load_gravity_model()
+        self._lock = threading.Lock()
+        self._empty_mass = float(m["empty_mass_kg"])
+        self._empty_cog = [float(v) for v in m["empty_cog_sensor_m"]]
+        self._carried_mass = float(m["carried_mass_kg"])
+        self._carried_cog = [float(v) for v in m["carried_cog_sensor_m"]]
+        self._gravity = float(m.get("gravity", G))
+        self._carrying = False
+        self._rot_bs = None  # 3x3 numpy array when /joint_states is live
+        self._last_js_ts = 0.0
+        self._fk_fn = None
+
+    def _get_fk(self):
+        if self._fk_fn is None:
+            scripts_dir = str(REPO / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            from real_roller_admittance_insert import cs625_fk
+
+            self._fk_fn = cs625_fk
+        return self._fk_fn
+
+    def update_joints(self, names: list[str] | tuple[str, ...], positions: list[float] | tuple[float, ...]) -> bool:
+        idx = {n: i for i, n in enumerate(names)}
+        q = []
+        for j in self.JOINTS:
+            i = idx.get(j)
+            if i is None or i >= len(positions):
+                return False
+            q.append(float(positions[i]))
+        import numpy as np
+
+        fk = self._get_fk()(np.asarray(q, dtype=float))
+        rot_bs = fk["T_ft"][:3, :3].copy()
+        with self._lock:
+            self._rot_bs = rot_bs
+            self._last_js_ts = time.time()
+        return True
+
+    def set_carrying(self, carrying: bool) -> str:
+        with self._lock:
+            self._carrying = bool(carrying)
+            m = self._carried_mass if self._carrying else self._empty_mass
+        return f"payload_set_{'workpiece' if carrying else 'empty'}_{m:.3f}kg"
+
+    def handle_grasp_event(self, event_text: str) -> bool | None:
+        ev = (event_text or "").strip().lower()
+        if any(k in ev for k in ("workpiece_detached", "carrying:false", "release", "detached")):
+            self.set_carrying(False)
+            return False
+        if any(k in ev for k in ("workpiece_attached", "carrying:true", "grasp_confirmed", "attached")):
+            self.set_carrying(True)
+            return True
+        return None
+
+    def gravity_free(self, phys6: list[float] | tuple[float, ...]) -> list[float]:
+        """Subtract posture-dependent gravity/moment from physical wrench (which already has zero_f/zero_m removed)."""
+        with self._lock:
+            rot_bs = self._rot_bs
+            carrying = self._carrying
+            mass = self._carried_mass if carrying else self._empty_mass
+            cog = self._carried_cog if carrying else self._empty_cog
+            g = self._gravity
+        if rot_bs is None:
+            return [float(v) for v in phys6[:6]]
+        f_ext, m_ext = compensate_gravity(
+            phys6[:3], phys6[3:6], rot_bs, mass, cog,
+            zero_force_n=(0.0, 0.0, 0.0), zero_torque_nm=(0.0, 0.0, 0.0), gravity=g,
+        )
+        return [f_ext[0], f_ext[1], f_ext[2], m_ext[0], m_ext[1], m_ext[2]]
+
+    @property
+    def has_pose(self) -> bool:
+        with self._lock:
+            return self._rot_bs is not None
+
+    @property
+    def carrying(self) -> bool:
+        with self._lock:
+            return self._carrying
+
+    @property
+    def active_mass_kg(self) -> float:
+        with self._lock:
+            return self._carried_mass if self._carrying else self._empty_mass
 
 
 class SessionTareState:
@@ -195,8 +352,12 @@ def _attach_tare_service(
     *,
     comp_topic: str = "/ft_sensor/wrench_compensated",
     tare_service: str = "/ft_sensor/tare",
+    gravity_comp: PoseGravityCompensator | None = None,
+    joint_states_topic: str = "/joint_states",
+    grasp_event_topic: str = "/cs625/grasp_state_event",
+    set_carrying_service: str = "/ft_sensor/set_carrying",
 ):
-    """Attach `/ft_sensor/wrench_compensated` publisher + `/ft_sensor/tare` Trigger service."""
+    """Attach `/ft_sensor/wrench_compensated`, `/ft_sensor/tare`, and optional live FK gravity-comp interfaces."""
     from geometry_msgs.msg import WrenchStamped
     from std_srvs.srv import Trigger
 
@@ -214,6 +375,37 @@ def _attach_tare_service(
         return resp
 
     srv = node.create_service(Trigger, tare_service, _on_tare)
+
+    if gravity_comp is not None:
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import String
+        from std_srvs.srv import SetBool
+
+        js_sub = node.create_subscription(
+            JointState,
+            joint_states_topic,
+            lambda m: gravity_comp.update_joints(m.name, m.position),
+            qos_profile_sensor_data,
+        )
+        ge_sub = node.create_subscription(
+            String,
+            grasp_event_topic,
+            lambda m: gravity_comp.handle_grasp_event(m.data),
+            10,
+        )
+
+        def _on_set_carrying(req, resp):
+            msg = gravity_comp.set_carrying(bool(req.data))
+            resp.success = True
+            resp.message = msg
+            node.get_logger().info(f"[ft_sensor_node] /ft_sensor/set_carrying -> {msg}")
+            return resp
+
+        carry_srv = node.create_service(SetBool, set_carrying_service, _on_set_carrying)
+        # Keep references alive on node to avoid GC
+        setattr(node, "_ft_extra_handles", (js_sub, ge_sub, carry_srv))
+
     return pub_comp, srv
 
 
@@ -425,13 +617,15 @@ def main() -> int:
     comp_topic = str(ros.get("compensated_topic", "/ft_sensor/wrench_compensated"))
     tare_service = str(ros.get("tare_service", "/ft_sensor/tare"))
     tare_state = SessionTareState(window=10)
+    gravity_comp = PoseGravityCompensator(load_gravity_model(gravity=gravity))
     pub_comp, _tare_srv = _attach_tare_service(
         node, tare_state, comp_topic=comp_topic, tare_service=tare_service,
+        gravity_comp=gravity_comp,
     )
     diag = node.create_publisher(String, str(ros.get("diagnostics_topic", "/ft_sensor/diagnostics")), 10)
     print(
         f"已连接 {port} @ {baud}，{'轮询' if args.poll else '流模式 1 kHz'} → "
-        f"发布 {topic} & {comp_topic}（服务 {tare_service}）"
+        f"发布 {topic} & {comp_topic}（FK 姿态重力补偿 + {tare_service} + /ft_sensor/set_carrying）"
     )
 
     stream = FrameParser(gravity, raw_unit)
@@ -459,9 +653,10 @@ def main() -> int:
                     f[0] - zero_f[0], f[1] - zero_f[1], f[2] - zero_f[2],
                     m[0] - zero_m[0], m[1] - zero_m[1], m[2] - zero_m[2],
                 ]
-                tare_state.record(phys)
+                gfree = gravity_comp.gravity_free(phys)
+                tare_state.record(gfree)
                 pub.publish(_make_wrench_msg(stamp, frame_id, phys))
-                pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(phys)))
+                pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(gfree)))
                 frames += 1
             now = time.time()
             if now - last_report >= 2.0:
@@ -479,6 +674,9 @@ def main() -> int:
                            "warn": bool(warn),
                            "tared": tare_state.tared,
                            "tare_offset_f": [round(v, 3) for v in tare_state.offset[:3]],
+                           "gravity_comp_active": gravity_comp.has_pose,
+                           "carrying": gravity_comp.carrying,
+                           "payload_mass_kg": gravity_comp.active_mass_kg,
                            "port": port, "baud": baud}
                 diag.publish(String(data=json.dumps(payload, ensure_ascii=False)))
                 message = (f"帧 {frames}｜{rate:.1f} Hz｜坏帧 {stream.bad_frames}"
@@ -535,15 +733,17 @@ def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: floa
     node = Node("ft_sensor_node")
     pub = node.create_publisher(WrenchStamped, topic, 50)
     tare_state = SessionTareState(window=10)
+    gravity_comp = PoseGravityCompensator(load_gravity_model())
     pub_comp, _tare_srv = _attach_tare_service(
         node, tare_state,
         comp_topic="/ft_sensor/wrench_compensated",
         tare_service="/ft_sensor/tare",
+        gravity_comp=gravity_comp,
     )
     diag = node.create_publisher(String, "/ft_sensor/diagnostics", 10)
     print(
         f"Windows COM7 流式读取 → 发布 {topic} & /ft_sensor/wrench_compensated"
-        f"（服务 /ft_sensor/tare；已扣校准零点 F={zero_f} M={zero_m}）"
+        f"（FK 姿态重力补偿 + /ft_sensor/tare + /ft_sensor/set_carrying；已扣校准零点 F={zero_f} M={zero_m}）"
     )
     started = time.time(); last = started; frames = 0; bad = 0; rate = 0.0
     try:
@@ -556,9 +756,10 @@ def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: floa
                 raw[0] - zero_f[0], raw[1] - zero_f[1], raw[2] - zero_f[2],
                 raw[3] - zero_m[0], raw[4] - zero_m[1], raw[5] - zero_m[2],
             ]
-            tare_state.record(phys)
+            gfree = gravity_comp.gravity_free(phys)
+            tare_state.record(gfree)
             pub.publish(_make_wrench_msg(stamp, frame_id, phys))
-            pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(phys)))
+            pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(gfree)))
             frames += 1; bad = d.get("bad", bad); rate = d.get("rate", rate)
             now = time.time()
             if now - last >= 2.0:
@@ -566,7 +767,10 @@ def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: floa
                     {"frames": frames, "rate_hz": rate, "bad_frames": bad,
                      "source": "windows:COM7", "zero_applied": True,
                      "tared": tare_state.tared,
-                     "tare_offset_f": [round(v, 3) for v in tare_state.offset[:3]]},
+                     "tare_offset_f": [round(v, 3) for v in tare_state.offset[:3]],
+                     "gravity_comp_active": gravity_comp.has_pose,
+                     "carrying": gravity_comp.carrying,
+                     "payload_mass_kg": gravity_comp.active_mass_kg},
                     ensure_ascii=False)))
                 last = now
             rclpy.spin_once(node, timeout_sec=0.0)

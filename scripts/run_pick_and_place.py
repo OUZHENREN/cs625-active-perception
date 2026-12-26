@@ -436,6 +436,66 @@ def apply_tilt_correction(node, xyz, desired_quat, tolerance_deg: float = 0.8,
     return ok, before, after
 
 
+def _fast_external_control_ports_up() -> bool:
+    """In-process (<0.3 ms) check that Elite external_control TCP sockets 50001/50003/50004 are ESTABLISHED."""
+    found: set[int] = set()
+    for p in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = pathlib.Path(p).read_text(encoding="utf-8").splitlines()[1:]
+        except OSError:
+            continue
+        for ln in lines:
+            fields = ln.split()
+            if len(fields) < 4 or fields[3] != "01":
+                continue
+            try:
+                port = int(fields[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if port in (50001, 50003, 50004):
+                found.add(port)
+    return found == {50001, 50003, 50004}
+
+
+def fast_check_command_position_sync(
+    measured_q: Sequence[float],
+    *,
+    last_commanded_path: pathlib.Path | None = None,
+    max_drift_rad: float = 0.02,
+    check_ports: bool = True,
+) -> tuple[bool, float, str]:
+    """In-process (<1 ms) command-position alignment check replacing 12.6 s sync_command_position.py subprocess.
+
+    Returns `(synced_ok, max_drift_rad_observed, detail)`:
+      - Compares live 6-axis `measured_q` against `runtime/last_commanded_pose.json` AND verifies
+        external_control sockets (50001/50003/50004) are ESTABLISHED.
+      - When `max_drift <= 0.02 rad (1.15 deg)` and sockets are up, clears immediately in <1 ms;
+        otherwise returns `False` so caller invokes `sync_command_position.py --apply --hold-only`.
+    """
+    q_meas = [float(v) for v in list(measured_q)[:6]]
+    if len(q_meas) != 6:
+        return False, float("inf"), "measured_q_incomplete"
+    lp = last_commanded_path if last_commanded_path is not None else (REPO / "runtime" / "last_commanded_pose.json")
+    try:
+        payload = json.loads(lp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, float("inf"), f"last_commanded_missing:{type(exc).__name__}"
+    names = payload.get("joint_names") or []
+    positions = payload.get("positions") or []
+    if len(names) != 6 or len(positions) != 6:
+        return False, float("inf"), "last_commanded_malformed"
+    name_to_pos = dict(zip(names, positions))
+    if not all(j in name_to_pos for j in JOINTS):
+        return False, float("inf"), "last_commanded_joint_mismatch"
+    q_cmd = [float(name_to_pos[j]) for j in JOINTS]
+    max_err = max(abs(q_meas[i] - q_cmd[i]) for i in range(6))
+    if check_ports and not _fast_external_control_ports_up():
+        return False, max_err, "external_control_ports_not_estab"
+    if max_err > float(max_drift_rad):
+        return False, max_err, f"drift_{math.degrees(max_err):.2f}deg_gt_{math.degrees(max_drift_rad):.2f}deg"
+    return True, max_err, f"inproc_synced(max_drift={math.degrees(max_err):.2f}deg)"
+
+
 def switch_payload(profile: str, node=None) -> bool:
     """切机器人负载档（空载/带件）。带件时绝对力矩上限也随之为 45 N·m。
 
@@ -1480,7 +1540,7 @@ class Runner(Node):
                 pos1 = self.gripper("status").get("position_mm")
                 if pos1 is not None and float(pos1) >= stage1 - 3.0:
                     break
-                time.sleep(0.18)
+                time.sleep(0.10)
             final_speed = 25.0
         else:
             final_speed = float(speed_mm_s) if speed_mm_s is not None else (45.0 if target <= 1.0 else 25.0)
@@ -1493,8 +1553,9 @@ class Runner(Node):
                 position = status.get("position_mm")
                 st = status.get("state")
                 if position is not None and abs(float(position) - target) <= tol_mm and st in (0, 2, None):
+                    self._last_gripper_pos_mm = float(position)
                     return True
-                time.sleep(0.22)
+                time.sleep(0.10)
             self.get_logger().warn(f"grip_and_wait({target:.1f} mm) attempt {attempt + 1} timed out; retrying")
         return False
 
@@ -2118,26 +2179,28 @@ class Runner(Node):
         except Exception:  # noqa: BLE001
             pass
 
-        # One-shot startup controller-memory alignment (mirrors execute_assembly_chunks.py Hard Gate 0):
-        # if manual drag left controller command memory stale, align zero-displacement before first C++ move.
+        # One-shot startup controller-memory alignment (<1 ms in-process fast path replacing 12.6 s subprocess):
+        # compares live arm_positions() against runtime/last_commanded_pose.json + external_control sockets;
+        # falls back to sync_command_position.py --apply --hold-only ONLY if drift > 0.02 rad or missing.
         if not getattr(self, "_cpp_cmd_synced", False):
-            _sync_script = REPO / "scripts" / "sync_command_position.py"
-            if _sync_script.exists():
-                try:
-                    _chk = subprocess.run(
-                        [sys.executable, str(_sync_script)],
-                        capture_output=True, text=True, timeout=60,
-                    )
-                    if _chk.returncode == 1:
-                        self.get_logger().warn("[C++17 首动前校准] 检测到控制器记忆与实测位置偏差，执行零位移对齐...")
+            _synced_fast, _drift_rad, _sync_det = fast_check_command_position_sync(self.arm_positions())
+            if _synced_fast:
+                self.get_logger().info(f"[C++17 首动前校准] 进程内快速核验通过: {_sync_det}")
+            else:
+                _sync_script = REPO / "scripts" / "sync_command_position.py"
+                if _sync_script.exists():
+                    try:
+                        self.get_logger().warn(
+                            f"[C++17 首动前校准] 进程内未直接放行 ({_sync_det})，调用 sync_command_position.py 对齐..."
+                        )
                         _fix = subprocess.run(
                             [sys.executable, str(_sync_script), "--apply", "--hold-only"],
                             capture_output=True, text=True, timeout=120,
                         )
                         if _fix.returncode != 0:
                             return True, False, "COMMAND_POSITION_SYNC_FAILED: run rehang_after_manual.py"
-                except Exception as _sync_exc:  # noqa: BLE001
-                    self.get_logger().warn(f"[C++17 首动前校准跳过] {_sync_exc}")
+                    except Exception as _sync_exc:  # noqa: BLE001
+                        self.get_logger().warn(f"[C++17 首动前校准跳过] {_sync_exc}")
             self._cpp_cmd_synced = True
 
         eff_profile = safety_profile
@@ -3813,6 +3876,7 @@ def safe_release_workpiece_verified(
 
     if hasattr(node, "_grasp_event") and node._grasp_event is not None:
         node._grasp_event.publish(String(data="release_confirmed"))
+        node._grasp_event.publish(String(data="workpiece_detached"))
     return True, f"4-gate verified release OK (pos={float(pos_mm):.2f} mm, payload=empty, detached)"
 
 
@@ -4496,6 +4560,13 @@ def main() -> int:
         if ok and not plan_only and cfg.world == "real" and name in PAYLOAD_SWITCH_PHASES:
             switch_payload(PAYLOAD_SWITCH_PHASES[name], node=node)
             try:
+                if hasattr(node, "_grasp_event") and node._grasp_event is not None:
+                    node._grasp_event.publish(
+                        String(data="workpiece_attached" if name == "grip" else "workpiece_detached")
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            try:
                 from pipeline.carry_trace import mark_carry_trace_released, start_carry_trace
                 if name == "grip":
                     start_carry_trace(
@@ -4551,8 +4622,9 @@ def main() -> int:
                                   "status": "ok" if ok else "failed",
                                   "detail": record[-1]["detail"],
                                   "plan_only": plan_only})
-        # 记录 0-based 序号：续跑按序号重试，避免重名阶段（observe:slot_coarse 出现两次）错位
+        # 记录 0-based 序号与配置总阶段数：续跑按序号重试且局部 --phases 时不会打印 9/5
         record[-1]["index"] = index
+        record[-1]["phase_total"] = len(phases)
         node.get_logger().info(f"[{name}] ok={ok} {record[-1]['detail']}")
         Path(args.log).write_text(json.dumps(record, indent=2), encoding="utf-8")
         # --until：跑到指定阶段就停（这个 helper 之前漏了，导致 --until 不生效）
@@ -4768,8 +4840,13 @@ def main() -> int:
                             node.get_logger().warn(f"[prefetch:lift] 提交跳过: {_pfc_exc}")
                     # 涨紧夹持：init 已把手指闭合归零，进入抓取位后再张开到 grip_width，
                     # 靠"从内侧撑开"夹住手柄（示教模式的 [7] open to grip width 同义）。
+                    node._last_gripper_pos_mm = None
                     gripped = node.grip_and_wait(cfg.grip_width_mm, cfg.grip_current)
-                    position = node.gripper("status").get("position_mm")
+                    position = (
+                        node._last_gripper_pos_mm
+                        if (gripped and node._last_gripper_pos_mm is not None)
+                        else node.gripper("status").get("position_mm")
+                    )
                     # 示教经验（2026-11-12 所有者确认）：必须张开到 50 mm 才能完全撑住扶手，
                     # 所以判据用"接近目标开度"，而不是历史遗留的 40 mm。
                     held = (position is not None
