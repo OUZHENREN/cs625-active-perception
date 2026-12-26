@@ -1265,6 +1265,104 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         )
         return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
 
+    async def api_mission_plan_preview_only(req: Request):
+        """Real-Mode Pure Offline 3D Preview: NEVER moves the physical arm (--plan-only only)."""
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        if ctrl.estop_active:
+            return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停"}, status_code=409)
+        if not ctrl.ros.running:
+            ctrl.ros.start()
+        mv_ok, mv_missing = await asyncio.to_thread(ctrl.ros.is_moveit_available)
+        if not mv_ok:
+            miss_txt = ", ".join(mv_missing[:3])
+            msg = f"真机 MoveIt 服务未在线（缺少 {miss_txt}），纯离线 3D 预演也需要 MoveIt 规划服务；请先启动真机栈或切至 MuJoCo 仿真"
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
+
+        scope = str(body.get("scope", "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
+        real_cap = float(np.clip(speed_tier, 0.05, 0.30))
+        if speed_tier > 0.30 + 1e-6:
+            real_cap = 0.20
+        ctrl.speed_tier_rad_s = real_cap
+        ctrl_mode = str(body.get("controller_mode", "B"))
+        if ctrl_mode not in ("B", "C_RL", "legacy"):
+            ctrl_mode = "B"
+        nbv_mode = str(body.get("nbv_mode", ctrl.nbv_mode or "fisher_active"))
+        if nbv_mode not in ("fisher_active", "fisher_local", "station"):
+            nbv_mode = "fisher_active"
+        ctrl.nbv_mode = nbv_mode
+        max_depth_mm = float(body.get("max_depth_mm", 0.0) or 0.0)
+        reuse_slot_pose = bool(body.get("reuse_slot_pose", False))
+        replay_speed = float(body.get("replay_speed_mult", ctrl.sim.plan_replay_speed))
+
+        all_phases = load_scope_phases(scope)
+        manip_phases = [p["key"] for p in all_phases if p["group"] not in ("感知", "建模")]
+        phases = body.get("phases")
+        plan_phases = [str(p) for p in phases] if isinstance(phases, list) and phases else manip_phases
+
+        cmd = [
+            sys.executable, str(REPO_ROOT / "scripts" / "run_task.py"),
+            "--scope", scope, "--mode", "efficient", "--world", "real",
+            "--nbv-mode", nbv_mode, "--force-controller", ctrl_mode,
+            "--plan-only", "--max-joint-speed", f"{real_cap:.3f}",
+        ]
+        if real_cap > 0.20 + 1e-6:
+            cmd.append("--allow-fast-unloaded")
+        if max_depth_mm > 0.0:
+            cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
+        if reuse_slot_pose:
+            cmd.append("--reuse-slot-pose")
+        if plan_phases:
+            cmd += ["--phases", ",".join(plan_phases)]
+
+        ctrl.real_preview_gate.update({
+            "ready": False,
+            "verdict": "RUNNING",
+            "verified_at_ts": 0.0,
+            "scope": scope,
+            "controller_mode": ctrl_mode,
+            "speed_tier_rad_s": real_cap,
+            "nbv_mode": nbv_mode,
+            "reuse_slot_pose": reuse_slot_pose,
+            "max_depth_mm": max_depth_mm,
+            "manip_phases": list(manip_phases),
+            "collision_count": 0,
+            "collision_detail": "",
+            "summary": "纯离线 3D 预演规划中（不动真机，复用已有实测位姿）...",
+        })
+
+        def _on_plan_done(rc_p: int, _lbl_p: str) -> None:
+            if rc_p != 0:
+                ctrl.real_preview_gate.update({
+                    "ready": False,
+                    "verdict": "BLOCK",
+                    "verified_at_ts": time.time(),
+                    "summary": f"纯离线 3D 预演规划失败 (exit={rc_p})，若尚无实测位姿请先运行【① 动臂拍照并预演】",
+                })
+                return
+            res_rp = ctrl.sim.start_plan_replay(
+                speed_mult=replay_speed,
+                on_finish=ctrl._update_preview_gate_from_replay,
+            )
+            if not res_rp.get("ok"):
+                ctrl.real_preview_gate.update({
+                    "ready": False,
+                    "verdict": "BLOCK",
+                    "verified_at_ts": time.time(),
+                    "summary": str(res_rp.get("error") or "3D 预演回放启动失败"),
+                })
+
+        ok, msg = ctrl.start_subprocess(
+            f"纯离线 3D 预演（不动真机·{scope}/real/{ctrl_mode}）", cmd, on_complete=_on_plan_done
+        )
+        return JSONResponse(
+            {"ok": ok, "message": msg, "command": " ".join(cmd), "moves_robot": False},
+            status_code=200 if ok else 409,
+        )
+
     async def api_mission_perceive_and_preview(req: Request):
         """Real-Mode Step ①: Perceive live workpiece/slot -> automatically plan-only manip -> 3D collision preview (PASS/BLOCK)."""
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
@@ -1564,6 +1662,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/studio/start", api_studio_start, methods=["POST"]),
             Route("/api/studio/stop", api_studio_stop, methods=["POST"]),
             Route("/api/mission/dry_run", api_mission_dry_run, methods=["POST"]),
+            Route("/api/mission/plan_preview_only", api_mission_plan_preview_only, methods=["POST"]),
             Route("/api/mission/perceive_and_preview", api_mission_perceive_and_preview, methods=["POST"]),
             Route("/api/mission/execute_after_preview", api_mission_execute_after_preview, methods=["POST"]),
             Route("/api/task/stop", api_task_stop, methods=["POST"]),

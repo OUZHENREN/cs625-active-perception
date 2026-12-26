@@ -63,9 +63,9 @@ html, body {
 
 /* Persistent 48px Industrial Top Safety Bar */
 .topbar {
-  height: 48px; padding: 0 10px;
+  height: 48px; padding: 0 8px;
   background: var(--surface); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
   position: sticky; top: 0; z-index: 40;
 }
 .topbar-brand { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
@@ -92,7 +92,8 @@ html, body {
 .gate-led.bad { color: var(--danger); background: var(--danger-bg); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .gate-led.bad .dot { background: var(--danger); }
 
-.topbar-actions { display: flex; align-items: center; gap: 6px; }
+.topbar-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.topbar-gates .pill { padding: 2px 5px; font-size: 10.5px; }
 .pill {
   display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 4px;
   font-family: var(--font-mono); font-size: 11px; font-weight: 600; white-space: nowrap;
@@ -153,7 +154,7 @@ html, body {
 .pane-head .tag-ros { white-space: nowrap; }
 
 /* High-Density Grids */
-.mission-grid-3 { display: grid; grid-template-columns: 308px minmax(380px, 1.45fr) 338px; gap: 10px; align-items: start; }
+.mission-grid-3 { display: grid; grid-template-columns: 292px minmax(360px, 1.45fr) 318px; gap: 10px; align-items: start; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .grid-force { display: grid; grid-template-columns: 1.45fr 1fr; gap: 10px; align-items: start; }
 .kpi-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
@@ -480,6 +481,32 @@ details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
 .preview-gate-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; }
 .preview-gate-metrics { font-size: 10.5px; color: var(--text-muted); line-height: 1.35; word-break: break-word; }
 
+.btn-safe-outline {
+  background: rgba(14, 165, 233, 0.11); border-color: rgba(56, 189, 248, 0.55); color: #7dd3fc; font-weight: 600;
+}
+.btn-safe-outline:hover:not(:disabled) { background: rgba(14, 165, 233, 0.22); }
+.btn-safe-outline:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.motion-tag {
+  display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 3px;
+  font-size: 10px; font-weight: 600; line-height: 1.45; vertical-align: middle; white-space: nowrap;
+}
+.tag-static { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+.tag-vision { background: rgba(255, 255, 255, 0.18); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.35); }
+.tag-move { background: rgba(245, 158, 11, 0.20); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.5); }
+
+.adv-phases-box {
+  border: 1px solid var(--border); border-radius: 5px; background: var(--surface-alt); padding: 5px 8px;
+}
+.adv-phases-summary {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11.5px; font-weight: 600;
+  color: var(--text-muted); user-select: none; list-style: none;
+}
+.adv-phases-summary::-webkit-details-marker { display: none; }
+.adv-phases-summary::before { content: "▸"; font-size: 11px; color: var(--accent); transition: transform 0.15s ease; }
+.adv-phases-box[open] .adv-phases-summary::before { content: "▾"; }
+.adv-phases-body { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; }
+
 .maint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 
 /* Home Tab KWR75 Compact 6-KPI Strip */
@@ -541,7 +568,7 @@ details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
   .effort-mini-head { font-size: 11.5px; }
   .effort-mini canvas { height: 42px; }
 }
-@media (max-width: 1400px) {
+@media (max-width: 1320px) {
   .mission-grid-3 { grid-template-columns: 295px 1fr; }
   .mission-grid-3 > :nth-child(3) { grid-column: 1 / -1; }
 }

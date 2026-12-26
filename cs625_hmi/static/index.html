@@ -87,14 +87,6 @@
               </div>
             </div>
 
-            <div class="form-inline ros-only hidden">
-              <label>模式</label>
-              <div class="seg-group" id="actionGroup">
-                <button class="seg-btn active" data-action="plan-only">3D 预演</button>
-                <button class="seg-btn" data-action="confirm">确认执行</button>
-              </div>
-            </div>
-
             <div class="form-inline">
               <label>力控</label>
               <div class="seg-group" id="ctrlModeGroup">
@@ -161,35 +153,53 @@
                 <span>60 min 内复用插槽测量（省 ~11 s）</span>
               </label>
 
-              <!-- 3-Step Real Workflow: ① Perceive + 3D Preview -> ② Confirm Manip (PASS-locked) -> ③ Full Direct -->
+              <!-- Clear 3-Action Real Workflow: Zero-Motion Offline Preview vs Live-Vision Preview vs Confirm Manip -->
               <div class="preview-gate-box" id="realPreviewGateBox">
                 <div class="preview-gate-head">
-                  <strong>实测 3D 预演校核</strong>
+                  <strong>真机三步流 · 3D 碰撞校核</strong>
                   <span class="pill" id="realPreviewVerdictPill">未预演</span>
                 </div>
                 <div class="preview-gate-metrics mono" id="realPreviewMetrics">自间隙 -- · 护罩 -- · 带件-插槽 --</div>
-                <div class="btn-row" style="gap:6px; margin-top:4px;">
-                  <button class="btn btn-primary btn-sm" id="btnRealPerceivePreview" style="flex:1.25; height:32px;">① 感知并预演</button>
-                  <button class="btn btn-ok-outline btn-sm" id="btnRealExecPreview" style="flex:1; height:32px;" disabled title="须先完成【① 感知并预演】且 3D 碰撞校核为 PASS（15 min 内）方可解锁">② 确认执行抓插</button>
+                <button class="btn btn-sm btn-safe-outline" id="btnRealOfflinePreview" style="width:100%; height:30px; margin-top:2px;" title="绝对不动真机：复用最近已落盘的工件/插槽实测位姿做 MoveIt 规划与 3D 碰撞回放">
+                  纯离线 3D 预演 <span class="motion-tag tag-static">不动真机</span>
+                </button>
+                <div class="btn-row" style="gap:6px; margin-top:2px;">
+                  <button class="btn btn-primary btn-sm" id="btnRealPerceivePreview" style="flex:1.25; height:34px;" title="会空载移动机械臂拍照感知（不抓不插），拍完自动离线规划抓插并 3D 碰撞预演">
+                    ① 动臂拍照并预演 <span class="motion-tag tag-vision">仅拍照</span>
+                  </button>
+                  <button class="btn btn-ok-outline btn-sm" id="btnRealExecPreview" style="flex:1; height:34px;" disabled title="须先通过 3D 碰撞校核 PASS（15 min 内）方可解锁执行真机抓插">
+                    ② 确认执行抓插 <span class="motion-tag tag-move">动臂抓插</span>
+                  </button>
                 </div>
               </div>
 
-              <div class="cycle-timer-bar">
-                <span>总预估 <strong class="mono" id="estTotalText">~76 s</strong></span>
-                <span>已用 <strong class="mono" id="elapsedTotalText">0.0 s</strong></span>
-                <span>剩余 <strong class="mono" id="etaRemainText">--</strong></span>
-              </div>
+              <details class="adv-phases-box" id="rosAdvancedPhases">
+                <summary class="adv-phases-summary">
+                  <span>高级：按勾选阶段直跑</span>
+                  <span class="muted mono" style="margin-left:auto;"><span id="phaseCountText">0/0</span> · <strong id="estTotalText">~76 s</strong></span>
+                </summary>
+                <div class="adv-phases-body">
+                  <div class="cycle-timer-bar">
+                    <span>已用 <strong class="mono" id="elapsedTotalText">0.0 s</strong></span>
+                    <span>剩余 <strong class="mono" id="etaRemainText">--</strong></span>
+                  </div>
 
-              <div class="btn-row">
-                <button class="btn btn-sm" id="btnPhaseAll">全选</button>
-                <button class="btn btn-sm" id="btnPhasePercept">仅感知</button>
-                <button class="btn btn-sm" id="btnPhaseManip">仅抓插</button>
-                <button class="btn btn-sm hidden" id="btnPhaseRemain" title="跳过本次会话已完成阶段，只保留未完成阶段">仅选剩余</button>
-                <button class="btn btn-sm" id="btnPhaseNone">清空</button>
-                <span class="muted mono" id="phaseCountText" style="margin-left:auto;">0/0</span>
-              </div>
+                  <div class="btn-row">
+                    <button class="btn btn-sm" id="btnPhaseAll">全选</button>
+                    <button class="btn btn-sm" id="btnPhasePercept">仅感知</button>
+                    <button class="btn btn-sm" id="btnPhaseManip">仅抓插</button>
+                    <button class="btn btn-sm hidden" id="btnPhaseRemain" title="跳过本次会话已完成阶段，只保留未完成阶段">仅选剩余</button>
+                    <button class="btn btn-sm" id="btnPhaseNone">清空</button>
+                  </div>
 
-              <div class="phase-list" id="phaseChecklist"></div>
+                  <div class="phase-list" id="phaseChecklist"></div>
+
+                  <div class="btn-row" style="gap:6px; margin-top:4px;">
+                    <button class="btn btn-sm btn-safe-outline" id="btnRunSelectedPreview" style="flex:1; height:31px;" title="仅对勾选阶段运行 --plan-only 与 3D 回放，绝对不动真机">预演所选（不动真机）</button>
+                    <button class="btn btn-sm btn-warn-outline" id="btnRunSelectedConfirm" style="flex:1; height:31px;" title="对勾选阶段在真机下发 --confirm 执行（需二次弹窗确认）">确认执行所选（动真机）</button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <!-- Guided Recovery Strip (auto-shown ONLY when paused / stopped / E-stopped / failed) -->
@@ -580,7 +590,7 @@
             </div>
             <div class="cam-tile cam-tile-lg">
               <img id="visionOverheadImg" src="/snapshot/sim/overhead" alt="顶置相机" />
-              <span class="cam-tag" id="visionOverheadTag">顶置 USB 60fps（全局宽视野）</span>
+              <span class="cam-tag" id="visionOverheadTag">顶置 USB 30fps（全局宽视野）</span>
             </div>
           </div>
         </div>

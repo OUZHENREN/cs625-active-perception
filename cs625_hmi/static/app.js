@@ -263,7 +263,7 @@
   }
   [
     ["#visionWristImg", "腕部 PS800-E1 实时画面"],
-    ["#visionOverheadImg", "顶置 USB 60fps 实时画面"],
+    ["#visionOverheadImg", "顶置 USB 30fps 实时画面"],
     ["#visionOverlayWorkpieceImg", "工件 6-DOF 青色轮廓复核"],
     ["#visionOverlaySlotImg", "插槽主体 6-DOF 青色轮廓复核"],
   ].forEach(([sel, title]) => {
@@ -516,7 +516,9 @@
     }
 
     // Primary mission button bar
+    const primaryBar = $("#missionPrimaryBar");
     if (state.source === "sim") {
+      if (primaryBar) primaryBar.classList.remove("hidden");
       if (simDemo) {
         if (btnPause) {
           btnPause.classList.remove("hidden");
@@ -546,30 +548,37 @@
       if (btnPause) btnPause.classList.add("hidden");
       if (btnReset) btnReset.classList.add("hidden");
       btn.style.flex = "1";
+      // In Real ROS 2 mode, avoid any conflicting bottom "run" button while idle:
+      // all entry points live inside the explicit motion-labeled 3-action panel and advanced drawer;
+      // show the bottom bar ONLY when running (as Stop) or E-stopped.
       if (busy) {
+        if (primaryBar) primaryBar.classList.remove("hidden");
         btn.textContent = "中止当前任务";
         btn.className = "btn btn-danger-outline";
         btn.disabled = false;
+      } else if (estop) {
+        if (primaryBar) primaryBar.classList.remove("hidden");
+        btn.textContent = "已急停（请先解除急停）";
+        btn.className = "btn btn-danger-outline";
+        btn.disabled = true;
       } else {
-        btn.className = "btn btn-primary";
-        btn.disabled = estop;
-        if (estop) {
-          btn.textContent = "已急停（请先解除急停）";
-        } else if (state.action === "plan-only") {
-          btn.textContent = `③ 仅运行${scopeZh} 3D 预演`;
-        } else {
-          btn.textContent = `③ 全流程直跑${scopeZh}（确认执行）`;
-        }
+        if (primaryBar) primaryBar.classList.add("hidden");
       }
-      // Sync 3-step guided buttons (① Perceive+Preview, ② Confirm Manip locked by PASS verdict)
+      // Sync explicit Real workflow buttons (Zero-Motion Offline Preview, ① Vision+Preview, ② Confirm Manip, Advanced)
       const gate = t.real_preview_gate || {};
+      const btnP0 = $("#btnRealOfflinePreview");
       const btnP1 = $("#btnRealPerceivePreview");
       const btnP2 = $("#btnRealExecPreview");
+      const btnAdvPrev = $("#btnRunSelectedPreview");
+      const btnAdvExec = $("#btnRunSelectedConfirm");
       const vPill = $("#realPreviewVerdictPill");
       const mLine = $("#realPreviewMetrics");
       const gBox = $("#realPreviewGateBox");
+      if (btnP0) btnP0.disabled = busy || estop;
       if (btnP1) btnP1.disabled = busy || estop;
       if (btnP2) btnP2.disabled = busy || estop || !gate.ready;
+      if (btnAdvPrev) btnAdvPrev.disabled = busy || estop;
+      if (btnAdvExec) btnAdvExec.disabled = busy || estop;
       if (vPill && gBox) {
         const vd = String(gate.verdict || "NONE");
         const mapTxt = {
@@ -777,15 +786,6 @@
   $$("#fsScopeGroup .seg-btn").forEach((b) => {
     b.addEventListener("click", () => loadCatalog(b.dataset.scope));
   });
-  $$("#actionGroup .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      $$("#actionGroup .seg-btn").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      state.action = b.dataset.action;
-      updateRunButtonLabel();
-    });
-  });
-
   function selectRemainingPhases() {
     const t = state.lastTelemetry || {};
     const timings = t.phase_timings || {};
@@ -800,13 +800,14 @@
     checks.forEach((c, idx) => {
       c.checked = idx >= firstIncompleteIdx;
     });
+    if ($("#rosAdvancedPhases")) $("#rosAdvancedPhases").open = true;
     updatePhaseBudget();
     const remainCnt = checks.length - firstIncompleteIdx;
     const startPhase = state.phases[firstIncompleteIdx];
     const startLbl = startPhase ? startPhase.label : checks[firstIncompleteIdx].dataset.key;
     setFeedback(
       $("#missionFeedback"),
-      `已选中剩余 ${remainCnt}/${checks.length} 个阶段（从「${startLbl}」起续跑）；请核对模式后点击下方主按钮执行`,
+      `已选中剩余 ${remainCnt}/${checks.length} 个阶段（从「${startLbl}」起续跑）；请点击展开区底部的【预演所选】或【确认执行所选】`,
       false
     );
   }
@@ -904,8 +905,9 @@
         return;
       }
       $$("#phaseChecklist input").forEach((c) => (c.checked = true));
+      if ($("#rosAdvancedPhases")) $("#rosAdvancedPhases").open = true;
       updatePhaseBudget();
-      setFeedback($("#missionFeedback"), "已恢复勾选全部阶段（准备从头运行，请点击下方主按钮）", false);
+      setFeedback($("#missionFeedback"), "已恢复勾选全部阶段（准备从头运行，请在展开区选【预演所选】或【确认执行所选】）", false);
     });
   }
   if ($("#btnRecRehang")) {
@@ -959,14 +961,39 @@
     });
   }
 
+  if ($("#btnRealOfflinePreview")) {
+    $("#btnRealOfflinePreview").addEventListener("click", async () => {
+      if (state.source !== "ros2") return;
+      setViewportCamera("overview");
+      setFeedback($("#missionFeedback"), "正在执行纯离线 3D 预演规划（绝对不动真机）...", false);
+      const r = await apiJson("/api/mission/plan_preview_only", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: state.scope,
+          speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+          nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
+          max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
+          reuse_slot_pose: Boolean($("#chkReuseSlotPose")?.checked),
+          controller_mode: state.controllerMode,
+          replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
+        }),
+      });
+      if (r.ok && r.data.ok) {
+        setFeedback($("#missionFeedback"), "纯离线 3D 预演已启动（不动真机）：MoveIt 规划完成后自动回放碰撞校核", false);
+      } else {
+        setFeedback($("#missionFeedback"), r.data.error || r.data.message || "纯离线 3D 预演启动失败", true);
+      }
+    });
+  }
+
   if ($("#btnRealPerceivePreview")) {
     $("#btnRealPerceivePreview").addEventListener("click", async () => {
       if (state.source !== "ros2") return;
       if (state.scope !== "unload") {
-        if (!window.confirm("步骤 ① 将先在真机执行视觉感知（不动夹爪/不抓不插），完成后自动规划抓插轨迹并播放 3D 碰撞预演，确认开始？")) return;
+        if (!window.confirm("【注意：将移动真机】步骤 ① 会先空载移动机械臂完成工件/插槽视觉拍照（不动夹爪、不抓不插），拍完后自动离线规划抓插轨迹并播放 3D 碰撞预演。确认周边安全后开始？")) return;
       }
       setViewportCamera("overview");
-      setFeedback($("#missionFeedback"), "① 正在执行现场感知并在完成后自动生成 3D 碰撞预演...", false);
+      setFeedback($("#missionFeedback"), "① 正在执行现场动臂拍照，拍完自动生成 3D 碰撞预演...", false);
       const r = await apiJson("/api/mission/perceive_and_preview", {
         method: "POST",
         body: JSON.stringify({
@@ -980,7 +1007,7 @@
         }),
       });
       if (r.ok && r.data.ok) {
-        setFeedback($("#missionFeedback"), "① 已启动：先采现场实测位姿，随后自动 3D 预演并校验 465 mm 包络净空", false);
+        setFeedback($("#missionFeedback"), "① 已启动：先空载动臂拍照采实测位姿，随后自动 3D 预演并校验 465 mm 包络净空", false);
       } else {
         setFeedback($("#missionFeedback"), r.data.error || r.data.message || "步骤 ① 启动失败", true);
       }
@@ -990,7 +1017,7 @@
   if ($("#btnRealExecPreview")) {
     $("#btnRealExecPreview").addEventListener("click", async () => {
       if (state.source !== "ros2") return;
-      if (!window.confirm("步骤 ② 将复用刚刚 3D 预演通过的实测位姿，直接执行真机抓取与插装（不重拍），确认周边安全？")) return;
+      if (!window.confirm("【注意：将移动真机抓插】步骤 ② 将复用刚刚 3D 预演通过的实测位姿，直接执行真机抓取与插装（不重拍），确认周边安全？")) return;
       setFeedback($("#missionFeedback"), "② 正在下发抓插执行...", false);
       const r = await apiJson("/api/mission/execute_after_preview", {
         method: "POST",
@@ -1002,6 +1029,61 @@
         setFeedback($("#missionFeedback"), r.data.error || r.data.message || "步骤 ② 被拦截或启动失败", true);
       }
     });
+  }
+
+  async function runSelectedRealPhases(actionMode) {
+    if (state.source !== "ros2") return;
+    const selectedKeys = $$("#phaseChecklist input:checked").map((c) => c.dataset.key);
+    if (!selectedKeys.length) {
+      setFeedback($("#missionFeedback"), "请至少勾选 1 个阶段后再运行", true);
+      return;
+    }
+    let confirmed = false;
+    if (actionMode === "confirm") {
+      if (!window.confirm(`【注意：将移动真机】即将在真机执行所选 ${selectedKeys.length} 个阶段，确认机械臂周围安全且已通过四项健康检查？`)) return;
+      confirmed = true;
+    } else {
+      setViewportCamera("overview");
+    }
+    setFeedback(
+      $("#missionFeedback"),
+      actionMode === "plan-only" ? "正在 MoveIt 离线规划所选阶段（不动真机）..." : "正在提交真机执行任务...",
+      false
+    );
+    const r = await apiJson("/api/mission/dry_run", {
+      method: "POST",
+      body: JSON.stringify({
+        scope: state.scope,
+        world: "real",
+        action: actionMode,
+        speed_tier_rad_s: parseFloat($("#speedTierSel").value),
+        nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
+        max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
+        reuse_slot_pose: Boolean($("#chkReuseSlotPose")?.checked),
+        controller_mode: state.controllerMode,
+        replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
+        phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
+        confirmed,
+      }),
+    });
+    if (r.ok && r.data.ok) {
+      setFeedback(
+        $("#missionFeedback"),
+        actionMode === "plan-only"
+          ? "MoveIt 规划中，完成后自动播放 3D 预演动画（不动真机）"
+          : `已启动真机执行（力控 ${state.controllerMode}），请在终端与遥测区实时监测`,
+        false
+      );
+    } else {
+      setFeedback($("#missionFeedback"), r.data.error || r.data.message || "任务启动失败", true);
+    }
+  }
+
+  if ($("#btnRunSelectedPreview")) {
+    $("#btnRunSelectedPreview").addEventListener("click", () => runSelectedRealPhases("plan-only"));
+  }
+  if ($("#btnRunSelectedConfirm")) {
+    $("#btnRunSelectedConfirm").addEventListener("click", () => runSelectedRealPhases("confirm"));
   }
 
   $("#btnRunMission").addEventListener("click", async () => {
@@ -1018,46 +1100,9 @@
       return;
     }
     state.world = state.source === "ros2" ? "real" : "sim";
-    // In MuJoCo Sim mode, ALWAYS run the live native MuJoCo closed-loop physics engine directly (never MoveIt!)
     if (state.source === "sim") {
       await startDemoAction();
       return;
-    }
-    const selectedKeys = $$("#phaseChecklist input:checked").map((c) => c.dataset.key);
-    let confirmed = false;
-    if (state.action === "confirm" && state.world === "real") {
-      if (!window.confirm("即将在真机执行效率主线，确认机械臂周围安全且已通过四项健康检查？")) return;
-      confirmed = true;
-    }
-    setFeedback($("#missionFeedback"), state.action === "plan-only" ? "正在 MoveIt 规划并准备 3D 预演动画..." : "正在提交任务...", false);
-    if (state.action === "plan-only") {
-      setViewportCamera("overview");
-    }
-    const r = await apiJson("/api/mission/dry_run", {
-      method: "POST",
-      body: JSON.stringify({
-        scope: state.scope,
-        world: state.world,
-        action: state.action,
-        speed_tier_rad_s: parseFloat($("#speedTierSel").value),
-        nbv_mode: $("#nbvModeSel")?.value || "fisher_active",
-        max_depth_mm: parseFloat($("#insertDepthCapSel")?.value || "0"),
-        reuse_slot_pose: Boolean($("#chkReuseSlotPose")?.checked),
-        controller_mode: state.controllerMode,
-        replay_speed_mult: parseFloat($("#planReplaySpeedSel")?.value || "4"),
-        phases: selectedKeys.length < state.phases.length ? selectedKeys : [],
-        confirmed,
-      }),
-    });
-    if (r.ok && r.data.ok) {
-      setFeedback(
-        $("#missionFeedback"),
-        state.action === "plan-only"
-          ? "MoveIt 规划中，完成后自动播放 3D 预演动画（不动真机）"
-          : `已启动后台执行（力控 ${state.controllerMode}），请在终端与遥测区实时监测`
-      );
-    } else {
-      setFeedback($("#missionFeedback"), r.data.error || r.data.message || "任务执行失败", true);
     }
   });
 
@@ -2073,8 +2118,19 @@
     $("#driveChanBadge").className = "pill " + (dc >= 3 ? "pill-ok" : dc > 0 ? "pill-warn" : "");
 
     const em = t.env_model || {};
-    $("#envModelBadge").textContent = em.present ? `环境 ${em.points}点 / ${em.age_h ?? "--"}h` : "环境 缺失";
-    $("#envModelBadge").className = "pill " + (em.fresh_ok ? "pill-ok" : em.present ? "pill-warn" : "");
+    const envEl = $("#envModelBadge");
+    if (em.present) {
+      const pts = Number(em.points || 0);
+      const ptsCompact = pts >= 1000 ? `${(pts / 1000).toFixed(1)}k` : `${pts}点`;
+      const ageNum = Number(em.age_h);
+      const ageCompact = Number.isFinite(ageNum) ? (ageNum >= 10 ? `${Math.round(ageNum)}h` : `${ageNum.toFixed(1)}h`) : "--h";
+      envEl.textContent = `环境 ${ptsCompact}/${ageCompact}`;
+      envEl.title = `环境模型 ${pts} 点 · 更新于 ${em.age_h ?? "--"} h 前`;
+    } else {
+      envEl.textContent = "环境 缺失";
+      envEl.title = "环境模型点云缺失";
+    }
+    envEl.className = "pill " + (em.fresh_ok ? "pill-ok" : em.present ? "pill-warn" : "");
 
     $("#loadBadge").textContent = state.carrying ? "带件" : "空载";
     $("#loadBadge").className = "pill " + (state.carrying ? "pill-warn" : "pill-ok");
@@ -2129,7 +2185,7 @@
       if (pr.summary) {
         $("#demoSummaryLine").textContent = pr.summary;
       } else {
-        $("#demoSummaryLine").textContent = "就绪 · 真机 ROS 2 模式，请先点击【① 感知并预演】或确认四门全绿后执行。";
+        $("#demoSummaryLine").textContent = "就绪 · 真机 ROS 2 模式：可点【纯离线 3D 预演（不动真机）】或【① 动臂拍照并预演（仅拍照）】。";
       }
     } else if (t.demo_last_result) {
       const dr = t.demo_last_result;
