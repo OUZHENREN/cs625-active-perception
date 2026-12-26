@@ -279,21 +279,15 @@ def _parse_gripper_pos_mm(output: str) -> float | None:
     return None
 
 
-def _read_live_joints(timeout_s: float = 5.0) -> tuple[np.ndarray | None, str]:
+def _read_live_joints_on_node(node: Any, timeout_s: float = 5.0) -> tuple[np.ndarray | None, str]:
     try:
         import rclpy
-        from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import JointState
         import force_admittance_stream as fas
     except Exception as exc:  # noqa: BLE001
         return None, f"rclpy 不可用: {exc}"
 
-    did_init = False
-    if not rclpy.ok():
-        rclpy.init()
-        did_init = True
-    node = Node("cs625_release_on_table_probe")
     got: dict[str, np.ndarray] = {}
 
     def _on_js(msg: JointState) -> None:
@@ -303,39 +297,313 @@ def _read_live_joints(timeout_s: float = 5.0) -> tuple[np.ndarray | None, str]:
             except ValueError:
                 pass
 
-    node.create_subscription(JointState, "/joint_states", _on_js, qos_profile_sensor_data)
-    deadline = time.time() + timeout_s
-    while ("q" not in got) and time.time() < deadline:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    node.destroy_node()
-    if did_init:
-        rclpy.shutdown()
+    sub = node.create_subscription(JointState, "/joint_states", _on_js, qos_profile_sensor_data)
+    try:
+        deadline = time.time() + timeout_s
+        while ("q" not in got) and time.time() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+    finally:
+        try:
+            node.destroy_subscription(sub)
+        except Exception:  # noqa: BLE001
+            pass
     if "q" not in got:
         return None, "未收到 /joint_states（真机驱动离线）"
     return got["q"], "OK"
 
 
-def _publish_detached_event() -> None:
+def _read_live_joints(timeout_s: float = 5.0) -> tuple[np.ndarray | None, str]:
     try:
         import rclpy
         from rclpy.node import Node
+    except Exception as exc:  # noqa: BLE001
+        return None, f"rclpy 不可用: {exc}"
+
+    did_init = False
+    if not rclpy.ok():
+        rclpy.init()
+        did_init = True
+    node = Node("cs625_release_on_table_probe")
+    try:
+        return _read_live_joints_on_node(node, timeout_s=timeout_s)
+    finally:
+        try:
+            node.destroy_node()
+        except Exception:  # noqa: BLE001
+            pass
+        if did_init:
+            try:
+                rclpy.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _publish_detached_event(node: Any = None) -> None:
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from std_msgs.msg import Bool as RosBool
         from std_msgs.msg import String
 
+        owns = node is None
         did_init = False
-        if not rclpy.ok():
-            rclpy.init()
-            did_init = True
-        node = Node("cs625_release_on_table_evt")
-        pub = node.create_publisher(String, "/cs625/grasp_state_event", 10)
-        for _ in range(3):
-            pub.publish(String(data="workpiece_detached"))
-            pub.publish(String(data="release_confirmed"))
-            rclpy.spin_once(node, timeout_sec=0.05)
-        node.destroy_node()
-        if did_init:
-            rclpy.shutdown()
+        if owns:
+            if not rclpy.ok():
+                rclpy.init()
+                did_init = True
+            work_node = Node("cs625_release_on_table_evt")
+        else:
+            work_node = node
+        pub_evt = work_node.create_publisher(String, "/cs625/grasp_state_event", 10)
+        pub_carry = work_node.create_publisher(RosBool, "/cs625/carrying_state", 10)
+        try:
+            for _ in range(3):
+                pub_evt.publish(String(data="workpiece_detached"))
+                pub_evt.publish(String(data="release_confirmed"))
+                pub_carry.publish(RosBool(data=False))
+                rclpy.spin_once(work_node, timeout_sec=0.04)
+        finally:
+            try:
+                work_node.destroy_publisher(pub_evt)
+                work_node.destroy_publisher(pub_carry)
+            except Exception:  # noqa: BLE001
+                pass
+            if owns:
+                try:
+                    work_node.destroy_node()
+                except Exception:  # noqa: BLE001
+                    pass
+                if did_init:
+                    try:
+                        rclpy.shutdown()
+                    except Exception:  # noqa: BLE001
+                        pass
     except Exception:  # noqa: BLE001
         pass
+
+
+def _set_payload_empty_inproc(node: Any, timeout_s: float = 15.0) -> tuple[bool, str]:
+    """Switch Elite controller payload to empty (6.409 kg) in-process on shared node (<0.3 s)."""
+    try:
+        import rclpy
+        from eli_common_interface.srv import SetPayload
+        import set_payload as sp_mod
+
+        mass, cog_mm = sp_mod.profiles()["empty"]
+        cli = node.create_client(SetPayload, "/io_and_status_controller/set_payload")
+        try:
+            if not cli.wait_for_service(timeout_sec=min(5.0, timeout_s)):
+                return False, "service_unavailable:/io_and_status_controller/set_payload"
+            req = SetPayload.Request()
+            req.mass = float(mass)
+            req.center_of_gravity.x = float(cog_mm[0]) / 1000.0
+            req.center_of_gravity.y = float(cog_mm[1]) / 1000.0
+            req.center_of_gravity.z = float(cog_mm[2]) / 1000.0
+            fut = cli.call_async(req)
+            rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout_s)
+            res = fut.result()
+            if res is not None and bool(res.success):
+                return True, f"empty {mass:.3f} kg (in-proc)"
+            return False, "set_payload_returned_false"
+        finally:
+            try:
+                node.destroy_client(cli)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as exc:  # noqa: BLE001
+        # Safe subprocess fallback if eli_common_interface is unavailable
+        sw = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "set_payload.py"), "--profile", "empty"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=60,
+        )
+        return sw.returncode == 0, f"subprocess_fallback({exc}): {(sw.stdout or '')[-160:]}"
+
+
+def _detach_workpiece_scene_inproc(node: Any, timeout_s: float = 6.0) -> tuple[bool, str]:
+    """Synchronously detach `shielding_module` from robot AND remove it from world on shared node (<0.25 s).
+
+    Strict ordering: MoveIt moves a detached AttachedCollisionObject back into `world` at the current
+    tool pose; removing both attached and world objects BEFORE arm motion guarantees zero stale-mesh
+    blocks on `/check_state_validity`.
+    """
+    try:
+        import rclpy
+        from moveit_msgs.msg import AttachedCollisionObject, CollisionObject, PlanningScene
+        from moveit_msgs.srv import ApplyPlanningScene
+
+        cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+        try:
+            if not cli.wait_for_service(timeout_sec=min(3.0, timeout_s)):
+                return False, "service_unavailable:/apply_planning_scene"
+
+            # Step A: detach AttachedCollisionObject
+            att = AttachedCollisionObject()
+            att.link_name = "tool0"
+            att.object.id = "shielding_module"
+            att.object.header.frame_id = "tool0"
+            att.object.operation = CollisionObject.REMOVE
+            sc_det = PlanningScene(is_diff=True)
+            sc_det.robot_state.is_diff = True
+            sc_det.robot_state.attached_collision_objects = [att]
+            f1 = cli.call_async(ApplyPlanningScene.Request(scene=sc_det))
+            rclpy.spin_until_future_complete(node, f1, timeout_sec=timeout_s)
+
+            # Step B: remove world copy left behind by MoveIt detach
+            wr = CollisionObject()
+            wr.id = "shielding_module"
+            wr.header.frame_id = "world"
+            wr.operation = CollisionObject.REMOVE
+            sc_rm = PlanningScene(is_diff=True)
+            sc_rm.world.collision_objects = [wr]
+            f2 = cli.call_async(ApplyPlanningScene.Request(scene=sc_rm))
+            rclpy.spin_until_future_complete(node, f2, timeout_sec=timeout_s)
+            ok = bool(f1.result() and f1.result().success) and bool(f2.result() and f2.result().success)
+            return ok, "detached_and_world_removed(in-proc)" if ok else "apply_planning_scene_partial"
+        finally:
+            try:
+                node.destroy_client(cli)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as exc:  # noqa: BLE001
+        det = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "scene_attach_workpiece.py"), "--detach"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
+        )
+        return det.returncode == 0, f"subprocess_fallback({exc})"
+
+
+def execute_on_table_release_and_exit(
+    node: Any,
+    q_start_rad: Sequence[float],
+    *,
+    plan: OnTableExitPlan | None = None,
+    skip_health_check: bool = False,
+    carry_trace_path: pathlib.Path = CARRY_TRACE_PATH,
+) -> int:
+    """In-process single-node on-table release + L-exit execution (zero cold subprocess overhead).
+
+    Strict execution sequence (enforced synchronously before any arm motion):
+      1. E-stop cooldown + 4-gate health check (in-proc <0.35 s, skipped if caller just verified);
+      2. Close gripper to 240.0 mm and readback-confirm stroke <= 2.0 mm (span <= 242 mm);
+      3. Broadcast `/cs625/grasp_state_event` + `/cs625/carrying_state=False`, switch payload to `empty`,
+         AND detach MoveIt attached+world workpiece — STRICTLY wait for BOTH to finish before arm motion;
+      4. Dispatch single continuous C++17 smooth L-exit with `skip_collision_check=False` (restoring
+         full MoveIt + C++17 20-pt self-collision and counterweight guards).
+    """
+    active_plan = plan if plan is not None else build_on_table_exit_plan(q_start_rad)
+    if not active_plan.ok:
+        print(active_plan.reason, file=sys.stderr)
+        return 12 if active_plan.code == "REFUSED_NOT_ON_TABLE" else 3
+
+    cd = check_estop_cooldown()
+    if not cd.ok:
+        print(f"SAFETY_BLOCK: {cd.code}: {cd.reason}", file=sys.stderr)
+        return 10
+
+    if not skip_health_check:
+        import control_health as ch
+
+        ok_h, det_h = ch.check_control_health_inproc(node, check_modes=True, timeout_sec=2.0)
+        if not ok_h:
+            print(f"SAFETY_BLOCK: 四项健康门未通过，拒绝脱困：{det_h}", file=sys.stderr)
+            return 11
+
+    # Step 1: Close gripper smoothly to 240.0 mm (pos=0) and readback confirm <= 2.0 mm (span <= 242 mm)
+    from pipeline.gripper_bridge import send_gripper_command
+
+    print("[on-table-exit] 步骤 1/4：闭合夹爪至 240.0 mm（pos=0）...")
+    res_cl = send_gripper_command("close", speed=35.0)
+    if not res_cl.get("ok"):
+        print(f"ABORT: 夹爪闭合命令失败 ({res_cl})，拒绝继续退臂！", file=sys.stderr)
+        return 13
+    confirmed_closed = False
+    last_pos = None
+    t_end = time.time() + 8.0
+    while time.time() < t_end:
+        st = send_gripper_command("status", timeout_s=4.0)
+        pos_mm = _parse_gripper_pos_mm(str(st.get("output") or ""))
+        if pos_mm is not None:
+            last_pos = pos_mm
+            if pos_mm <= 2.0:
+                confirmed_closed = True
+                break
+        time.sleep(0.25)
+    if not confirmed_closed:
+        print(
+            f"SAFETY_BLOCK: 夹爪松爪读回未确认到达 <=242 mm（实测行程={last_pos} mm），严禁移动机械臂！",
+            file=sys.stderr,
+        )
+        return 14
+
+    # Step 2: STRICT synchronous payload=empty + MoveIt detach + carrying=False BEFORE arm motion!
+    print(
+        f"[on-table-exit] 夹爪已确认闭合（行程 {last_pos:.2f} mm / 跨距 {240.0 + last_pos:.2f} mm）；"
+        "步骤 2/4：进程内切空载 + 卸附着（严格等待双完成再动臂）..."
+    )
+    mark_carry_trace_released(path=carry_trace_path)
+    _publish_detached_event(node)
+    ok_det, det_msg = _detach_workpiece_scene_inproc(node)
+    ok_pay, pay_msg = _set_payload_empty_inproc(node)
+    if not ok_pay:
+        print(f"ABORT: 切空载负载失败 ({pay_msg})", file=sys.stderr)
+        return 15
+    print(f"[on-table-exit] 空载与场景就绪：payload={pay_msg}, scene={det_msg} (ok={ok_det})")
+
+    # Step 3-4: Single continuous C++17 smooth L-exit WITH full collision + C++17 20-pt self-collision check!
+    from pipeline.cpp_smooth_client import try_cpp_smooth_execute
+
+    print(
+        f"[on-table-exit] 步骤 3-4/4：走 C++17 单条连续 L 型平滑撤出"
+        f"（+8.5 mm 退把 @ {SPEED_BACKOFF_RAD_S} → +260 mm 竖抬 @ {SPEED_LIFT_RAD_S} → "
+        f"回基准位 @ {SPEED_STANDBY_RAD_S} rad/s，全程 MoveIt+20点自碰校核）..."
+    )
+    used_cpp, ok_cpp, det_cpp = try_cpp_smooth_execute(
+        [active_plan.backoff_waypoints, active_plan.lift_waypoints, active_plan.standby_waypoints],
+        phase="on_table_smooth_l_exit",
+        speed_rad_s=SPEED_STANDBY_RAD_S,
+        carrying=False,
+        safety_profile="loaded",
+        segment_speed_caps=[SPEED_BACKOFF_RAD_S, SPEED_LIFT_RAD_S, SPEED_STANDBY_RAD_S],
+        junction_blend_radii=[0.0, 0.04],
+        contact_guard=False,
+        skip_collision_check=False,
+        max_accel_rad_s2=0.30,
+        launch_hold_sec=0.3,
+        node=node,
+    )
+    if used_cpp:
+        if not ok_cpp:
+            print(f"ABORT: C++17 平滑 L 型退把中止：{det_cpp}", file=sys.stderr)
+            return 16
+        print(f"[on-table-exit] 完成（C++17 单条连续平滑退出）：{det_cpp}")
+        return 0
+
+    # Fallback: 3-stage L-shaped reverse exit via execute_assembly_chunks.py when persistent C++17 node is offline
+    with tempfile.TemporaryDirectory(prefix="cs625_ontable_exit_") as td:
+        tdir = pathlib.Path(td)
+        p1 = write_executor_chunk_json(tdir / "seg1_backoff_x.json", active_plan.backoff_waypoints, SPEED_BACKOFF_RAD_S)
+        print(f"[on-table-exit] 步骤 3a/4：沿 +tool_X 水平慢退 +8.5 mm ({SPEED_BACKOFF_RAD_S} rad/s，空载+KWR75护卫)...")
+        ok1, det1 = _run_empty_chunk(p1, phase="on_table_backoff_x", max_speed_rad_s=SPEED_BACKOFF_RAD_S, force_guard=True)
+        if not ok1:
+            print(f"ABORT: +tool_X 退把段中止：{det1}", file=sys.stderr)
+            return 16
+
+        p2 = write_executor_chunk_json(tdir / "seg2_lift_z.json", active_plan.lift_waypoints, SPEED_LIFT_RAD_S)
+        print(f"[on-table-exit] 步骤 3b/4：纯竖直抬升 +260 mm 脱出扶手 ({SPEED_LIFT_RAD_S} rad/s，空载+KWR75护卫)...")
+        ok2, det2 = _run_empty_chunk(p2, phase="on_table_lift_z", max_speed_rad_s=SPEED_LIFT_RAD_S, force_guard=True)
+        if not ok2:
+            print(f"ABORT: 竖直抬升段中止：{det2}", file=sys.stderr)
+            return 17
+
+        p3 = write_executor_chunk_json(tdir / "seg3_standby.json", active_plan.standby_waypoints, SPEED_STANDBY_RAD_S)
+        print(f"[on-table-exit] 步骤 4/4：平稳返回 standby_dual_table 双桌基准位 ({SPEED_STANDBY_RAD_S} rad/s)...")
+        ok3, det3 = _run_empty_chunk(p3, phase="on_table_standby", max_speed_rad_s=SPEED_STANDBY_RAD_S, force_guard=False)
+        if not ok3:
+            print(f"ABORT: 回基准位段中止：{det3}", file=sys.stderr)
+            return 18
+
+    print("[on-table-exit] 完成：已安全松爪、L 型无刮擦退出扶手并回到双桌日常基准位。")
+    return 0
 
 
 def _run_empty_chunk(
@@ -384,6 +652,44 @@ def main(argv: list[str] | None = None) -> int:
         print("SAFETY_BLOCK: 真机松爪释放 9.85 kg 工件必须显式同时传入 --confirm --allow-release！", file=sys.stderr)
         return 10
 
+    if execute_real:
+        # Single shared ROS 2 node across joint probe -> health -> detach/payload -> C++17 smooth L-exit
+        try:
+            import rclpy
+            from rclpy.node import Node
+        except Exception as exc:  # noqa: BLE001
+            print(f"ABORT: rclpy 不可用 ({exc})", file=sys.stderr)
+            return 2
+        did_init = False
+        if not rclpy.ok():
+            rclpy.init()
+            did_init = True
+        node = Node("cs625_release_on_table_exec")
+        try:
+            if args.joints_deg:
+                vals = [float(x.strip()) for x in args.joints_deg.split(",")]
+                if len(vals) != 6:
+                    print("ERROR: --joints-deg 需要 6 个角度值", file=sys.stderr)
+                    return 2
+                q_start = np.radians(vals)
+            else:
+                q_live, msg_live = _read_live_joints_on_node(node, timeout_s=5.0)
+                if q_live is None:
+                    print(f"ABORT: {msg_live}", file=sys.stderr)
+                    return 2
+                q_start = q_live
+            return execute_on_table_release_and_exit(node, q_start)
+        finally:
+            try:
+                node.destroy_node()
+            except Exception:  # noqa: BLE001
+                pass
+            if did_init:
+                try:
+                    rclpy.shutdown()
+                except Exception:  # noqa: BLE001
+                    pass
+
     if args.joints_deg:
         vals = [float(x.strip()) for x in args.joints_deg.split(",")]
         if len(vals) != 6:
@@ -391,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         q_start = np.radians(vals)
     else:
-        q_live, msg_live = _read_live_joints(timeout_s=5.0 if execute_real else 1.5)
+        q_live, msg_live = _read_live_joints(timeout_s=1.5)
         if q_live is None:
             print(f"ABORT: {msg_live}", file=sys.stderr)
             return 2
@@ -419,93 +725,17 @@ def main(argv: list[str] | None = None) -> int:
             print(plan.reason, file=sys.stderr)
         return 12 if plan.code == "REFUSED_NOT_ON_TABLE" else 3
 
-    if not execute_real:
-        if args.json:
-            print(json.dumps(out_dict, ensure_ascii=False, indent=2))
-        else:
-            print(f"[on-table-exit dry-run] {plan.reason}")
-            print(
-                f"[on-table-exit dry-run] 三段 L 型逆退规划 PASS："
-                f"段1(+tool_X +8.5 mm, {len(plan.backoff_waypoints)} pts @ {SPEED_BACKOFF_RAD_S} rad/s) → "
-                f"段2(+Z +260 mm, {len(plan.lift_waypoints)} pts @ {SPEED_LIFT_RAD_S} rad/s) → "
-                f"段3(回 standby_dual_table, {len(plan.standby_waypoints)} pts @ {SPEED_STANDBY_RAD_S} rad/s) | "
-                f"预估 {plan.est_duration_s:.1f} s（未动真机）"
-            )
-        return 0
-
-    # ==================== Real Hardware Execution ====================
-    cd = check_estop_cooldown()
-    if not cd.ok:
-        print(f"SAFETY_BLOCK: {cd.code}: {cd.reason}", file=sys.stderr)
-        return 10
-
-    hc = subprocess.run([sys.executable, str(SCRIPTS_DIR / "control_health.py")], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
-    if hc.returncode != 0:
-        print(f"SAFETY_BLOCK: 四项健康门未通过，拒绝脱困：\n{(hc.stdout or '')[-300:]}", file=sys.stderr)
-        return 11
-
-    # Step 1: Close gripper smoothly to 240.0 mm (pos=0) and readback confirm <= 2.0 mm (span <= 242 mm)
-    from pipeline.gripper_bridge import send_gripper_command
-
-    print("[on-table-exit] 步骤 1/4：闭合夹爪至 240.0 mm（pos=0）...")
-    res_cl = send_gripper_command("close", speed=35.0)
-    if not res_cl.get("ok"):
-        print(f"ABORT: 夹爪闭合命令失败 ({res_cl})，拒绝继续退臂！", file=sys.stderr)
-        return 13
-    confirmed_closed = False
-    last_pos = None
-    t_end = time.time() + 8.0
-    while time.time() < t_end:
-        st = send_gripper_command("status", timeout_s=4.0)
-        pos_mm = _parse_gripper_pos_mm(str(st.get("output") or ""))
-        if pos_mm is not None:
-            last_pos = pos_mm
-            if pos_mm <= 2.0:
-                confirmed_closed = True
-                break
-        time.sleep(0.25)
-    if not confirmed_closed:
+    if args.json:
+        print(json.dumps(out_dict, ensure_ascii=False, indent=2))
+    else:
+        print(f"[on-table-exit dry-run] {plan.reason}")
         print(
-            f"SAFETY_BLOCK: 夹爪松爪读回未确认到达 <=242 mm（实测行程={last_pos} mm），严禁移动机械臂！",
-            file=sys.stderr,
+            f"[on-table-exit dry-run] 三段 L 型逆退规划 PASS："
+            f"段1(+tool_X +8.5 mm, {len(plan.backoff_waypoints)} pts @ {SPEED_BACKOFF_RAD_S} rad/s) → "
+            f"段2(+Z +260 mm, {len(plan.lift_waypoints)} pts @ {SPEED_LIFT_RAD_S} rad/s) → "
+            f"段3(回 standby_dual_table, {len(plan.standby_waypoints)} pts @ {SPEED_STANDBY_RAD_S} rad/s) | "
+            f"预估 {plan.est_duration_s:.1f} s（未动真机）"
         )
-        return 14
-
-    # Step 2: Switch payload to empty (6.409 kg) & detach MoveIt attached workpiece
-    print(f"[on-table-exit] 夹爪已确认闭合（行程 {last_pos:.2f} mm / 跨距 {240.0 + last_pos:.2f} mm）；步骤 2/4：切空载并卸附着...")
-    sw = subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"), "--profile", "empty"], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=60)
-    if sw.returncode != 0:
-        print(f"ABORT: 切空载负载失败: {(sw.stdout or '')[-200:]}", file=sys.stderr)
-        return 15
-    subprocess.run([sys.executable, str(SCRIPTS_DIR / "scene_attach_workpiece.py"), "--detach"], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=60)
-    mark_carry_trace_released(path=CARRY_TRACE_PATH)
-    _publish_detached_event()
-
-    # Step 3-4: Execute strict 3-stage L-shaped reverse exit via execute_assembly_chunks.py
-    with tempfile.TemporaryDirectory(prefix="cs625_ontable_exit_") as td:
-        tdir = pathlib.Path(td)
-        p1 = write_executor_chunk_json(tdir / "seg1_backoff_x.json", plan.backoff_waypoints, SPEED_BACKOFF_RAD_S)
-        print(f"[on-table-exit] 步骤 3a/4：沿 +tool_X 水平慢退 +8.5 mm ({SPEED_BACKOFF_RAD_S} rad/s，空载+KWR75护卫)...")
-        ok1, det1 = _run_empty_chunk(p1, phase="on_table_backoff_x", max_speed_rad_s=SPEED_BACKOFF_RAD_S, force_guard=True)
-        if not ok1:
-            print(f"ABORT: +tool_X 退把段中止：{det1}", file=sys.stderr)
-            return 16
-
-        p2 = write_executor_chunk_json(tdir / "seg2_lift_z.json", plan.lift_waypoints, SPEED_LIFT_RAD_S)
-        print(f"[on-table-exit] 步骤 3b/4：纯竖直抬升 +260 mm 脱出扶手 ({SPEED_LIFT_RAD_S} rad/s，空载+KWR75护卫)...")
-        ok2, det2 = _run_empty_chunk(p2, phase="on_table_lift_z", max_speed_rad_s=SPEED_LIFT_RAD_S, force_guard=True)
-        if not ok2:
-            print(f"ABORT: 竖直抬升段中止：{det2}", file=sys.stderr)
-            return 17
-
-        p3 = write_executor_chunk_json(tdir / "seg3_standby.json", plan.standby_waypoints, SPEED_STANDBY_RAD_S)
-        print(f"[on-table-exit] 步骤 4/4：平稳返回 standby_dual_table 双桌基准位 ({SPEED_STANDBY_RAD_S} rad/s)...")
-        ok3, det3 = _run_empty_chunk(p3, phase="on_table_standby", max_speed_rad_s=SPEED_STANDBY_RAD_S, force_guard=False)
-        if not ok3:
-            print(f"ABORT: 回基准位段中止：{det3}", file=sys.stderr)
-            return 18
-
-    print("[on-table-exit] 完成：已安全松爪、L 型无刮擦退出扶手并回到双桌日常基准位。")
     return 0
 
 

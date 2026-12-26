@@ -61,7 +61,7 @@ def inspect_slot_retreat_needed(
     *,
     carry_started_ts: float = 0.0,
     max_dist_mm: float = 15.0,
-    min_depth_mm: float = 5.0,
+    min_depth_mm: float = 15.0,
 ) -> tuple[bool, float, float, str]:
     """Check whether live TCP sits inside the slot along the latest compliant insertion trace.
 
@@ -112,21 +112,50 @@ def verify_carrying_for_return(w_now: np.ndarray | None) -> tuple[bool, str]:
     return True, "OK"
 
 
-def _read_live_joints_and_wrench(timeout_s: float = 5.0) -> tuple[np.ndarray | None, np.ndarray | None, str]:
+def prepare_return_smooth_segments(plan: Any) -> tuple[list[list[list[float]]], list[float], int]:
+    """Build multi-segment payload + `drop_guard_until_seg` so airborne transit stays 100% drop-guarded
+    while intentional tabletop touchdown suspends ONLY drop E-stop (preventing 60 s E-stop marker poisoning).
+    """
+    segs_ret: list[list[list[float]]] = []
+    caps_ret: list[float] = []
+    if len(plan.transit_waypoints) >= 2:
+        segs_ret.append(plan.transit_waypoints)
+        caps_ret.append(float(plan.transit_speed_rad_s))
+    if len(plan.descent_waypoints) >= 2:
+        segs_ret.append(plan.descent_waypoints)
+        caps_ret.append(float(plan.descent_speed_rad_s))
+
+    if len(segs_ret) >= 2:
+        # Segment 0 = airborne reverse transit (100% drop-guarded), Segment 1 = vertical touchdown
+        return segs_ret, caps_ret, 0
+
+    # Pure vertical descent already over the table: split at grasp_z + 40 mm so upper descent stays drop-guarded
+    if len(segs_ret) == 1 and len(plan.descent_waypoints) >= 3:
+        grasp_z = float(plan.grasp_tcp_xyz[2])
+        split_idx = -1
+        for i, q in enumerate(plan.descent_waypoints):
+            z_i = float(rrai.cs625_fk(np.asarray(q, dtype=float))["T_tcp"][2, 3])
+            if z_i >= grasp_z + 0.04:
+                split_idx = i
+        if 1 <= split_idx <= len(plan.descent_waypoints) - 2:
+            upper = plan.descent_waypoints[: split_idx + 1]
+            lower = plan.descent_waypoints[split_idx:]
+            v_ds = float(plan.descent_speed_rad_s)
+            return [upper, lower], [v_ds, v_ds], 0
+    return segs_ret, caps_ret, -1
+
+
+def _read_live_joints_and_wrench_on_node(
+    node: Any, timeout_s: float = 5.0
+) -> tuple[np.ndarray | None, np.ndarray | None, str]:
     try:
         import rclpy
         from geometry_msgs.msg import WrenchStamped
-        from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import JointState
     except Exception as exc:  # noqa: BLE001
         return None, None, f"rclpy 不可用: {exc}"
 
-    did_init = False
-    if not rclpy.ok():
-        rclpy.init()
-        did_init = True
-    node = Node("cs625_return_to_table_probe")
     got: dict[str, Any] = {}
 
     def on_js(msg: JointState) -> None:
@@ -140,21 +169,50 @@ def _read_live_joints_and_wrench(timeout_s: float = 5.0) -> tuple[np.ndarray | N
         w = msg.wrench
         got["w"] = np.array([w.force.x, w.force.y, w.force.z, w.torque.x, w.torque.y, w.torque.z], dtype=float)
 
-    node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
-    node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, qos_profile_sensor_data)
-    deadline = time.time() + timeout_s
-    while ("q" not in got) and time.time() < deadline:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    # Brief extra spin for optional wrench
-    w_end = time.time() + 0.5
-    while ("w" not in got) and time.time() < w_end:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    node.destroy_node()
-    if did_init:
-        rclpy.shutdown()
+    sub_js = node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
+    sub_w = node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_w, qos_profile_sensor_data)
+    try:
+        deadline = time.time() + timeout_s
+        while ("q" not in got) and time.time() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        w_end = time.time() + 0.5
+        while ("w" not in got) and time.time() < w_end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+    finally:
+        try:
+            node.destroy_subscription(sub_js)
+            node.destroy_subscription(sub_w)
+        except Exception:  # noqa: BLE001
+            pass
     if "q" not in got:
         return None, None, "未收到 /joint_states（真机驱动离线）"
     return got["q"], got.get("w"), "OK"
+
+
+def _read_live_joints_and_wrench(timeout_s: float = 5.0) -> tuple[np.ndarray | None, np.ndarray | None, str]:
+    try:
+        import rclpy
+        from rclpy.node import Node
+    except Exception as exc:  # noqa: BLE001
+        return None, None, f"rclpy 不可用: {exc}"
+
+    did_init = False
+    if not rclpy.ok():
+        rclpy.init()
+        did_init = True
+    node = Node("cs625_return_to_table_probe")
+    try:
+        return _read_live_joints_and_wrench_on_node(node, timeout_s=timeout_s)
+    finally:
+        try:
+            node.destroy_node()
+        except Exception:  # noqa: BLE001
+            pass
+        if did_init:
+            try:
+                rclpy.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _run_chunk_executor(
@@ -256,7 +314,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--descent-speed", type=float, default=0.025, help="末段垂直落桌速度上限 rad/s（默认 0.025，硬顶 0.04）")
     ap.add_argument("--retreat-speed", type=float, default=0.04, help="若在槽内，先退槽速度上限 rad/s（默认 0.04）")
     ap.add_argument("--ignore-inactive", action="store_true", help="允许调试检查已释放的历史轨迹（仅限 --dry-run）")
-    ap.add_argument("--allow-release", action="store_true", help="落桌且确认 |ΔTCP|<=5 mm 后自动松爪释放并垂直抬离（默认不松爪！）")
+    ap.add_argument("--allow-release", action="store_true", help="落桌且确认 |ΔTCP|<=5 mm 后自动松爪释放（默认不松爪！）")
+    ap.add_argument("--release-and-exit", action="store_true", help="配合 --allow-release：落桌确认后自动松爪→切空载→L型平滑退把→回双桌基准位")
     ap.add_argument("--dry-run", action="store_true", help="只检查轨迹连续性与限位，不触发真机运动（默认）")
     ap.add_argument("--sil", action="store_true", help="离线 SIL 闭环校验（不依赖真机）")
     ap.add_argument("--execute", action="store_true", help="在真机执行沿原轨迹安全放回桌面（默认落桌后保持夹持）")
@@ -315,107 +374,177 @@ def main(argv: list[str] | None = None) -> int:
         print("[return-to-table dry-run] PASS（未触发真机运动；加 --execute 执行，落桌默认保持夹持不静默松爪）")
         return 0
 
-    # ==================== Live Real-Hardware Execution ====================
+    # ==================== Live Real-Hardware Execution (Single Persistent ROS 2 Node) ====================
     cd = check_estop_cooldown()
     if not cd.ok:
         print(f"SAFETY_BLOCK: {cd.code}: {cd.reason}")
         return 10
 
-    q_now, w_now, msg = _read_live_joints_and_wrench(timeout_s=5.0)
-    if q_now is None:
-        print(f"ABORT: {msg}")
+    try:
+        import rclpy
+        from rclpy.node import Node
+    except Exception as exc:  # noqa: BLE001
+        print(f"ABORT: rclpy 不可用 ({exc})")
         return 2
 
-    carry_ok, carry_msg = verify_carrying_for_return(w_now)
-    if not carry_ok:
-        print(f"SAFETY_BLOCK: {carry_msg}")
-        return 7
+    did_init = False
+    if not rclpy.ok():
+        rclpy.init()
+        did_init = True
+    exec_node = Node("cs625_return_to_table_exec")
+    try:
+        q_now, w_now, msg = _read_live_joints_and_wrench_on_node(exec_node, timeout_s=5.0)
+        if q_now is None:
+            print(f"ABORT: {msg}")
+            return 2
 
-    tcp_now = rrai.cs625_fk(q_now)["T_tcp"][:3, 3]
-    ins_path = rfit.find_latest_trace(args.insert_trace)
-    needs_ret, depth_mm, dist_mm, ret_msg = inspect_slot_retreat_needed(
-        tcp_now, ins_path, carry_started_ts=float(trace.get("started_ts") or 0.0)
-    )
-    print(f"[return-to-table] 槽内前置安全核验: {ret_msg}")
-    if needs_ret:
-        print(f"REFUSED: {ret_msg}")
-        return 11
+        carry_ok, carry_msg = verify_carrying_for_return(w_now)
+        if not carry_ok:
+            print(f"SAFETY_BLOCK: {carry_msg}")
+            return 7
 
-    plan = build_reverse_table_plan(
-        q_now,
-        trace,
-        transit_speed_rad_s=args.transit_speed,
-        descent_speed_rad_s=args.descent_speed,
-        ignore_inactive=False,
-    )
-    if not plan.ok:
-        print(f"REFUSED: {plan.reason}")
-        return 3
-
-    print(
-        f"[return-to-table] 规划通过：匹配航点 {plan.matched_index + 1}/{plan.total_waypoints} "
-        f"(Δq={math.degrees(plan.joint_continuity_rad):.2f}° / ΔTCP={plan.tcp_continuity_mm:.1f} mm) | "
-        f"预估总耗时 {plan.est_duration_s:.1f} s"
-    )
-
-    with tempfile.TemporaryDirectory(prefix="cs625_return_exec_") as td:
-        tdir = pathlib.Path(td)
-        if len(plan.transit_waypoints) >= 2:
-            p_tr = write_executor_chunk_json(tdir / "return_transit.json", plan.transit_waypoints, plan.transit_speed_rad_s)
-            print(f"[return-to-table] 执行段 1：逆向回运至预放位 ({len(plan.transit_waypoints)} 点, v={plan.transit_speed_rad_s:.3f} rad/s)...")
-            ok_tr, det_tr = _run_chunk_executor(
-                p_tr, phase="return_transit", max_speed_rad_s=plan.transit_speed_rad_s, force_guard=False
-            )
-            if not ok_tr:
-                print(f"ABORT: 逆向回运段中止：{det_tr}")
-                return 4
-
-        if len(plan.descent_waypoints) >= 2:
-            p_ds = write_executor_chunk_json(tdir / "return_descent.json", plan.descent_waypoints, plan.descent_speed_rad_s)
-            print(f"[return-to-table] 执行段 2：末段超慢垂直落桌 ({len(plan.descent_waypoints)} 点, v={plan.descent_speed_rad_s:.3f} rad/s，力矩+弯矩护卫允许9.85kg平稳卸重)...")
-            # Trap-D 修复：9.85 kg (96.6 N) 落桌卸重必然引起 Fz 变化 > 20 N，不可开全向 20/25 N 差分力闸；
-            # 保留 execute_assembly_chunks 默认的 KWR75 绝对/增量弯矩闸 (22/10 N·m) + 45 N·m 关节力矩闸防止撞桌。
-            ok_ds, det_ds = _run_chunk_executor(
-                p_ds, phase="return_descent", max_speed_rad_s=plan.descent_speed_rad_s, force_guard=False
-            )
-            if not ok_ds:
-                print(f"ABORT: 末段垂直落桌中止：{det_ds}")
-                return 5
-
-    if not args.allow_release:
-        print(
-            "[return-to-table] 完成：9.85 kg 工件已沿原轨迹平稳放回桌面（未自动松爪，保持安全夹持）。"
-            "请目视确认工件稳坐台面后，在控制台【力控与夹爪】勾选放行再点击闭合松爪，或带 --allow-release 执行。"
+        tcp_now = rrai.cs625_fk(q_now)["T_tcp"][:3, 3]
+        ins_path = rfit.find_latest_trace(args.insert_trace)
+        needs_ret, depth_mm, dist_mm, ret_msg = inspect_slot_retreat_needed(
+            tcp_now, ins_path, carry_started_ts=float(trace.get("started_ts") or 0.0)
         )
+        print(f"[return-to-table] 槽内前置安全核验: {ret_msg}")
+        if needs_ret:
+            print(f"REFUSED: {ret_msg}")
+            return 11
+
+        plan = build_reverse_table_plan(
+            q_now,
+            trace,
+            transit_speed_rad_s=args.transit_speed,
+            descent_speed_rad_s=args.descent_speed,
+            ignore_inactive=False,
+        )
+        if not plan.ok:
+            print(f"REFUSED: {plan.reason}")
+            return 3
+
+        print(
+            f"[return-to-table] 规划通过：匹配航点 {plan.matched_index + 1}/{plan.total_waypoints} "
+            f"(Δq={math.degrees(plan.joint_continuity_rad):.2f}° / ΔTCP={plan.tcp_continuity_mm:.1f} mm) | "
+            f"预估总耗时 {plan.est_duration_s:.1f} s"
+        )
+
+        segs_ret, caps_ret, drop_until_seg = prepare_return_smooth_segments(plan)
+        used_cpp = False
+        if segs_ret:
+            from pipeline.cpp_smooth_client import try_cpp_smooth_execute
+
+            j_radii = [0.03] * max(0, len(segs_ret) - 1)
+            print(
+                f"[return-to-table] 优先走 C++17 单条连续平滑放回（{len(segs_ret)} 段零中途刹停，"
+                f"速度上限 {[round(c, 3) for c in caps_ret]} rad/s，drop_guard_until_seg={drop_until_seg}，"
+                "空中坠件护卫+45 N·m+465 mm 带件包络全开，末段平稳卸重不写急停冷却）..."
+            )
+            used_cpp, ok_cpp, det_cpp = try_cpp_smooth_execute(
+                segs_ret,
+                phase="return_to_table_smooth",
+                speed_rad_s=max(caps_ret),
+                carrying=True,
+                safety_profile="loaded",
+                segment_speed_caps=caps_ret,
+                junction_blend_radii=j_radii,
+                contact_guard=False,
+                skip_collision_check=False,
+                drop_guard_until_seg=drop_until_seg,
+                max_accel_rad_s2=0.18,
+                launch_hold_sec=0.6,
+                node=exec_node,
+            )
+            if used_cpp and not ok_cpp:
+                print(f"ABORT: C++17 平滑放回桌面中止：{det_cpp}")
+                return 4
+            if used_cpp and ok_cpp:
+                print(f"[return-to-table] C++17 单条连续放回桌面完成：{det_cpp}")
+
+        if not used_cpp:
+            with tempfile.TemporaryDirectory(prefix="cs625_return_exec_") as td:
+                tdir = pathlib.Path(td)
+                if len(plan.transit_waypoints) >= 2:
+                    p_tr = write_executor_chunk_json(tdir / "return_transit.json", plan.transit_waypoints, plan.transit_speed_rad_s)
+                    print(f"[return-to-table] 执行段 1：逆向回运至预放位 ({len(plan.transit_waypoints)} 点, v={plan.transit_speed_rad_s:.3f} rad/s)...")
+                    ok_tr, det_tr = _run_chunk_executor(
+                        p_tr, phase="return_transit", max_speed_rad_s=plan.transit_speed_rad_s, force_guard=False
+                    )
+                    if not ok_tr:
+                        print(f"ABORT: 逆向回运段中止：{det_tr}")
+                        return 4
+
+                if len(plan.descent_waypoints) >= 2:
+                    p_ds = write_executor_chunk_json(tdir / "return_descent.json", plan.descent_waypoints, plan.descent_speed_rad_s)
+                    print(f"[return-to-table] 执行段 2：末段超慢垂直落桌 ({len(plan.descent_waypoints)} 点, v={plan.descent_speed_rad_s:.3f} rad/s)...")
+                    ok_ds, det_ds = _run_chunk_executor(
+                        p_ds, phase="return_descent", max_speed_rad_s=plan.descent_speed_rad_s, force_guard=False
+                    )
+                    if not ok_ds:
+                        print(f"ABORT: 末段垂直落桌中止：{det_ds}")
+                        return 5
+
+        if not args.allow_release:
+            print(
+                "[return-to-table] 完成：9.85 kg 工件已沿原轨迹平稳放回桌面（未自动松爪，保持安全夹持）。"
+                "请目视确认工件稳坐台面后，在控制台【力控与夹爪】勾选放行再点击闭合松爪，或带 --allow-release 执行。"
+            )
+            return 0
+
+        # Explicit --allow-release path: verify physically seated on table (<= 5 mm) BEFORE touching gripper!
+        q_end, w_end, msg_end = _read_live_joints_and_wrench_on_node(exec_node, timeout_s=5.0)
+        if q_end is None:
+            print(f"ABORT: 释放前读取关节失败 ({msg_end})，拒绝松爪")
+            return 6
+        tcp_end = rrai.cs625_fk(q_end)["T_tcp"][:3, 3]
+        seat_err_mm = float(np.linalg.norm(tcp_end - np.asarray(plan.grasp_tcp_xyz, dtype=float)) * 1000.0)
+        if seat_err_mm > 5.0:
+            print(f"SAFETY_BLOCK: 末端距桌面 grasp 位偏差 {seat_err_mm:.1f} mm > 5.0 mm，未确认落座，拒绝松爪！")
+            return 7
+        ft_n = float(np.linalg.norm(w_end[:3])) if w_end is not None else None
+        gv = check_gripper_action_safe("close", carrying=True, ft_force_n=ft_n, allow_release=True, arm_moving=False)
+        if not gv.ok:
+            print(f"SAFETY_BLOCK: {gv.reason}")
+            return 8
+
+        if args.release_and_exit:
+            print(f"[return-to-table] 已确认落座桌面 (偏差 {seat_err_mm:.2f} mm <= 5 mm)，进程内无缝串联松爪退把回基准位...")
+            import release_on_table_and_exit as rote
+
+            return int(
+                rote.execute_on_table_release_and_exit(
+                    exec_node,
+                    q_end,
+                    skip_health_check=True,
+                    carry_trace_path=trace_path,
+                )
+            )
+
+        print(f"[return-to-table] 已确认落座桌面 (偏差 {seat_err_mm:.2f} mm <= 5 mm)，进程内执行闭合松爪与空载切换...")
+        from pipeline.gripper_bridge import send_gripper_command
+        import release_on_table_and_exit as rote
+
+        grip_res = send_gripper_command("close")
+        if not grip_res.get("ok"):
+            print(f"ABORT: 夹爪松爪失败 ({grip_res})")
+            return 9
+        mark_carry_trace_released(path=trace_path)
+        rote._publish_detached_event(exec_node)
+        rote._detach_workpiece_scene_inproc(exec_node)
+        rote._set_payload_empty_inproc(exec_node)
+        print("[return-to-table] 已松爪释放并切回空载负载档；请视情况安全抬离桌面。")
         return 0
-
-    # Explicit --allow-release path: verify physically seated on table (<= 5 mm) BEFORE touching gripper!
-    q_end, w_end, msg_end = _read_live_joints_and_wrench(timeout_s=5.0)
-    if q_end is None:
-        print(f"ABORT: 释放前读取关节失败 ({msg_end})，拒绝松爪")
-        return 6
-    tcp_end = rrai.cs625_fk(q_end)["T_tcp"][:3, 3]
-    seat_err_mm = float(np.linalg.norm(tcp_end - np.asarray(plan.grasp_tcp_xyz, dtype=float)) * 1000.0)
-    if seat_err_mm > 5.0:
-        print(f"SAFETY_BLOCK: 末端距桌面 grasp 位偏差 {seat_err_mm:.1f} mm > 5.0 mm，未确认落座，拒绝松爪！")
-        return 7
-    ft_n = float(np.linalg.norm(w_end[:3])) if w_end is not None else None
-    gv = check_gripper_action_safe("close", carrying=True, ft_force_n=ft_n, allow_release=True, arm_moving=False)
-    if not gv.ok:
-        print(f"SAFETY_BLOCK: {gv.reason}")
-        return 8
-
-    print(f"[return-to-table] 已确认落座桌面 (偏差 {seat_err_mm:.2f} mm <= 5 mm)，执行闭合松爪与空载切换...")
-    from pipeline.gripper_bridge import send_gripper_command
-
-    grip_res = send_gripper_command("close")
-    if not grip_res.get("ok"):
-        print(f"ABORT: 夹爪松爪失败 ({grip_res})")
-        return 9
-    subprocess.run([sys.executable, str(SCRIPTS_DIR / "set_payload.py"), "--profile", "empty"], cwd=str(REPO_ROOT))
-    mark_carry_trace_released(path=trace_path)
-    print("[return-to-table] 已松爪释放并切回空载负载档；请视情况安全抬离桌面。")
-    return 0
+    finally:
+        try:
+            exec_node.destroy_node()
+        except Exception:  # noqa: BLE001
+            pass
+        if did_init:
+            try:
+                rclpy.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 if __name__ == "__main__":

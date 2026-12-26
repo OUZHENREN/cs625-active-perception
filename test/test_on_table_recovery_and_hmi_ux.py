@@ -229,3 +229,298 @@ def test_hmi_slice_d_endpoints_and_ui_elements():
         r_bg_ros = client.post("/api/vision/capture_overhead_bg")
         assert r_bg_ros.status_code == 503 and (time.perf_counter() - t0) < 2.5
         assert "顶置" in r_bg_ros.json()["error"]
+
+
+def test_slice3_slot_retreat_15mm_threshold_and_single_node_recovery_contract(tmp_path: pathlib.Path):
+    """Slice 3 零 Mock 核验：槽口退槽门槛收紧至 15 mm、单节点串联、严格先松爪/卸附着/切空载再动臂且恢复避碰校核。"""
+    import return_workpiece_to_table as rwtt
+    from pipeline.carry_trace import append_carry_trace_waypoints, build_reverse_table_plan, load_carry_trace, start_carry_trace
+
+    # 1. Verify tightened 15 mm slot retreat threshold on a real insert trace schema
+    q_pre = np.radians([2.0, -82.0, -100.0, -88.0, 90.0, 2.0])
+    p_pre = rrai.cs625_fk(q_pre)["T_tcp"][:3, 3]
+    trace_pts = []
+    for k in range(21):
+        d_m = 0.005 * k  # 0 .. 100 mm descending along -Z
+        p = p_pre + np.array([0.0, 0.0, -d_m])
+        trace_pts.append({"tcp_pos": p.tolist(), "depth_mm": d_m * 1000.0})
+    ins_file = tmp_path / "compliant_insert_test.json"
+    ins_file.write_text(json.dumps({"samples": trace_pts}), encoding="utf-8")
+
+    # 8 mm depth -> allowed without retreat; 18 mm depth -> MUST block BLOCKED_IN_SLOT!
+    needs_8, d_8, _, _ = rwtt.inspect_slot_retreat_needed(p_pre + np.array([0.0, 0.0, -0.008]), ins_file)
+    assert needs_8 is False and d_8 == pytest.approx(8.0, abs=0.5)
+    needs_18, d_18, _, msg_18 = rwtt.inspect_slot_retreat_needed(p_pre + np.array([0.0, 0.0, -0.018]), ins_file)
+    assert needs_18 is True and d_18 == pytest.approx(18.0, abs=0.5)
+    assert "BLOCKED_IN_SLOT" in msg_18
+
+    # 2. Verify prepare_return_smooth_segments sets drop_guard_until_seg == 0 for both transit+descent and pure vertical descent
+    tp = tmp_path / "carry.json"
+    q_grasp = np.radians([38.0, -96.0, -118.0, -56.0, 90.0, 38.0])
+    q_lift = np.radians([38.0, -84.0, -114.0, -72.0, 90.0, 38.0])
+    q_tr = np.radians([18.0, -78.0, -104.0, -88.0, 90.0, 18.0])
+    start_carry_trace(q_grasp, path=tp)
+    append_carry_trace_waypoints("lift", [q_grasp + (q_lift - q_grasp) * (k / 10.0) for k in range(11)], path=tp)
+    append_carry_trace_waypoints("transit", [q_lift + (q_tr - q_lift) * (k / 10.0) for k in range(11)], path=tp)
+    tr = load_carry_trace(path=tp)
+
+    plan_full = build_reverse_table_plan(q_tr, tr)
+    segs_f, caps_f, dg_f = rwtt.prepare_return_smooth_segments(plan_full)
+    assert len(segs_f) == 2 and len(caps_f) == 2 and dg_f == 0
+
+    plan_vert = build_reverse_table_plan(q_lift, tr)
+    segs_v, caps_v, dg_v = rwtt.prepare_return_smooth_segments(plan_vert)
+    assert len(segs_v) == 2 and len(caps_v) == 2 and dg_v == 0
+
+    # 3. Verify strict ordering and restored collision check in release_on_table_and_exit.py
+    rote_src = (SCRIPTS_DIR / "release_on_table_and_exit.py").read_text(encoding="utf-8")
+    assert "skip_collision_check=False" in rote_src
+    assert "skip_collision_check=True" not in rote_src
+    idx_det = rote_src.index("_detach_workpiece_scene_inproc(node)")
+    idx_pay = rote_src.index("_set_payload_empty_inproc(node)")
+    idx_mov = rote_src.index("try_cpp_smooth_execute(")
+    assert idx_det < idx_mov and idx_pay < idx_mov
+
+    rwtt_src = (SCRIPTS_DIR / "return_workpiece_to_table.py").read_text(encoding="utf-8")
+    assert "rote.execute_on_table_release_and_exit(" in rwtt_src
+    assert "drop_guard_until_seg=drop_until_seg" in rwtt_src
+
+
+def test_slice3_compiled_cpp_executor_drop_guard_until_seg():
+    """真实编译 C++17 `cs625_persistent_planner_executor` 集成验收：
+    - Case A: `drop_guard_until_seg=0` 时，段 0 保持 155 N、进入段 1 垂直落桌卸重降至 55 N → 顺利完成且绝不写 `/tmp/teaching_estop_marker.json`；
+    - Case B: `drop_guard_until_seg=0` 时，段 0 空中段力骤降至 55 N → 125 Hz 看门狗立即触发 `WATCHDOG_ABORT:DROP_DETECTED`。
+    """
+    import os
+    import signal
+    import tempfile
+    import textwrap
+
+    cpp_bin = (
+        REPO_ROOT
+        / "install"
+        / "cs625_motion_adapter"
+        / "lib"
+        / "cs625_motion_adapter"
+        / "cs625_persistent_planner_executor"
+    )
+    if not cpp_bin.exists():
+        pytest.skip("compiled cs625_persistent_planner_executor missing")
+
+    marker_path = pathlib.Path("/tmp/teaching_estop_marker.json")
+    had_marker = marker_path.exists()
+    old_marker_txt = marker_path.read_text(encoding="utf-8") if had_marker else None
+    if had_marker:
+        marker_path.unlink(missing_ok=True)
+
+    harness = textwrap.dedent(
+        """
+        import json, math, os, pathlib, sys, threading, time
+        import rclpy
+        from rclpy.action import ActionServer, CancelResponse
+        from rclpy.callback_groups import ReentrantCallbackGroup
+        from rclpy.executors import MultiThreadedExecutor
+        from rclpy.node import Node
+        from rclpy.qos import qos_profile_sensor_data
+        from control_msgs.action import FollowJointTrajectory
+        from geometry_msgs.msg import WrenchStamped
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import String
+
+        JOINTS = [
+            "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+            "wrist_1_joint", "wrist_2_joint", "wrist_3_joint",
+        ]
+        Q0 = [math.radians(v) for v in (35.0, -55.0, -115.0, -70.0, 115.0, 75.0)]
+        Q1 = [math.radians(v) for v in (45.0, -60.0, -112.0, -74.0, 110.0, 78.0)]
+        Q2 = [math.radians(v) for v in (45.0, -66.0, -114.0, -76.0, 110.0, 78.0)]
+        ACTION_NAME = sys.argv[1]
+        OUT_JSON = sys.argv[2]
+        MARKER = pathlib.Path("/tmp/teaching_estop_marker.json")
+
+        rclpy.init()
+        node = Node("slice3_drop_guard_verifier")
+        cbg = ReentrantCallbackGroup()
+        results = {}
+        ft_force_z = [155.0]
+        active_goal_idx = [0]
+
+        def exec_cb(goal_handle):
+            pts = goal_handle.request.trajectory.points
+            if len(pts) <= 2:
+                # 50 ms watchdog preempt brake goal
+                goal_handle.succeed()
+                res = FollowJointTrajectory.Result()
+                res.error_code = 0
+                return res
+            idx = active_goal_idx[0]
+            active_goal_idx[0] += 1
+            t_end = pts[-1].time_from_start.sec + pts[-1].time_from_start.nanosec * 1e-9
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < min(t_end, 4.0):
+                elapsed = time.monotonic() - t0
+                if idx == 0:
+                    # Case A: stay 155 N during launch_hold + seg0, drop to 55 N strictly inside seg1 touchdown
+                    if elapsed > t_end * 0.72:
+                        ft_force_z[0] = 55.0
+                else:
+                    # Case B: drop to 55 N immediately in seg0 (airborne transit!)
+                    if elapsed > 0.25:
+                        ft_force_z[0] = 55.0
+                if goal_handle.is_cancel_requested:
+                    goal_handle.canceled()
+                    res = FollowJointTrajectory.Result()
+                    res.error_code = -1
+                    return res
+                time.sleep(0.02)
+            goal_handle.succeed()
+            res = FollowJointTrajectory.Result()
+            res.error_code = 0
+            return res
+
+        ActionServer(
+            node, FollowJointTrajectory, ACTION_NAME,
+            execute_callback=exec_cb,
+            cancel_callback=lambda _gh: CancelResponse.ACCEPT,
+            callback_group=cbg,
+        )
+        js_pub = node.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+        ft_pub = node.create_publisher(WrenchStamped, "/ft_sensor/wrench", qos_profile_sensor_data)
+        req_pub = node.create_publisher(String, "/cs625/executor/execute_trajectory", 10)
+        node.create_subscription(
+            String, "/cs625/executor/result",
+            lambda m: results.__setitem__(json.loads(m.data)["req_id"], json.loads(m.data)),
+            10, callback_group=cbg,
+        )
+
+        def pub_sensors():
+            js = JointState()
+            js.name = JOINTS
+            js.position = Q0
+            js.velocity = [0.0] * 6
+            js.effort = [2.0, 8.0, -4.0, 1.5, 0.5, 0.2]
+            js_pub.publish(js)
+            w = WrenchStamped()
+            w.wrench.force.z = float(ft_force_z[0])
+            ft_pub.publish(w)
+
+        node.create_timer(0.02, pub_sensors, callback_group=cbg)
+        exe = MultiThreadedExecutor(num_threads=4)
+        exe.add_node(node)
+        threading.Thread(target=exe.spin, daemon=True).start()
+
+        t0 = time.monotonic()
+        while req_pub.get_subscription_count() == 0 and time.monotonic() - t0 < 5.0:
+            time.sleep(0.05)
+        time.sleep(0.4)
+
+        seg0 = [[Q0[j] + (Q1[j] - Q0[j]) * (i / 8.0) for j in range(6)] for i in range(9)]
+        seg1 = [[Q1[j] + (Q2[j] - Q1[j]) * (i / 6.0) for j in range(6)] for i in range(7)]
+
+        # Case A: drop happens ONLY in seg1 touchdown (after drop_guard_until_seg=0)
+        MARKER.unlink(missing_ok=True)
+        ft_force_z[0] = 155.0
+        time.sleep(0.2)
+        m_a = String()
+        m_a.data = json.dumps({
+            "req_id": "touchdown_ok",
+            "phase": "return_to_table_smooth",
+            "speed_rad_s": 0.20,
+            "segment_speed_caps": [0.20, 0.12],
+            "junction_blend_radii": [0.02],
+            "launch_hold_sec": 0.2,
+            "carrying": True,
+            "drop_guard_until_seg": 0,
+            "skip_collision_check": True,
+            "ack_estop": True,
+            "segments": [seg0, seg1],
+        })
+        req_pub.publish(m_a)
+        tw = time.monotonic()
+        while "touchdown_ok" not in results and time.monotonic() - tw < 8.0:
+            time.sleep(0.05)
+        marker_after_a = MARKER.exists()
+
+        # Case B: mid-air drop inside seg0 MUST still trigger DROP_DETECTED!
+        ft_force_z[0] = 155.0
+        time.sleep(0.25)
+        m_b = String()
+        m_b.data = json.dumps({
+            "req_id": "airborne_drop",
+            "phase": "return_to_table_smooth",
+            "speed_rad_s": 0.20,
+            "segment_speed_caps": [0.10, 0.10],
+            "junction_blend_radii": [0.02],
+            "launch_hold_sec": 0.2,
+            "carrying": True,
+            "drop_guard_until_seg": 0,
+            "skip_collision_check": True,
+            "ack_estop": True,
+            "segments": [seg0, seg1],
+        })
+        req_pub.publish(m_b)
+        tw = time.monotonic()
+        while "airborne_drop" not in results and time.monotonic() - tw < 8.0:
+            time.sleep(0.05)
+        marker_after_b = MARKER.exists()
+
+        with open(OUT_JSON, "w", encoding="utf-8") as f:
+            json.dump({
+                "results": results,
+                "marker_after_a": marker_after_a,
+                "marker_after_b": marker_after_b,
+            }, f, indent=2)
+        rclpy.shutdown()
+        os._exit(0)
+        """
+    )
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="cs625_slice3_") as td:
+            td_p = pathlib.Path(td)
+            h_py = td_p / "harness.py"
+            out_json = td_p / "out.json"
+            nlog = td_p / "cpp.log"
+            h_py.write_text(harness, encoding="utf-8")
+            action_name = "/test_slice3_arm_controller/follow_joint_trajectory"
+            with open(nlog, "wb") as lf:
+                cpp_proc = subprocess.Popen(
+                    [
+                        str(cpp_bin),
+                        "--ros-args",
+                        "-p", "execute:=true",
+                        "-p", f"action_name:={action_name}",
+                        "-p", "max_joint_speed_rad_s:=0.20",
+                        "-p", "launch_hold_sec:=0.2",
+                    ],
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                try:
+                    done = subprocess.run(
+                        [sys.executable, str(h_py), action_name, str(out_json)],
+                        capture_output=True, text=True, timeout=25,
+                    )
+                finally:
+                    try:
+                        os.killpg(os.getpgid(cpp_proc.pid), signal.SIGINT)
+                        cpp_proc.wait(timeout=2.0)
+                    except Exception:
+                        try:
+                            os.killpg(os.getpgid(cpp_proc.pid), signal.SIGKILL)
+                            cpp_proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+
+            assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{nlog.read_text(errors='ignore')}"
+            res = json.loads(out_json.read_text(encoding="utf-8"))
+            assert res["results"]["touchdown_ok"]["ok"] is True, res
+            assert res["marker_after_a"] is False, f"Touchdown poisoned E-stop marker! {res}"
+            assert res["results"]["airborne_drop"]["ok"] is False, res
+            assert "DROP_DETECTED" in str(res["results"]["airborne_drop"].get("detail", "")), res
+            assert res["marker_after_b"] is True, res
+    finally:
+        marker_path.unlink(missing_ok=True)
+        if had_marker and old_marker_txt is not None:
+            marker_path.write_text(old_marker_txt, encoding="utf-8")

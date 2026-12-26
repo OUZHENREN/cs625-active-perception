@@ -553,7 +553,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
           // Trap-B fix: dynamic airborne drop detection works even for fused lift->transit starting on table!
           // Once carrying force sustains >= 120 N for 10 frames (80 ms, or baseline >= 115 N), any drop below
           // 90 N or > 55 N below peak for 3 consecutive frames (24 ms) immediately triggers DROP_DETECTED.
-          if (active_carrying_ && !active_contact_guard_) {
+          // Optional `drop_guard_until_seg` suspends ONLY drop E-stop on the final intentional tabletop touchdown
+          // segment (keeping JOINT_LIMIT, FT_GUARD, EFFORT_GUARD 100% active and airborne segments 100% guarded).
+          const double elapsed_goal_s = std::chrono::duration<double>(
+              std::chrono::steady_clock::now() - goal_dispatched_tp_).count();
+          const bool drop_guard_active = (elapsed_goal_s <= active_drop_guard_until_s_);
+          if (active_carrying_ && !active_contact_guard_ && drop_guard_active) {
             const double cur_f = latest_wrench_.head<3>().norm();
             if (cur_f >= 120.0) {
               if (airborne_confirm_frames_ < 1000) ++airborne_confirm_frames_;
@@ -631,6 +636,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     const bool skip_collision = detail::extract_bool_field(payload, "skip_collision_check", false);
     const int skip_collision_from_seg = static_cast<int>(
         std::lround(detail::extract_double_field(payload, "skip_collision_from_seg", -1.0)));
+    const int drop_guard_until_seg = static_cast<int>(
+        std::lround(detail::extract_double_field(payload, "drop_guard_until_seg", -1.0)));
     const bool skip_effort_guard = detail::extract_bool_field(payload, "skip_effort_guard", false);
     const bool ack_estop = detail::extract_bool_field(payload, "ack_estop", false);
     const std::string prof_str = detail::extract_string_field(payload, "safety_profile", "");
@@ -823,6 +830,43 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     }
     const double dur_s = retimed.back().time_s + req_launch_hold;
 
+    // Optional per-segment drop-guard horizon (`drop_guard_until_seg`): keeps 125 Hz airborne DROP_DETECTED
+    // 100% armed through segments [0..drop_guard_until_seg] while cleanly suspending drop E-stop during an
+    // intentional final tabletop touchdown segment (so natural weight offload never poisons the 60 s E-stop marker).
+    double drop_guard_time_limit_s = std::numeric_limits<double>::infinity();
+    if (carrying && drop_guard_until_seg >= 0 &&
+        static_cast<size_t>(drop_guard_until_seg) < segments.size()) {
+      double drop_arc_lim = 0.0;
+      for (size_t si = 0; si <= static_cast<size_t>(drop_guard_until_seg); ++si) {
+        const auto& seg = segments[si];
+        for (size_t k = 1; k < seg.size(); ++k) {
+          double sq = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            const double d = seg[k][j] - seg[k - 1][j];
+            sq += d * d;
+          }
+          drop_arc_lim += std::sqrt(sq);
+        }
+      }
+      double s_drop = 0.0;
+      double t_drop = 0.0;
+      const double arc_thresh = std::max(0.0, drop_arc_lim - 0.02);
+      for (size_t i = 0; i < retimed.size(); ++i) {
+        if (i > 0) {
+          double sq = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            const double d = retimed[i].q[j] - retimed[i - 1].q[j];
+            sq += d * d;
+          }
+          s_drop += std::sqrt(sq);
+        }
+        if (s_drop <= arc_thresh) {
+          t_drop = retimed[i].time_s;
+        }
+      }
+      drop_guard_time_limit_s = req_launch_hold + t_drop;
+    }
+
     // Trap-C fix: support per-segment MoveIt collision validation (`skip_collision_from_seg`),
     // so multi-segment pre_grasp validates high transit with MoveIt and ONLY relaxes final handle entry.
     size_t col_check_end_idx = retimed.size();
@@ -868,7 +912,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       auto retimed_sp = std::make_shared<std::vector<RetimedPoint>>(std::move(retimed));
       auto indices_sp = std::make_shared<std::vector<size_t>>(std::move(check_indices));
       validate_indices_and_dispatch(req_id, phase, jt, retimed_sp, indices_sp, 0,
-                                    carrying, contact_guard, safety_prof, dur_s, t0);
+                                    carrying, contact_guard, safety_prof, dur_s,
+                                    drop_guard_time_limit_s, t0);
       return;
     }
     if (!skip_collision && col_check_end_idx > 0 && !val_client_->service_is_ready()) {
@@ -876,7 +921,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       return;
     }
 
-    dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof, dur_s, t0);
+    dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof,
+                             dur_s, drop_guard_time_limit_s, t0);
   }
 
   void validate_indices_and_dispatch(
@@ -890,9 +936,11 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       bool contact_guard,
       SafetyProfile safety_prof,
       double dur_s,
+      double drop_guard_time_limit_s,
       std::chrono::steady_clock::time_point t0) {
     if (cursor >= indices->size()) {
-      dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof, dur_s, t0);
+      dispatch_trajectory_goal(req_id, phase, *jt, carrying, contact_guard, safety_prof,
+                               dur_s, drop_guard_time_limit_s, t0);
       return;
     }
     auto req = std::make_shared<moveit_msgs::srv::GetStateValidity::Request>();
@@ -900,7 +948,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     req->robot_state = make_robot_state((*retimed)[(*indices)[cursor]].q);
     val_client_->async_send_request(
         req,
-        [this, req_id, phase, jt, retimed, indices, cursor, carrying, contact_guard, safety_prof, dur_s, t0](
+        [this, req_id, phase, jt, retimed, indices, cursor, carrying, contact_guard, safety_prof, dur_s,
+         drop_guard_time_limit_s, t0](
             rclcpp::Client<moveit_msgs::srv::GetStateValidity>::SharedFuture fut) {
           auto resp = fut.get();
           if (!resp || !resp->valid) {
@@ -910,7 +959,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
             return;
           }
           validate_indices_and_dispatch(req_id, phase, jt, retimed, indices,
-                                        cursor + 1, carrying, contact_guard, safety_prof, dur_s, t0);
+                                        cursor + 1, carrying, contact_guard, safety_prof, dur_s,
+                                        drop_guard_time_limit_s, t0);
         });
   }
 
@@ -921,6 +971,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
                                 bool contact_guard,
                                 SafetyProfile safety_prof,
                                 double dur_s,
+                                double drop_guard_time_limit_s,
                                 std::chrono::steady_clock::time_point t0) {
     traj_pub_->publish(jt);
     if (!execute_) {
@@ -940,6 +991,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       active_carrying_ = carrying;
       active_contact_guard_ = contact_guard;
       active_safety_profile_ = safety_prof;
+      active_drop_guard_until_s_ = drop_guard_time_limit_s;
+      goal_dispatched_tp_ = std::chrono::steady_clock::now();
       active_abort_reason_.clear();
       ft_breach_count_ = 0;
       effort_breach_count_ = 0;
@@ -1189,6 +1242,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   bool active_carrying_ = false;
   bool active_contact_guard_ = false;
   SafetyProfile active_safety_profile_ = SafetyProfile::LOADED;
+  double active_drop_guard_until_s_ = std::numeric_limits<double>::infinity();
+  std::chrono::steady_clock::time_point goal_dispatched_tp_{};
   int ft_breach_count_ = 0;
   int effort_breach_count_ = 0;
   int drop_breach_count_ = 0;
