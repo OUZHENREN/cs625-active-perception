@@ -1310,6 +1310,40 @@
       }
     });
   }
+  async function triggerCaptureOverheadBg() {
+    if (state.source !== "ros2") {
+      const msg = "当前为 MuJoCo 仿真模式，请先切至【真机 ROS 2】后再采空桌背景";
+      setFeedback($("#missionFeedback"), msg, true);
+      setFeedback($("#visionFeedback"), msg, true);
+      return;
+    }
+    const okConfirm = window.confirm(
+      "请先确保木桌空桌（无工件、无机械臂或人员遮挡），再采集顶置 USB 空桌背景？"
+    );
+    if (!okConfirm) return;
+    setFeedback($("#missionFeedback"), "正在向顶置相机请求采集干净空桌背景...", false);
+    setFeedback($("#visionFeedback"), "正在向顶置相机请求采集干净空桌背景...", false);
+    const r = await apiJson("/api/vision/capture_overhead_bg", { method: "POST" });
+    const msg = r.ok && r.data.ok ? (r.data.message || "已触发采空桌背景") : (r.data.error || "采空桌背景失败");
+    setFeedback($("#missionFeedback"), msg, !(r.ok && r.data.ok));
+    setFeedback($("#visionFeedback"), msg, !(r.ok && r.data.ok));
+  }
+  if ($("#btnCaptureOverheadBg")) $("#btnCaptureOverheadBg").addEventListener("click", triggerCaptureOverheadBg);
+  if ($("#btnVisionCaptureOverheadBg")) $("#btnVisionCaptureOverheadBg").addEventListener("click", triggerCaptureOverheadBg);
+  if ($("#chkCorridorObstacle")) {
+    $("#chkCorridorObstacle").addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      const r = await apiJson("/api/vision/corridor_obstacle", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      const msg = r.ok
+        ? `走廊动态障碍避让已${enabled ? "开启" : "关闭"}${r.data.ros_synced ? "（已同步顶置节点）" : "（已写入任务开关）"}`
+        : (r.data.error || "走廊避障开关切换失败");
+      setFeedback($("#missionFeedback"), msg, !r.ok);
+    });
+  }
+
   if ($("#btnCamHealth")) {
     $("#btnCamHealth").addEventListener("click", async () => {
       setFeedback($("#visionFeedback"), "正在执行腕部相机健康体检...", false);
@@ -2164,6 +2198,16 @@
             : "pill-info");
     if ($("#btnStopPlanReplay")) $("#btnStopPlanReplay").classList.toggle("hidden", !prRunning);
     if ($("#btnReplayPlan")) $("#btnReplayPlan").disabled = !t.plan_available;
+    const ovAlert = t.overhead_alert || {};
+    const tintBadge = $("#overheadTintBadge");
+    if (tintBadge) {
+      const showTint = state.source === "ros2" && Boolean(ovAlert.bg_tinted);
+      tintBadge.classList.toggle("hidden", !showTint);
+    }
+    const chkCorr = $("#chkCorridorObstacle");
+    if (chkCorr && typeof t.corridor_obstacle_enabled === "boolean" && document.activeElement !== chkCorr) {
+      chkCorr.checked = t.corridor_obstacle_enabled;
+    }
     updatePhaseBudget();
     if (pr.summary && (prRunning || !t.demo_last_result)) {
       $("#demoSummaryLine").textContent = pr.summary;

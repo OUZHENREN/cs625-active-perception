@@ -136,27 +136,62 @@ def publish_static_workpiece_collision(
         return False
 
 
-def query_corridor_obstacle_z(node: Any, timeout_s: float = 0.15) -> float:
-    """读取顶置 USB 走廊动态障碍顶高（m）；未接相机或无障碍返回 0.0。"""
+def query_corridor_obstacle_z(
+    node: Any,
+    timeout_s: float = 0.15,
+    *,
+    enable_corridor_obstacle: bool | None = None,
+) -> float:
+    """读取顶置 USB 走廊动态障碍顶高（m）；双保险阻断 BG_TINT 或手动关闭时的假障碍。"""
+    import os as _os
+
+    if enable_corridor_obstacle is None:
+        env_v = _os.environ.get("CS625_ENABLE_CORRIDOR_OBSTACLE", "1").strip().lower()
+        enable_corridor_obstacle = env_v not in ("0", "false", "off", "no")
+    if not enable_corridor_obstacle:
+        return 0.0
     try:
-        if node.count_publishers("/overhead_usb/corridor_obstacle") <= 0:
+        has_z_pub = node.count_publishers("/overhead_usb/corridor_obstacle") > 0
+        has_alert_pub = node.count_publishers("/overhead_usb/obstacle_alert") > 0
+        if not has_z_pub and not has_alert_pub:
             return 0.0
+        import json as _json
         import rclpy
-        from std_msgs.msg import Float64
+        from std_msgs.msg import Float64, String
 
         obs_z: dict[str, float] = {}
-        sub = node.create_subscription(
-            Float64,
-            "/overhead_usb/corridor_obstacle",
-            lambda m: obs_z.__setitem__("z", float(m.data)),
-            10,
-        )
+        alert_info: dict[str, Any] = {}
+        subs = []
+        if has_z_pub:
+            subs.append(
+                node.create_subscription(
+                    Float64,
+                    "/overhead_usb/corridor_obstacle",
+                    lambda m: obs_z.__setitem__("z", float(m.data)),
+                    10,
+                )
+            )
+        if has_alert_pub:
+            def _on_alert(m: String) -> None:
+                try:
+                    alert_info.update(_json.loads(m.data))
+                except Exception:
+                    pass
+            subs.append(node.create_subscription(String, "/overhead_usb/obstacle_alert", _on_alert, 10))
         t_end = time.time() + float(timeout_s)
         try:
-            while "z" not in obs_z and time.time() < t_end:
+            while time.time() < t_end:
+                if ("z" in obs_z or not has_z_pub) and (alert_info or not has_alert_pub):
+                    break
                 rclpy.spin_once(node, timeout_sec=0.02)
         finally:
-            node.destroy_subscription(sub)
+            for s in subs:
+                node.destroy_subscription(s)
+        # Double insurance: ignore corridor obstacle whenever background is tinted or node muted corridor obs
+        if alert_info.get("bg_tinted") is True or alert_info.get("corridor_obs_enabled") is False:
+            return 0.0
+        if alert_info and alert_info.get("detected") is False:
+            return 0.0
         return max(0.0, float(obs_z.get("z", 0.0)))
     except Exception:  # noqa: BLE001
         return 0.0

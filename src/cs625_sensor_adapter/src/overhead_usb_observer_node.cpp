@@ -3,8 +3,10 @@
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <opencv2/opencv.hpp>
 
@@ -34,9 +36,11 @@ constexpr double kWorkpieceLengthM = 0.455;
 constexpr double kWorkpieceWidthM = 0.131;
 constexpr double kWorkpieceHeightM = 0.465;
 
-// Exact CS625 link-chain FK (matching admittance_math.hpp) for corridor arm self-masking
+// Exact CS625 link-chain FK (matching admittance_math.hpp) for corridor arm self-masking & IN-HAND FK
 struct ArmChainPoints {
   std::array<cv::Vec3d, 7> pts{};  // base, shoulder, elbow, wrist1, wrist2, wrist3, tool0_tip
+  cv::Matx44d T_base_tcp = cv::Matx44d::eye();
+  cv::Vec3d tcp_world{0.0, 0.0, 0.0};
 };
 
 inline cv::Matx44d _rigid_xyz_rx_44(double x, double y, double z, double rx) {
@@ -73,7 +77,22 @@ inline ArmChainPoints compute_cs625_arm_chain(const std::array<double, 6>& q) {
   }
   const cv::Matx44d T_tip = T * _rigid_xyz_rx_44(0.02, 0.0, 0.18, 0.0);
   out.pts[6] = cv::Vec3d(T_tip(0, 3), T_tip(1, 3), T_tip(2, 3));
+  out.T_base_tcp = T * _rigid_xyz_rx_44(-0.0305, 0.0, 0.0995, 0.0);
+  out.tcp_world = cv::Vec3d(out.T_base_tcp(0, 3), out.T_base_tcp(1, 3), out.T_base_tcp(2, 3));
   return out;
+}
+
+// Authoritative inv(T_wp_tcp) from config/tasks/common.yaml:grasp_in_workpiece_frame
+// (cad_stl_handle_symmetry_20261226: t = [-0.208500, 0.012464, -0.099000], q = [0, 0, -0.707107, 0.707107])
+inline cv::Matx44d build_T_tcp_to_wp() {
+  // R_wp_tcp = Rz(-90 deg) = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+  // => R_tcp_wp = R_wp_tcp^T = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+  // => t_tcp_wp = -R_tcp_wp * t_wp_tcp = [+0.012464, +0.208500, +0.099000]
+  return cv::Matx44d(
+      0.0, -1.0, 0.0, 0.012464,
+      1.0,  0.0, 0.0, 0.208500,
+      0.0,  0.0, 1.0, 0.099000,
+      0.0,  0.0, 0.0, 1.0);
 }
 
 // Load outer-envelope vertices from binary STL (converted to meters and centered around bbox midpoint)
@@ -405,11 +424,15 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     declare_parameter<std::string>("workpiece_stl_path", "");
     declare_parameter<std::string>("slot_latest_json_path", "runtime/measurements/slot_latest.json");
     declare_parameter<int>("jpeg_quality", 82);
+    declare_parameter<bool>("enable_corridor_obstacle", true);
 
     dev_idx_ = get_parameter("device_index").as_int();
     stream_url_ = get_parameter("stream_url").as_string();
     placement_mode_cfg_ = get_parameter("placement_mode").as_string();
     fps_ = std::clamp(get_parameter("fps").as_double(), 5.0, 120.0);
+    cap_ema_fps_.store(fps_);
+    ema_fps_ = std::min(fps_, 30.0);
+    enable_corridor_obstacle_.store(get_parameter("enable_corridor_obstacle").as_bool());
     img_pub_period_s_ = 1.0 / std::clamp(get_parameter("image_pub_fps").as_double(), 1.0, 30.0);
     width_ = get_parameter("width").as_int();
     height_ = get_parameter("height").as_int();
@@ -539,8 +562,58 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           track_locked_ = false;
           lost_lock_frames_ = 0;
           cand_confirm_count_ = 0;
+          obs_confirm_count_ = 0;
           res->success = true;
           res->message = "next_frame_will_lock_and_persist_to_" + runtime_bg_path_;
+        });
+
+    corridor_obs_srv_ = create_service<std_srvs::srv::SetBool>(
+        "/overhead_usb/set_corridor_obstacle_enabled",
+        [this](const std::shared_ptr<std_srvs::srv::SetBool::Request> req,
+               std::shared_ptr<std_srvs::srv::SetBool::Response> res) {
+          enable_corridor_obstacle_.store(req->data);
+          if (!req->data) obs_confirm_count_ = 0;
+          res->success = true;
+          res->message = req->data ? "corridor_obstacle_enabled" : "corridor_obstacle_disabled";
+          RCLCPP_INFO(get_logger(), "Corridor obstacle detection %s via service",
+                      req->data ? "ENABLED" : "DISABLED");
+        });
+
+    param_cb_handle_ = add_on_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter>& params) {
+          rcl_interfaces::msg::SetParametersResult result;
+          result.successful = true;
+          for (const auto& p : params) {
+            if (p.get_name() == "enable_corridor_obstacle" && p.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+              enable_corridor_obstacle_.store(p.as_bool());
+              if (!p.as_bool()) obs_confirm_count_ = 0;
+            }
+          }
+          return result;
+        });
+
+    // Carrying state events for IN-HAND FK real-time projection & slip check
+    grasp_evt_sub_ = create_subscription<std_msgs::msg::String>(
+        "/cs625/grasp_state_event", 10,
+        [this](const std_msgs::msg::String::SharedPtr msg) {
+          std::string ev = msg->data;
+          std::transform(ev.begin(), ev.end(), ev.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+          if (ev.find("workpiece_detached") != std::string::npos ||
+              ev.find("carrying:false") != std::string::npos ||
+              ev.find("release") != std::string::npos ||
+              ev.find("detached") != std::string::npos) {
+            carrying_.store(false);
+          } else if (ev.find("workpiece_attached") != std::string::npos ||
+                     ev.find("carrying:true") != std::string::npos ||
+                     ev.find("grasp_confirmed") != std::string::npos ||
+                     ev.find("attached") != std::string::npos) {
+            carrying_.store(true);
+          }
+        });
+    carrying_bool_sub_ = create_subscription<std_msgs::msg::Bool>(
+        "/cs625/carrying_state", 10,
+        [this](const std_msgs::msg::Bool::SharedPtr msg) {
+          carrying_.store(msg->data);
         });
 
     const auto period = std::chrono::duration<double>(1.0 / std::min(fps_, 30.0));
@@ -859,7 +932,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     }
   }
 
-  void apply_arm_self_mask(cv::Mat& fg_mask) const {
+  void apply_arm_self_mask(cv::Mat& fg_mask, cv::Mat* out_arm_mask = nullptr,
+                           cv::Vec3d* out_tcp_world = nullptr) const {
     if (!has_extrinsics_) return;
     std::array<double, 6> q{};
     bool ok_js = false;
@@ -870,6 +944,10 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     }
     if (!ok_js) return;
     const auto chain = compute_cs625_arm_chain(q);
+    if (out_tcp_world) *out_tcp_world = chain.tcp_world;
+    if (out_arm_mask && (out_arm_mask->empty() || out_arm_mask->size() != fg_mask.size())) {
+      *out_arm_mask = cv::Mat::zeros(fg_mask.size(), CV_8U);
+    }
     const double fx = K_overhead_.at<double>(0, 0), fy = K_overhead_.at<double>(1, 1);
     const double u0 = K_overhead_.at<double>(0, 2), v0 = K_overhead_.at<double>(1, 2);
     std::array<cv::Point, 7> uv{};
@@ -892,8 +970,99 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     for (size_t i = 0; i < 6; ++i) {
       if (valid[i] && valid[i + 1]) {
         cv::line(fg_mask, uv[i], uv[i + 1], cv::Scalar(0), kWidths[i], cv::LINE_8);
+        if (out_arm_mask) {
+          cv::line(*out_arm_mask, uv[i], uv[i + 1], cv::Scalar(255), kWidths[i], cv::LINE_8);
+        }
       }
     }
+  }
+
+  // Real-time IN-HAND FK workpiece silhouette projection + Canny DT edge residual (< 1 ms)
+  bool project_in_hand_workpiece_fk(
+      const cv::Mat& gray_full,
+      std::array<cv::Point2f, 8>& out_uv,
+      std::vector<cv::Point>& out_hull,
+      double& out_edge_px) const {
+    if (!has_extrinsics_) return false;
+    std::array<double, 6> q{};
+    bool ok_js = false;
+    {
+      std::lock_guard<std::mutex> lk(state_mtx_);
+      q = q_live_;
+      ok_js = has_js_;
+    }
+    if (!ok_js) return false;
+    const auto chain = compute_cs625_arm_chain(q);
+    const cv::Matx44d T_base_wp = chain.T_base_tcp * build_T_tcp_to_wp();
+    cv::Matx44d T_ov_base;
+    for (int r = 0; r < 4; ++r) {
+      for (int c = 0; c < 4; ++c) {
+        T_ov_base(r, c) = T_overhead_base_.at<double>(r, c);
+      }
+    }
+    const cv::Matx44d T_ov_wp = T_ov_base * T_base_wp;
+    const double fx = K_overhead_.at<double>(0, 0), fy = K_overhead_.at<double>(1, 1);
+    const double u0 = K_overhead_.at<double>(0, 2), v0 = K_overhead_.at<double>(1, 2);
+
+    auto proj_wp_pt = [&](double x, double y, double z, cv::Point2f& uv_out) -> bool {
+      const double cx = T_ov_wp(0, 0) * x + T_ov_wp(0, 1) * y + T_ov_wp(0, 2) * z + T_ov_wp(0, 3);
+      const double cy = T_ov_wp(1, 0) * x + T_ov_wp(1, 1) * y + T_ov_wp(1, 2) * z + T_ov_wp(1, 3);
+      const double cz = T_ov_wp(2, 0) * x + T_ov_wp(2, 1) * y + T_ov_wp(2, 2) * z + T_ov_wp(2, 3);
+      if (cz <= 0.15) return false;
+      uv_out = cv::Point2f(static_cast<float>(fx * (cx / cz) + u0),
+                           static_cast<float>(fy * (cy / cz) + v0));
+      return true;
+    };
+
+    // Exact STL bbox in workpiece frame: [-0.4358, -0.0220, -0.2400] .. [+0.0188, +0.1090, +0.2250]
+    static constexpr double kLo[3] = {-0.4358, -0.0220, -0.2400};
+    static constexpr double kHi[3] = { 0.0188,  0.1090,  0.2250};
+    static constexpr double kMid[3] = {-0.2085,  0.0435, -0.0075};
+
+    std::vector<cv::Point2f> uv_vec;
+    int idx = 0;
+    for (int sx : {0, 1}) {
+      for (int sy : {0, 1}) {
+        for (int sz : {0, 1}) {
+          cv::Point2f pt;
+          if (!proj_wp_pt(sx ? kHi[0] : kLo[0], sy ? kHi[1] : kLo[1], sz ? kHi[2] : kLo[2], pt)) {
+            return false;
+          }
+          out_uv[static_cast<size_t>(idx++)] = pt;
+          if (stl_outline_verts_.empty()) uv_vec.push_back(pt);
+        }
+      }
+    }
+    if (!stl_outline_verts_.empty()) {
+      uv_vec.reserve(stl_outline_verts_.size());
+      for (const auto& v : stl_outline_verts_) {
+        cv::Point2f pt;
+        if (proj_wp_pt(v[0] + kMid[0], v[1] + kMid[1], v[2] + kMid[2], pt)) uv_vec.push_back(pt);
+      }
+    }
+    if (uv_vec.size() < 3) return false;
+    std::vector<cv::Point2f> hull_f;
+    cv::convexHull(uv_vec, hull_f);
+    out_hull.clear();
+    out_hull.reserve(hull_f.size());
+    for (const auto& p : hull_f) {
+      out_hull.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+    }
+    if (out_hull.size() < 3) return false;
+
+    const double scale = 0.50;
+    cv::Mat gray_small, eq_small, edges_small, inv_edges, dist_small;
+    cv::resize(gray_full, gray_small, cv::Size(), scale, scale, cv::INTER_AREA);
+    if (clahe_) clahe_->apply(gray_small, eq_small);
+    else eq_small = gray_small;
+    const double med = std::max(30.0, cv::mean(eq_small)[0]);
+    const double lo_th = std::clamp(0.45 * med, 28.0, 70.0);
+    const double hi_th = std::clamp(1.25 * med, 85.0, 175.0);
+    cv::Canny(eq_small, edges_small, lo_th, hi_th);
+    cv::bitwise_not(edges_small, inv_edges);
+    cv::distanceTransform(inv_edges, dist_small, cv::DIST_L2, 3);
+    out_edge_px = score_edge_residual_px(dist_small, out_hull, scale);
+    return true;
   }
 
   // Multi-placement-mode (upright/flat_xy/side_xz) chamfered STL silhouette + CLAHE Canny DT tracker
@@ -1144,13 +1313,17 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.05, cols, rows);
     // 3. Robot base table rear silver+blue counterweight exclusion zone (measured top rim reaches Y=0.487 m at Z=0.085 m)
     counterweight_poly_uv_ = project_aabb_to_poly_uv(-0.15, 0.32, 0.08, 0.495, 0.00, 0.095, cols, rows);
-    // 4. Strict inter-table air corridor ROI (disjoint from workpiece table interior & floor reflections!)
-    corridor_poly_uv_ = project_aabb_to_poly_uv(0.48, 1.06, 0.14, 0.42, 0.02, 0.48, cols, rows);
+    // 4. Aluminum slot-table front rail & inter-table seam exclusion band (Y in [0.35, 0.43], Z in [-0.06, 0.04])
+    slot_front_edge_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, 0.35, 0.43, -0.06, 0.04, cols, rows);
+    // 5. Pure aerial inter-table air corridor ROI (strictly above aluminum front edge & disjoint from table seam)
+    corridor_poly_uv_ = project_aabb_to_poly_uv(0.50, 1.04, 0.16, 0.36, 0.06, 0.46, cols, rows);
   }
 
   void draw_overlay(cv::Mat& vis, bool locked, const std::array<cv::Point2f, 8>& uv,
                     const std::string& mode_name, double iou, double edge_px, double live_fps,
-                    bool obs_det = false, bool bg_tinted = false) const {
+                    double proc_fps, bool obs_det = false, bool bg_tinted = false,
+                    bool arm_occl_hold = false, bool in_hand_mode = false,
+                    bool corridor_enabled = true) const {
     // 1. Draw projected 3-table & strict corridor ROI boundaries (subtle guides)
     if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
       cv::polylines(vis, table_poly_uv_, true, cv::Scalar(120, 190, 90), 1, cv::LINE_AA);
@@ -1207,30 +1380,58 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         cv::putText(vis, "SLOT 6DOF", suv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.45, amber, 1, cv::LINE_AA);
       }
     }
-    // 3. Draw live 6-DOF tracked workpiece 3D CAD bounding box (vivid cyan)
-    if (locked) {
-      const cv::Scalar cyan(248, 224, 56);
+    // 3. Draw live 6-DOF workpiece 3D CAD bounding box (IN-HAND amber-green / HOLD pale cyan / LOCK vivid cyan)
+    if (in_hand_mode) {
+      const cv::Scalar inhand_col(90, 232, 160);
       for (const auto& [i, j] : kBoxEdges) {
-        cv::line(vis, uv[static_cast<size_t>(i)], uv[static_cast<size_t>(j)], cyan, 2, cv::LINE_AA);
+        cv::line(vis, uv[static_cast<size_t>(i)], uv[static_cast<size_t>(j)], inhand_col, 2, cv::LINE_AA);
       }
       for (const auto& p : uv) {
-        cv::circle(vis, p, 3, cv::Scalar(71, 224, 253), -1, cv::LINE_AA);
+        cv::circle(vis, p, 3, cv::Scalar(120, 245, 185), -1, cv::LINE_AA);
       }
       std::ostringstream wtag;
-      wtag << std::fixed << std::setprecision(0) << "WP [" << (track_x_ * 1000.0) << "," << (track_y_ * 1000.0)
+      wtag << std::fixed << std::setprecision(1) << "IN-HAND FK | Edge " << edge_px << "px";
+      cv::putText(vis, wtag.str(), uv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.48, inhand_col, 1, cv::LINE_AA);
+    } else if (locked) {
+      const cv::Scalar box_col = arm_occl_hold ? cv::Scalar(225, 215, 130) : cv::Scalar(248, 224, 56);
+      const cv::Scalar dot_col = arm_occl_hold ? cv::Scalar(210, 200, 120) : cv::Scalar(71, 224, 253);
+      for (const auto& [i, j] : kBoxEdges) {
+        cv::line(vis, uv[static_cast<size_t>(i)], uv[static_cast<size_t>(j)], box_col, 2, cv::LINE_AA);
+      }
+      for (const auto& p : uv) {
+        cv::circle(vis, p, 3, dot_col, -1, cv::LINE_AA);
+      }
+      std::ostringstream wtag;
+      wtag << std::fixed << std::setprecision(0)
+           << (arm_occl_hold ? "HOLD [ARM_OCCL] [" : "WP [")
+           << (track_x_ * 1000.0) << "," << (track_y_ * 1000.0)
            << "]mm " << (track_yaw_ * 180.0 / M_PI) << "deg";
-      cv::putText(vis, wtag.str(), uv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.48, cyan, 1, cv::LINE_AA);
+      cv::putText(vis, wtag.str(), uv[0] + cv::Point2f(4, -6), cv::FONT_HERSHEY_SIMPLEX, 0.48, box_col, 1, cv::LINE_AA);
     }
     std::ostringstream hud;
-    hud << std::fixed << std::setprecision(1)
-        << (locked ? ("LOCK [" + mode_name + "]") : "SEARCHING")
-        << " | IoU " << (iou * 100.0) << "% | Edge " << edge_px << " px | LK "
-        << last_flow_pts_ << " pts | " << live_fps << " FPS"
-        << (bg_tinted ? " | BG_TINT" : "");
-    cv::rectangle(vis, cv::Point(8, 8), cv::Point(std::min(vis.cols - 8, bg_tinted ? 660 : 560), 34),
-                  cv::Scalar(15, 23, 42), -1);
-    cv::putText(vis, hud.str(), cv::Point(14, 26), cv::FONT_HERSHEY_SIMPLEX, 0.52,
-                locked ? cv::Scalar(248, 224, 56) : cv::Scalar(148, 163, 184), 1, cv::LINE_AA);
+    hud << std::fixed << std::setprecision(1);
+    if (in_hand_mode) {
+      hud << "IN-HAND FK | Edge " << edge_px << " px";
+    } else if (arm_occl_hold) {
+      hud << "HOLD [ARM_OCCL] | IoU " << (iou * 100.0) << "% | Edge " << edge_px << " px";
+    } else {
+      hud << (locked ? ("LOCK [" + mode_name + "]") : "SEARCHING")
+          << " | IoU " << (iou * 100.0) << "% | Edge " << edge_px << " px | LK "
+          << last_flow_pts_ << " pts";
+    }
+    hud << " | cam " << live_fps << "/proc " << proc_fps << " FPS";
+    if (bg_tinted) {
+      hud << " | BG_TINT · OBS_MUTED";
+    } else if (!corridor_enabled) {
+      hud << " | OBS_OFF";
+    }
+    const int hud_w = std::min(vis.cols - 8, (bg_tinted || !corridor_enabled) ? 800 : 660);
+    cv::rectangle(vis, cv::Point(8, 8), cv::Point(hud_w, 34), cv::Scalar(15, 23, 42), -1);
+    const cv::Scalar hud_col = in_hand_mode
+        ? cv::Scalar(90, 232, 160)
+        : (arm_occl_hold ? cv::Scalar(225, 215, 130)
+                         : (locked ? cv::Scalar(248, 224, 56) : cv::Scalar(148, 163, 184)));
+    cv::putText(vis, hud.str(), cv::Point(14, 26), cv::FONT_HERSHEY_SIMPLEX, 0.50, hud_col, 1, cv::LINE_AA);
   }
 
   void tick() {
@@ -1247,6 +1448,19 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     double last_edge_px = track_locked_ ? last_edge_px_ : 25.0;
     std::string active_mode = modes_.empty() ? "upright" : modes_.front().name;
     cv::Point2d obs_xy(0.0, 0.0);
+    bool bg_tinted = last_bg_tinted_;
+    bool arm_occl_hold = last_arm_occl_hold_;
+    double arm_occl_ratio = last_arm_occl_ratio_;
+    const bool carrying_now = carrying_.load();
+    bool in_hand_mode = last_in_hand_mode_;
+    double in_hand_edge_px = last_in_hand_edge_px_;
+    const bool corridor_enabled = enable_corridor_obstacle_.load();
+    if (in_hand_mode) {
+      active_mode = "in_hand_fk";
+      last_edge_px = in_hand_edge_px;
+    } else if (track_locked_ && !modes_.empty()) {
+      active_mode = modes_[static_cast<size_t>(std::min<int>(track_mode_idx_, static_cast<int>(modes_.size()) - 1))].name;
+    }
 
     cv::Mat raw_frame;
     bool got_frame = false;
@@ -1279,7 +1493,11 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
       std::array<cv::Point2f, 8> box_uv{};
       bool ok_3d = false;
-      bool bg_tinted = false;
+      bg_tinted = false;
+      arm_occl_hold = false;
+      arm_occl_ratio = 0.0;
+      in_hand_mode = false;
+      in_hand_edge_px = 25.0;
       cv::Mat fg;
       if (bg_bgr_.empty() || bg_bgr_.size() != bgr_blur.size()) {
         // Wait >= 15 frames (~0.5 s at 30 fps) on fresh boot before persisting runtime background
@@ -1406,158 +1624,252 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * fg.rows), 1, fg.rows - wy);
           fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
         }
-        apply_arm_self_mask(wp_mask);
-        update_optical_flow(gray, wp_mask);
+        cv::Mat arm_mask;
+        cv::Vec3d tcp_world(0.0, 0.0, 0.0);
+        bool has_js_now = false;
+        {
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          has_js_now = has_js_;
+        }
+        apply_arm_self_mask(wp_mask, &arm_mask, &tcp_world);
 
         std::vector<cv::Point> locked_wp_hull;
-        std::vector<std::vector<cv::Point>> contours;
-        cv::findContours(wp_mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-        std::sort(contours.begin(), contours.end(),
-                  [](const auto& a, const auto& b) { return cv::contourArea(a) > cv::contourArea(b); });
-        const size_t max_cands = std::min<size_t>(contours.size(), 5);
-        double best_cand_score = -1e9;
-        int best_mi = 0;
-        double best_ex = 0.0, best_ey = 0.0, best_eyaw = 0.0, best_etilt = 0.0;
-        double best_ciou = 0.0, best_cedge = 25.0;
-        std::array<cv::Point2f, 8> best_cuv{};
-        std::vector<cv::Point> best_hull;
-        for (size_t ci = 0; ci < max_cands; ++ci) {
-          if (cv::contourArea(contours[ci]) < 1200.0) break;
-          cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
-          std::vector<cv::Point> cand_hull;
-          cv::convexHull(contours[ci], cand_hull);
-          cv::fillConvexPoly(solid_wp, cand_hull, cv::Scalar(255));
-          cv::Moments m = cv::moments(contours[ci]);
-          const double cu = (m.m00 > 1e-6) ? (m.m10 / m.m00) : 0.0;
-          const double cv_p = (m.m00 > 1e-6) ? (m.m01 / m.m00) : 0.0;
-          cv::Point2d p_mid = pixel_to_plane(H_mid_, cu, cv_p);
-
-          int mode_idx = 0;
-          double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
-          double c_iou = 0.0, c_edge = 25.0;
-          std::array<cv::Point2f, 8> c_uv{};
-          const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
-                                                   mode_idx, est_x, est_y, est_yaw, est_tilt,
-                                                   c_iou, c_edge, c_uv, /*commit_lock=*/false);
-          if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.42 && est_y <= 1.16) {
-            const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
-            if (sc > best_cand_score) {
-              best_cand_score = sc;
-              best_mi = mode_idx;
-              best_ex = est_x; best_ey = est_y; best_eyaw = est_yaw; best_etilt = est_tilt;
-              best_ciou = c_iou; best_cedge = c_edge;
-              best_cuv = c_uv;
-              best_hull = std::move(cand_hull);
-            }
-          }
-        }
-        if (best_cand_score > -1e8) {
-          if (track_locked_) {
+        if (carrying_now && has_js_now && has_extrinsics_) {
+          // 1a. IN-HAND FK real-time projection & slip check (never run tabletop homography search while carrying!)
+          std::array<cv::Point2f, 8> ih_uv{};
+          std::vector<cv::Point> ih_hull;
+          double ih_edge = 25.0;
+          if (project_in_hand_workpiece_fk(gray, ih_uv, ih_hull, ih_edge)) {
+            in_hand_mode = true;
+            in_hand_edge_px = ih_edge;
+            last_edge_px = ih_edge;
+            box_uv = ih_uv;
+            locked_wp_hull = std::move(ih_hull);
+            active_mode = "in_hand_fk";
+            cand_confirm_count_ = 0;
             lost_lock_frames_ = 0;
-            constexpr double kAlpha = 0.22;
-            double dyaw = best_eyaw - track_yaw_;
-            while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
-            while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
-            track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_ex;
-            track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_ey;
-            track_yaw_ = track_yaw_ + kAlpha * dyaw;
-            track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_etilt;
-            std::vector<cv::Point> hull_s;
-            project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
-                             track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_cuv, hull_s, &stl_outline_verts_);
-            best_mi = track_mode_idx_;
-            best_ex = track_x_; best_ey = track_y_; best_eyaw = track_yaw_; best_etilt = track_tilt_;
-            ok_3d = true;
-          } else {
-            // Require 3 spatially consistent consecutive frames (<=35 mm, <=10 deg) before committing lock
-            double c_dyaw = best_eyaw - cand_yaw_;
-            while (c_dyaw > M_PI) c_dyaw -= 2.0 * M_PI;
-            while (c_dyaw < -M_PI) c_dyaw += 2.0 * M_PI;
-            const bool consistent =
-                (cand_confirm_count_ > 0) &&
-                (best_mi == cand_mi_) &&
-                (std::hypot(best_ex - cand_x_, best_ey - cand_y_) <= 0.035) &&
-                (std::abs(c_dyaw) <= 10.0 * M_PI / 180.0);
-            if (consistent) {
-              ++cand_confirm_count_;
-            } else {
-              cand_confirm_count_ = 1;
+          }
+        } else {
+          // 1b. Arm occlusion freeze check (HOLD [ARM_OCCL]) while locked on wooden table
+          if (track_locked_ && has_js_now && has_extrinsics_) {
+            if (!arm_mask.empty() && last_locked_wp_hull_.size() >= 3) {
+              cv::Mat wp_hull_mask = cv::Mat::zeros(arm_mask.size(), CV_8U);
+              cv::fillConvexPoly(wp_hull_mask, last_locked_wp_hull_, cv::Scalar(255));
+              const double hull_px = static_cast<double>(cv::countNonZero(wp_hull_mask));
+              if (hull_px >= 1.0) {
+                cv::Mat overlap;
+                cv::bitwise_and(arm_mask, wp_hull_mask, overlap);
+                arm_occl_ratio = static_cast<double>(cv::countNonZero(overlap)) / hull_px;
+              }
             }
-            cand_mi_ = best_mi;
-            cand_x_ = best_ex;
-            cand_y_ = best_ey;
-            cand_yaw_ = best_eyaw;
-            if (cand_confirm_count_ >= 3) {
-              track_locked_ = true;
+            const bool tcp_over_wooden_table = (tcp_world[1] > 0.45 && tcp_world[2] < 0.70);
+            if (arm_occl_ratio >= 0.12 || tcp_over_wooden_table) {
+              arm_occl_hold = true;
               lost_lock_frames_ = 0;
-              track_mode_idx_ = best_mi;
-              track_x_ = best_ex; track_y_ = best_ey; track_yaw_ = best_eyaw; track_tilt_ = best_etilt;
               ok_3d = true;
+              box_uv = last_locked_box_uv_;
+              locked_wp_hull = last_locked_wp_hull_;
+              active_mode = modes_[static_cast<size_t>(track_mode_idx_)].name;
+              last_wp_iou = last_wp_iou_;
+              last_edge_px = last_edge_px_;
+              publish_coarse_6dof(modes_[static_cast<size_t>(track_mode_idx_)], track_x_, track_y_, track_yaw_, track_tilt_);
             }
           }
-          if (ok_3d) {
-            last_wp_iou = best_ciou;
-            last_edge_px = best_cedge;
-            last_wp_iou_ = best_ciou;
-            last_edge_px_ = best_cedge;
-            box_uv = best_cuv;
-            active_mode = modes_[static_cast<size_t>(best_mi)].name;
-            locked_wp_hull = std::move(best_hull);
-            publish_coarse_6dof(modes_[static_cast<size_t>(best_mi)], best_ex, best_ey, best_eyaw, best_etilt);
-          }
-        } else {
-          cand_confirm_count_ = 0;
-          if (track_locked_ && ++lost_lock_frames_ >= 4) {
-            track_locked_ = false;
-            lost_lock_frames_ = 0;
-            last_wp_iou_ = 0.0;
-            last_edge_px_ = 25.0;
+
+          if (!arm_occl_hold) {
+            update_optical_flow(gray, wp_mask);
+            std::vector<std::vector<cv::Point>> contours;
+            cv::findContours(wp_mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            std::sort(contours.begin(), contours.end(),
+                      [](const auto& a, const auto& b) { return cv::contourArea(a) > cv::contourArea(b); });
+            const size_t max_cands = std::min<size_t>(contours.size(), 5);
+            double best_cand_score = -1e9;
+            int best_mi = 0;
+            double best_ex = 0.0, best_ey = 0.0, best_eyaw = 0.0, best_etilt = 0.0;
+            double best_ciou = 0.0, best_cedge = 25.0;
+            std::array<cv::Point2f, 8> best_cuv{};
+            std::vector<cv::Point> best_hull;
+            for (size_t ci = 0; ci < max_cands; ++ci) {
+              if (cv::contourArea(contours[ci]) < 1200.0) break;
+              cv::Mat solid_wp = cv::Mat::zeros(wp_mask.size(), CV_8U);
+              std::vector<cv::Point> cand_hull;
+              cv::convexHull(contours[ci], cand_hull);
+              cv::fillConvexPoly(solid_wp, cand_hull, cv::Scalar(255));
+              cv::Moments m = cv::moments(contours[ci]);
+              const double cu = (m.m00 > 1e-6) ? (m.m10 / m.m00) : 0.0;
+              const double cv_p = (m.m00 > 1e-6) ? (m.m01 / m.m00) : 0.0;
+              cv::Point2d p_mid = pixel_to_plane(H_mid_, cu, cv_p);
+
+              int mode_idx = 0;
+              double est_x = p_mid.x, est_y = p_mid.y, est_yaw = 0.0, est_tilt = 0.0;
+              double c_iou = 0.0, c_edge = 25.0;
+              std::array<cv::Point2f, 8> c_uv{};
+              const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
+                                                       mode_idx, est_x, est_y, est_yaw, est_tilt,
+                                                       c_iou, c_edge, c_uv, /*commit_lock=*/false);
+              if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.42 && est_y <= 1.16) {
+                const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
+                if (sc > best_cand_score) {
+                  best_cand_score = sc;
+                  best_mi = mode_idx;
+                  best_ex = est_x; best_ey = est_y; best_eyaw = est_yaw; best_etilt = est_tilt;
+                  best_ciou = c_iou; best_cedge = c_edge;
+                  best_cuv = c_uv;
+                  best_hull = std::move(cand_hull);
+                }
+              }
+            }
+            if (best_cand_score > -1e8) {
+              if (track_locked_) {
+                lost_lock_frames_ = 0;
+                constexpr double kAlpha = 0.22;
+                double dyaw = best_eyaw - track_yaw_;
+                while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
+                while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
+                track_x_ = (1.0 - kAlpha) * track_x_ + kAlpha * best_ex;
+                track_y_ = (1.0 - kAlpha) * track_y_ + kAlpha * best_ey;
+                track_yaw_ = track_yaw_ + kAlpha * dyaw;
+                track_tilt_ = (1.0 - kAlpha) * track_tilt_ + kAlpha * best_etilt;
+                std::vector<cv::Point> hull_s;
+                project_mode_box(K_overhead_, T_overhead_base_, modes_[static_cast<size_t>(track_mode_idx_)],
+                                 track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_cuv, hull_s, &stl_outline_verts_);
+                best_mi = track_mode_idx_;
+                best_ex = track_x_; best_ey = track_y_; best_eyaw = track_yaw_; best_etilt = track_tilt_;
+                if (hull_s.size() >= 3) best_hull = std::move(hull_s);
+                ok_3d = true;
+              } else {
+                // Require 3 spatially consistent consecutive frames (<=35 mm, <=10 deg) before committing lock
+                double c_dyaw = best_eyaw - cand_yaw_;
+                while (c_dyaw > M_PI) c_dyaw -= 2.0 * M_PI;
+                while (c_dyaw < -M_PI) c_dyaw += 2.0 * M_PI;
+                const bool consistent =
+                    (cand_confirm_count_ > 0) &&
+                    (best_mi == cand_mi_) &&
+                    (std::hypot(best_ex - cand_x_, best_ey - cand_y_) <= 0.035) &&
+                    (std::abs(c_dyaw) <= 10.0 * M_PI / 180.0);
+                if (consistent) {
+                  ++cand_confirm_count_;
+                } else {
+                  cand_confirm_count_ = 1;
+                }
+                cand_mi_ = best_mi;
+                cand_x_ = best_ex;
+                cand_y_ = best_ey;
+                cand_yaw_ = best_eyaw;
+                if (cand_confirm_count_ >= 3) {
+                  track_locked_ = true;
+                  lost_lock_frames_ = 0;
+                  track_mode_idx_ = best_mi;
+                  track_x_ = best_ex; track_y_ = best_ey; track_yaw_ = best_eyaw; track_tilt_ = best_etilt;
+                  ok_3d = true;
+                }
+              }
+              if (ok_3d) {
+                last_wp_iou = best_ciou;
+                last_edge_px = best_cedge;
+                last_wp_iou_ = best_ciou;
+                last_edge_px_ = best_cedge;
+                box_uv = best_cuv;
+                active_mode = modes_[static_cast<size_t>(best_mi)].name;
+                locked_wp_hull = std::move(best_hull);
+                last_locked_wp_hull_ = locked_wp_hull;
+                last_locked_box_uv_ = box_uv;
+                publish_coarse_6dof(modes_[static_cast<size_t>(best_mi)], best_ex, best_ey, best_eyaw, best_etilt);
+              }
+            } else {
+              cand_confirm_count_ = 0;
+              if (track_locked_ && ++lost_lock_frames_ >= 4) {
+                track_locked_ = false;
+                lost_lock_frames_ = 0;
+                last_wp_iou_ = 0.0;
+                last_edge_px_ = 25.0;
+                last_locked_wp_hull_.clear();
+              }
+            }
           }
         }
 
-        // 2. Dynamic corridor obstacle check STRICTLY inside 3D-projected inter-table air corridor
-        //    (erases robot arm, counterweight, AND tracked workpiece hull so workpiece/floor NEVER cause
-        //     false area_px=42519 triggers, while real cardboard boxes in the corridor are detected reliably!)
-        cv::Mat fg_corridor = cv::Mat::zeros(fg.size(), CV_8U);
-        if (has_extrinsics_ && corridor_poly_uv_.size() >= 3) {
-          cv::Mat corr_mask = cv::Mat::zeros(fg.size(), CV_8U);
-          cv::fillConvexPoly(corr_mask, corridor_poly_uv_, cv::Scalar(255));
-          if (counterweight_poly_uv_.size() >= 3) {
-            cv::fillConvexPoly(corr_mask, counterweight_poly_uv_, cv::Scalar(0));
-          }
-          cv::bitwise_and(fg, corr_mask, fg_corridor);
+        // 2. Dynamic corridor obstacle check STRICTLY inside pure aerial corridor ROI:
+        //    - HARD-MUTED whenever bg_tinted==true or enable_corridor_obstacle==false!
+        //    - Subtracts counterweight, aluminum front rail / inter-table seam, arm mask, AND tracked/in-hand workpiece hull;
+        //    - Requires 3 consecutive consistent frames (center drift <= 80 mm) to eliminate single-frame flicker.
+        if (bg_tinted || !corridor_enabled) {
+          obstacle_detected = false;
+          obs_area = 0.0;
+          obs_confirm_count_ = 0;
         } else {
-          const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
-          const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
-          const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg.cols), 1, fg.cols - rx);
-          const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg.rows), 1, fg.rows - ry);
-          fg(cv::Rect(rx, ry, rw, rh)).copyTo(fg_corridor(cv::Rect(rx, ry, rw, rh)));
-        }
-        apply_arm_self_mask(fg_corridor);
-        if (locked_wp_hull.size() >= 3) {
-          cv::Mat wp_excl = cv::Mat::zeros(fg_corridor.size(), CV_8U);
-          cv::fillConvexPoly(wp_excl, locked_wp_hull, cv::Scalar(255));
-          cv::dilate(wp_excl, wp_excl, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(25, 25)));
-          fg_corridor.setTo(0, wp_excl);
-        }
-        std::vector<std::vector<cv::Point>> obs_cnts;
-        cv::findContours(fg_corridor, obs_cnts, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-        for (const auto& c : obs_cnts) {
-          const double area = cv::contourArea(c);
-          if (area < min_area_px_) continue;
-          std::vector<cv::Point> oh;
-          cv::convexHull(c, oh);
-          const double solidity = area / std::max(1.0, cv::contourArea(oh));
-          if (solidity < 0.38) continue;  // reject thin specular/floor reflection streaks
-          if (area > obs_area) {
-            obs_area = area;
-            obstacle_detected = true;
-            cv::Moments m = cv::moments(c);
-            if (m.m00 > 1e-6) {
-              obs_xy = pixel_to_plane(H_table_, m.m10 / m.m00, m.m01 / m.m00);
+          cv::Mat fg_corridor = cv::Mat::zeros(fg.size(), CV_8U);
+          if (has_extrinsics_ && corridor_poly_uv_.size() >= 3) {
+            cv::Mat corr_mask = cv::Mat::zeros(fg.size(), CV_8U);
+            cv::fillConvexPoly(corr_mask, corridor_poly_uv_, cv::Scalar(255));
+            if (counterweight_poly_uv_.size() >= 3) {
+              cv::fillConvexPoly(corr_mask, counterweight_poly_uv_, cv::Scalar(0));
+            }
+            if (slot_front_edge_poly_uv_.size() >= 3) {
+              cv::fillConvexPoly(corr_mask, slot_front_edge_poly_uv_, cv::Scalar(0));
+            }
+            cv::bitwise_and(fg, corr_mask, fg_corridor);
+          } else {
+            const int rx = std::clamp(static_cast<int>(corridor_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
+            const int ry = std::clamp(static_cast<int>(corridor_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
+            const int rw = std::clamp(static_cast<int>(corridor_roi_norm_[2] * fg.cols), 1, fg.cols - rx);
+            const int rh = std::clamp(static_cast<int>(corridor_roi_norm_[3] * fg.rows), 1, fg.rows - ry);
+            fg(cv::Rect(rx, ry, rw, rh)).copyTo(fg_corridor(cv::Rect(rx, ry, rw, rh)));
+          }
+          apply_arm_self_mask(fg_corridor);
+          if (locked_wp_hull.size() >= 3) {
+            cv::Mat wp_excl = cv::Mat::zeros(fg_corridor.size(), CV_8U);
+            cv::fillConvexPoly(wp_excl, locked_wp_hull, cv::Scalar(255));
+            cv::dilate(wp_excl, wp_excl, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(25, 25)));
+            fg_corridor.setTo(0, wp_excl);
+          }
+          std::vector<std::vector<cv::Point>> obs_cnts;
+          cv::findContours(fg_corridor, obs_cnts, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+          double cand_area = 0.0;
+          bool has_cand = false;
+          cv::Point2d cand_xy(0.0, 0.0);
+          for (const auto& c : obs_cnts) {
+            const double area = cv::contourArea(c);
+            if (area < min_area_px_) continue;
+            std::vector<cv::Point> oh;
+            cv::convexHull(c, oh);
+            const double solidity = area / std::max(1.0, cv::contourArea(oh));
+            if (solidity < 0.38) continue;  // reject thin specular/floor reflection streaks
+            if (area > cand_area) {
+              cand_area = area;
+              has_cand = true;
+              cv::Moments m = cv::moments(c);
+              if (m.m00 > 1e-6) {
+                cand_xy = pixel_to_plane(H_table_, m.m10 / m.m00, m.m01 / m.m00);
+              }
             }
           }
+          if (has_cand) {
+            if (obs_confirm_count_ > 0 &&
+                std::hypot(cand_xy.x - obs_cand_xy_.x, cand_xy.y - obs_cand_xy_.y) <= 0.080) {
+              ++obs_confirm_count_;
+            } else {
+              obs_confirm_count_ = 1;
+            }
+            obs_cand_xy_ = cand_xy;
+            if (obs_confirm_count_ >= 3) {
+              obstacle_detected = true;
+              obs_area = cand_area;
+              obs_xy = cand_xy;
+            }
+          } else {
+            obs_confirm_count_ = 0;
+          }
         }
+
+        last_bg_tinted_ = bg_tinted;
+        last_arm_occl_hold_ = arm_occl_hold;
+        last_arm_occl_ratio_ = arm_occl_ratio;
+        last_in_hand_mode_ = in_hand_mode;
+        last_in_hand_edge_px_ = in_hand_edge_px;
+        last_obstacle_detected_ = obstacle_detected;
+        last_obs_area_ = obs_area;
+        last_obs_xy_ = obs_xy;
       }
 
       const double dt_pub = std::chrono::duration<double>(tp_now - last_img_pub_).count();
@@ -1566,12 +1878,19 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         publish_bgr(image_pub_, frame);
         publish_compressed_jpeg(image_jpg_pub_, frame);
         cv::Mat overlay = frame.clone();
-        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px, cap_ema_fps_.load(), obstacle_detected, bg_tinted);
+        draw_overlay(overlay, ok_3d, box_uv, active_mode, last_wp_iou, last_edge_px,
+                     cap_ema_fps_.load(), ema_fps_, obstacle_detected, bg_tinted,
+                     arm_occl_hold, in_hand_mode, corridor_enabled);
         publish_bgr(overlay_pub_, overlay);
         publish_compressed_jpeg(overlay_jpg_pub_, overlay);
       }
     } else if (dev_idx_ < 0 && stream_url_.empty()) {
       publish_coarse_6dof(modes_.front(), 0.64553, 0.63131, 2.936082, 0.0);
+    } else {
+      // Carry forward latched state between frames so obstacle_alert never flickers on non-new ticks
+      obstacle_detected = (bg_tinted || !corridor_enabled) ? false : last_obstacle_detected_;
+      obs_area = obstacle_detected ? last_obs_area_ : 0.0;
+      obs_xy = obstacle_detected ? last_obs_xy_ : cv::Point2d(0.0, 0.0);
     }
 
     std_msgs::msg::Float64 cz_msg;
@@ -1580,12 +1899,20 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
     std::ostringstream ss;
     ss << "{\"detected\":" << (obstacle_detected ? "true" : "false")
+       << ",\"bg_tinted\":" << (bg_tinted ? "true" : "false")
+       << ",\"corridor_obs_enabled\":" << (corridor_enabled ? "true" : "false")
+       << ",\"obs_confirm_count\":" << obs_confirm_count_
        << ",\"area_px\":" << obs_area
        << ",\"center_xy_m\":[" << obs_xy.x << "," << obs_xy.y << "]"
        << ",\"homography_calibrated\":" << (has_homography_ ? "true" : "false")
        << ",\"extrinsics_3d\":" << (has_extrinsics_ ? "true" : "false")
        << ",\"placement_mode\":\"" << active_mode << "\""
        << ",\"track_locked\":" << (track_locked_ ? "true" : "false")
+       << ",\"arm_occl_hold\":" << (arm_occl_hold ? "true" : "false")
+       << ",\"arm_occl_ratio\":" << arm_occl_ratio
+       << ",\"carrying\":" << (carrying_now ? "true" : "false")
+       << ",\"in_hand\":" << (in_hand_mode ? "true" : "false")
+       << ",\"in_hand_edge_px\":" << in_hand_edge_px
        << ",\"silhouette_iou\":" << last_wp_iou
        << ",\"edge_residual_px\":" << last_edge_px
        << ",\"flow_points\":" << last_flow_pts_
@@ -1659,17 +1986,32 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   int cand_confirm_count_ = 0;
   int cand_mi_ = 0;
   double cand_x_ = 0.0, cand_y_ = 0.0, cand_yaw_ = 0.0;
+  int obs_confirm_count_ = 0;
+  cv::Point2d obs_cand_xy_{0.0, 0.0};
+  bool last_bg_tinted_ = false;
+  bool last_arm_occl_hold_ = false;
+  double last_arm_occl_ratio_ = 0.0;
+  bool last_in_hand_mode_ = false;
+  double last_in_hand_edge_px_ = 25.0;
+  bool last_obstacle_detected_ = false;
+  double last_obs_area_ = 0.0;
+  cv::Point2d last_obs_xy_{0.0, 0.0};
+  std::vector<cv::Point> last_locked_wp_hull_;
+  std::array<cv::Point2f, 8> last_locked_box_uv_{};
   int poly_img_cols_ = 0;
   int poly_img_rows_ = 0;
   std::vector<cv::Point> table_poly_uv_;
   std::vector<cv::Point> slot_table_poly_uv_;
   std::vector<cv::Point> counterweight_poly_uv_;
+  std::vector<cv::Point> slot_front_edge_poly_uv_;
   std::vector<cv::Point> corridor_poly_uv_;
   std::vector<cv::Point2f> prev_flow_pts_;
   cv::VideoCapture cap_;
   std::thread capture_thread_;
   std::atomic<bool> stop_capture_{false};
-  std::atomic<double> cap_ema_fps_{60.0};
+  std::atomic<bool> enable_corridor_obstacle_{true};
+  std::atomic<bool> carrying_{false};
+  std::atomic<double> cap_ema_fps_{30.0};
   std::mutex frame_mtx_;
   cv::Mat latest_raw_frame_;
   uint64_t frame_seq_ = 0;
@@ -1688,6 +2030,10 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr overlay_jpg_pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr slot_sub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr js_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr grasp_evt_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr carrying_bool_sub_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr corridor_obs_srv_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr bg_srv_;
   rclcpp::TimerBase::SharedPtr timer_;
 

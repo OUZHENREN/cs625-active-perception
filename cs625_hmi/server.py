@@ -96,6 +96,7 @@ class HMIController:
         self.ros_ft_tare_offset: list[float] = [0.0] * 6
         self.ros_ft_baseline_on: bool = False
         self.ros_ft_baseline: list[float] = [0.0] * 6
+        self.corridor_obstacle_enabled: bool = True
 
         # Async subprocess runner for run_task.py and maintenance scripts
         self._server_started_ts: float = time.time()
@@ -339,9 +340,12 @@ class HMIController:
                 return False, f"已有命令正在运行：{self._proc_label}"
             self.append_console(f"$ {' '.join(cmd)}")
             try:
+                env_sub = os.environ.copy()
+                env_sub["CS625_ENABLE_CORRIDOR_OBSTACLE"] = "1" if self.corridor_obstacle_enabled else "0"
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(REPO_ROOT),
+                    env=env_sub,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -595,6 +599,8 @@ class HMIController:
                 "speed_cap_m_s": 0.08,
             },
             "speed_tier_rad_s": self.speed_tier_rad_s,
+            "corridor_obstacle_enabled": self.corridor_obstacle_enabled,
+            "overhead_alert": dict((ros_snap or {}).get("overhead_alert") or {}) if self.source == "ros2" else {},
             "gripper_span_mm": self.sim.gripper_span_mm,
             "gripper_history": list(self.sim.gripper_history)[-80:],
             "obstacle_visible": self.sim.obstacle_visible,
@@ -1552,6 +1558,45 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         stopped = ctrl.stop_subprocess()
         return JSONResponse({"ok": True, "stopped": stopped, "ros_stop": ros_stop})
 
+    async def api_vision_capture_overhead_bg(_req: Request):
+        """Capture clean empty wooden-table background via `/overhead_usb/capture_background` (fail-fast when offline)."""
+        if ctrl.source != "ros2":
+            return JSONResponse(
+                {"ok": False, "error": "当前为 MuJoCo 仿真模式，请先切换至【真机 ROS 2】后再采集顶置空桌背景"},
+                status_code=400,
+            )
+        if not ctrl.ros.running:
+            ctrl.ros.start()
+        ok, msg = await asyncio.to_thread(ctrl.ros.call_overhead_capture_bg, 1.5)
+        if not ok:
+            err = f"顶置相机采背景失败（顶置节点未在线或超时：{msg}），请确认 overhead_usb_observer_node 已运行"
+            ctrl.log_event("WARN", err)
+            return JSONResponse({"ok": False, "error": err, "detail": msg}, status_code=503)
+        ctrl.log_event("INFO", f"已触发顶置 USB 采空桌背景（{msg}）")
+        return JSONResponse({"ok": True, "message": f"已触发采空桌背景，下一帧自动锁存并消除 BG_TINT（{msg}）"})
+
+    async def api_vision_corridor_obstacle(req: Request):
+        """Toggle corridor dynamic-obstacle avoidance in both overhead C++17 node and run_pick_and_place env."""
+        body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
+        enabled = bool(body.get("enabled", True))
+        ctrl.corridor_obstacle_enabled = enabled
+        ros_synced = False
+        ros_msg = "sim_mode"
+        if ctrl.source == "ros2":
+            if not ctrl.ros.running:
+                ctrl.ros.start()
+            ros_synced, ros_msg = await asyncio.to_thread(ctrl.ros.call_overhead_set_corridor_enabled, enabled, 1.0)
+        ctrl.log_event(
+            "INFO",
+            f"走廊障碍避让已{'开启' if enabled else '关闭'}（ROS节点同步={ros_synced}）",
+        )
+        return JSONResponse({
+            "ok": True,
+            "enabled": enabled,
+            "ros_synced": ros_synced,
+            "ros_message": ros_msg,
+        })
+
     async def api_console_clear(_req: Request):
         ctrl.console_lines.clear()
         ctrl.events.clear()
@@ -1649,6 +1694,8 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             Route("/api/gripper/status", api_gripper_status),
             Route("/api/gripper/command", api_gripper_command, methods=["POST"]),
             Route("/api/camera/action", api_camera_action, methods=["POST"]),
+            Route("/api/vision/capture_overhead_bg", api_vision_capture_overhead_bg, methods=["POST"]),
+            Route("/api/vision/corridor_obstacle", api_vision_corridor_obstacle, methods=["POST"]),
             Route("/api/storage/status", api_storage_status),
             Route("/api/sim/run_demo", api_sim_run_demo, methods=["POST"]),
             Route("/api/sim/stop_demo", api_sim_stop_demo, methods=["POST"]),

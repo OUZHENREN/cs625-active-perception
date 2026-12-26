@@ -59,6 +59,14 @@ def test_overhead_node_contracts_in_source_and_launch():
     assert "cand_confirm_count_ >= 3" in cpp
     assert "est_y <= 1.16" in cpp
     assert 'runtime_background_path", "runtime/overhead_empty_bg.png"' in cpp
+    # Slice B contracts: BG_TINT hard-mute, 3-frame corridor debounce, ARM_OCCL freeze, IN-HAND FK, fps init
+    assert 'declare_parameter<bool>("enable_corridor_obstacle", true)' in cpp
+    assert "if (bg_tinted || !corridor_enabled)" in cpp
+    assert "obs_confirm_count_ >= 3" in cpp
+    assert "HOLD [ARM_OCCL]" in cpp
+    assert "IN-HAND FK" in cpp
+    assert "cap_ema_fps_.store(fps_)" in cpp
+    assert "slot_front_edge_poly_uv_" in cpp
 
     start_sh = (REPO / "scripts" / "start_real_stack.sh").read_text(encoding="utf-8")
     assert "-p fps:=30.0" in start_sh
@@ -239,3 +247,232 @@ def test_compiled_overhead_node_real_frames_and_curtain_rejection():
         assert r_bg["bg_resp"] and r_bg["bg_resp"]["success"] is True, r_bg
         assert rt_bg_3.exists() and rt_bg_3.stat().st_size > 10_000, f"runtime bg not saved: {rt_bg_3}"
         assert hashlib.sha256(BG_PNG.read_bytes()).hexdigest() == bg_sha_before
+
+
+@pytest.mark.skipif(
+    not (BIN.exists() and HOMOGRAPHY_YAML.exists() and BG_PNG.exists() and SLOT_SYNC_JPG.exists()),
+    reason="compiled overhead_usb_observer_node or calibration fixtures missing",
+)
+def test_compiled_overhead_node_slice_b_bg_tint_mute_arm_occl_hold_and_in_hand_fk():
+    """Zero-mock compiled C++17 node verification of Slice B:
+    1. Severely green-tinted bg -> bg_tinted=True AND obstacle_detected=False / corridor_obstacle==0.0
+       even with strong foreground painted across the corridor ROI;
+    2. Live /joint_states arm entering over wooden table while locked -> HOLD [ARM_OCCL] without losing lock;
+    3. Live /cs625/grasp_state_event ('workpiece_attached') -> IN-HAND FK projection with zero false table search.
+    """
+    serve_script = textwrap.dedent(
+        """
+        import http.server, socketserver, sys, time, cv2
+        img = cv2.imread(sys.argv[1], cv2.IMREAD_COLOR)
+        assert img is not None, sys.argv[1]
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        jpg = bytes(buf)
+        port = int(sys.argv[2])
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: "
+                                         + str(len(jpg)).encode() + b"\\r\\n\\r\\n" + jpg + b"\\r\\n")
+                        self.wfile.flush()
+                        time.sleep(1.0 / 20.0)
+                except Exception:
+                    pass
+        class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+        S(("127.0.0.1", port), H).serve_forever()
+        """
+    )
+
+    driver_script = textwrap.dedent(
+        """
+        import json, math, sys, time
+        import rclpy
+        from rclpy.node import Node
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import Float64, String
+
+        mode = sys.argv[1]
+        out_json = sys.argv[2]
+        rclpy.init()
+        n = Node("sliceb_ov_driver")
+        alerts, czs = [], []
+        n.create_subscription(String, "/overhead_usb/obstacle_alert", lambda m: alerts.append(json.loads(m.data)), 10)
+        n.create_subscription(Float64, "/overhead_usb/corridor_obstacle", lambda m: czs.append(float(m.data)), 10)
+        pub_js = n.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+        pub_ge = n.create_publisher(String, "/cs625/grasp_state_event", 10)
+        jnames = [
+            "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+            "wrist_1_joint", "wrist_2_joint", "wrist_3_joint",
+        ]
+
+        def pub_q_deg(q_deg):
+            m = JointState()
+            m.header.stamp = n.get_clock().now().to_msg()
+            m.name = jnames
+            m.position = [math.radians(v) for v in q_deg]
+            pub_js.publish(m)
+
+        def spin_for(sec, q_deg=None):
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < sec:
+                if q_deg is not None:
+                    pub_q_deg(q_deg)
+                rclpy.spin_once(n, timeout_sec=0.05)
+
+        out = {}
+        if mode == "bg_tint":
+            spin_for(1.8)
+            out = {
+                "alert_count": len(alerts),
+                "last_alert": alerts[-1] if alerts else None,
+                "max_corridor_z": max(czs) if czs else -1.0,
+            }
+        elif mode == "occl_and_inhand":
+            # Phase 1: Wait until clean table workpiece locks (standby arm out of the way)
+            t0 = time.monotonic()
+            locked_ok = False
+            while time.monotonic() - t0 < 3.0:
+                pub_q_deg([35.0, -55.0, -115.0, -70.0, 115.0, 75.0])
+                rclpy.spin_once(n, timeout_sec=0.05)
+                if alerts and alerts[-1].get("track_locked"):
+                    locked_ok = True
+                    break
+            # Phase 2: Move arm right over wooden table grasp zone -> MUST trigger HOLD [ARM_OCCL] & stay locked!
+            alerts.clear()
+            spin_for(1.2, q_deg=[43.49, -123.33, -98.27, -48.29, 90.57, 55.27])
+            occl_alerts = list(alerts)
+
+            # Phase 3: Publish workpiece_attached -> MUST switch to IN-HAND FK!
+            alerts.clear()
+            for _ in range(3):
+                pub_ge.publish(String(data="workpiece_attached"))
+                pub_q_deg([43.49, -110.0, -105.0, -55.0, 90.0, 45.0])
+                rclpy.spin_once(n, timeout_sec=0.05)
+            spin_for(1.2, q_deg=[43.49, -110.0, -105.0, -55.0, 90.0, 45.0])
+            inhand_alerts = list(alerts)
+
+            out = {
+                "locked_ok": locked_ok,
+                "occl_any_hold": any(a.get("arm_occl_hold") for a in occl_alerts),
+                "occl_all_locked": bool(occl_alerts) and all(a.get("track_locked") for a in occl_alerts),
+                "occl_last": occl_alerts[-1] if occl_alerts else None,
+                "inhand_any": any(a.get("in_hand") for a in inhand_alerts),
+                "inhand_last": inhand_alerts[-1] if inhand_alerts else None,
+            }
+
+        with open(out_json, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=2)
+        n.destroy_node()
+        rclpy.shutdown()
+        """
+    )
+
+    with tempfile.TemporaryDirectory(prefix="cs625_sliceb_") as td:
+        td_p = pathlib.Path(td)
+        serve_py = td_p / "serve.py"
+        driver_py = td_p / "driver.py"
+        serve_py.write_text(serve_script, encoding="utf-8")
+        driver_py.write_text(driver_script, encoding="utf-8")
+
+        # Synthesize severe neon-green legacy bg (cast_ratio > 2.2) + stream frame with bright corridor block
+        base_bg = cv2.imread(str(BG_PNG), cv2.IMREAD_COLOR)
+        assert base_bg is not None
+        tinted_bg = base_bg.copy()
+        tinted_bg[:, :, 0] = cv2.convertScaleAbs(base_bg[:, :, 0], alpha=0.40)  # crush B
+        tinted_bg[:, :, 1] = cv2.convertScaleAbs(base_bg[:, :, 1], alpha=1.55)  # boost G
+        tinted_bg[:, :, 2] = cv2.convertScaleAbs(base_bg[:, :, 2], alpha=0.55)  # crush R
+        tinted_bg_png = td_p / "tinted_bg.png"
+        cv2.imwrite(str(tinted_bg_png), tinted_bg)
+
+        corridor_block = base_bg.copy()
+        cv2.rectangle(corridor_block, (640, 290), (830, 385), (245, 245, 245), -1)
+        corridor_block_jpg = td_p / "corridor_block.jpg"
+        cv2.imwrite(str(corridor_block_jpg), corridor_block)
+
+        def run_node(img_path: pathlib.Path, bg_path: pathlib.Path, mode: str) -> dict:
+            port = _free_port()
+            out_json = td_p / f"out_{mode}_{port}.json"
+            node_log = td_p / f"node_{mode}_{port}.log"
+            sp = subprocess.Popen(
+                [sys.executable, str(serve_py), str(img_path), str(port)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            time.sleep(0.25)
+            with open(node_log, "wb") as lf:
+                np_proc = subprocess.Popen(
+                    [
+                        str(BIN),
+                        "--ros-args",
+                        "-p", f"stream_url:=http://127.0.0.1:{port}/stream.mjpg",
+                        "-p", f"homography_yaml:={HOMOGRAPHY_YAML}",
+                        "-p", f"background_image_path:={bg_path}",
+                        "-p", f"runtime_background_path:={td_p / 'rt_unused.png'}",
+                        "-p", "placement_mode:=upright",
+                        "-p", "fps:=30.0",
+                        "-p", "image_pub_fps:=10.0",
+                    ],
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                try:
+                    time.sleep(0.45)
+                    done = subprocess.run(
+                        [sys.executable, str(driver_py), mode, str(out_json)],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    assert done.returncode == 0, f"{done.stdout}\n{done.stderr}"
+                finally:
+                    for p in (np_proc, sp):
+                        try:
+                            os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                            p.wait(timeout=2.0)
+                        except Exception:
+                            try:
+                                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                                p.wait(timeout=1.0)
+                            except Exception:
+                                pass
+            return json.loads(out_json.read_text(encoding="utf-8"))
+
+        # 1. BG_TINT hard-mute: bg_tinted=True MUST force detected=False & corridor_obstacle==0.0!
+        r_tint = run_node(corridor_block_jpg, tinted_bg_png, "bg_tint")
+        assert r_tint["alert_count"] >= 3, r_tint
+        assert r_tint["last_alert"]["bg_tinted"] is True, r_tint
+        assert r_tint["last_alert"]["detected"] is False, r_tint
+        assert r_tint["max_corridor_z"] == 0.0, r_tint
+
+        # 2. ARM_OCCL hold + IN-HAND FK projection on real workpiece stream
+        r_oh = run_node(SLOT_SYNC_JPG, BG_PNG, "occl_and_inhand")
+        assert r_oh["locked_ok"] is True, r_oh
+        assert r_oh["occl_any_hold"] is True, r_oh
+        assert r_oh["occl_all_locked"] is True, r_oh
+        assert r_oh["inhand_any"] is True, r_oh
+        assert r_oh["inhand_last"]["carrying"] is True, r_oh
+        assert r_oh["inhand_last"]["in_hand"] is True, r_oh
+        assert r_oh["inhand_last"]["placement_mode"] == "in_hand_fk", r_oh
+        assert 0.0 <= float(r_oh["inhand_last"]["in_hand_edge_px"]) < 25.0, r_oh
+
+
+def test_grasp_and_transit_query_corridor_ignores_bg_tinted_and_disabled():
+    """grasp_and_transit.query_corridor_obstacle_z double-insurance unit check."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    from pipeline.grasp_and_transit import query_corridor_obstacle_z
+
+    class _DummyNode:
+        def count_publishers(self, _topic: str) -> int:
+            return 1
+
+    # Disabled via flag -> immediately 0.0 without touching ROS
+    assert query_corridor_obstacle_z(_DummyNode(), enable_corridor_obstacle=False) == 0.0

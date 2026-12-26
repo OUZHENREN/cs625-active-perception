@@ -113,6 +113,8 @@ class Ros2TelemetryBridge:
         self.last_overhead_ts: float = 0.0
         self.overhead_overlay_jpeg: bytes = b""
         self.last_overhead_overlay_ts: float = 0.0
+        self.overhead_alert: dict[str, Any] = {}
+        self.last_overhead_alert_ts: float = 0.0
         self._cam_resolution: str = "—"
         self._cam_fx_fy: str = "—"
         self._cam_depth_valid_pct: float | None = None
@@ -168,6 +170,9 @@ class Ros2TelemetryBridge:
 
     def call_ft_tare_service(self, timeout_s: float = 1.0) -> tuple[bool, str]:
         """Call C++17 kwr75_rt_driver_node `/ft_sensor/tare` (std_srvs/Trigger) if online."""
+        return self._call_trigger_service("/ft_sensor/tare", timeout_s=timeout_s)
+
+    def _call_trigger_service(self, service_name: str, timeout_s: float = 1.2) -> tuple[bool, str]:
         with self._lock:
             node = self._ros_node
         if node is None:
@@ -175,16 +180,51 @@ class Ros2TelemetryBridge:
         try:
             from std_srvs.srv import Trigger as _Trig
 
-            cli = node.create_client(_Trig, "/ft_sensor/tare")
+            cli = node.create_client(_Trig, service_name)
             try:
-                if not cli.wait_for_service(timeout_sec=min(0.4, timeout_s)):
-                    return False, "tare_service_unavailable"
+                if not cli.wait_for_service(timeout_sec=min(0.45, timeout_s)):
+                    return False, f"service_unavailable:{service_name}"
                 fut = cli.call_async(_Trig.Request())
                 deadline = time.monotonic() + timeout_s
                 while not fut.done() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 if not fut.done():
-                    return False, "tare_service_timeout"
+                    return False, f"service_timeout:{service_name}"
+                res = fut.result()
+                return bool(getattr(res, "success", False)), str(getattr(res, "message", ""))
+            finally:
+                try:
+                    node.destroy_client(cli)
+                except Exception:
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+
+    def call_overhead_capture_bg(self, timeout_s: float = 1.5) -> tuple[bool, str]:
+        """Call `/overhead_usb/capture_background` (std_srvs/Trigger) to lock clean empty-table bg."""
+        return self._call_trigger_service("/overhead_usb/capture_background", timeout_s=timeout_s)
+
+    def call_overhead_set_corridor_enabled(self, enabled: bool, timeout_s: float = 1.0) -> tuple[bool, str]:
+        """Call `/overhead_usb/set_corridor_obstacle_enabled` (std_srvs/SetBool) if overhead node is online."""
+        with self._lock:
+            node = self._ros_node
+        if node is None:
+            return False, "ros_node_not_ready"
+        try:
+            from std_srvs.srv import SetBool as _SetBool
+
+            cli = node.create_client(_SetBool, "/overhead_usb/set_corridor_obstacle_enabled")
+            try:
+                if not cli.wait_for_service(timeout_sec=min(0.4, timeout_s)):
+                    return False, "service_unavailable:/overhead_usb/set_corridor_obstacle_enabled"
+                req = _SetBool.Request()
+                req.data = bool(enabled)
+                fut = cli.call_async(req)
+                deadline = time.monotonic() + timeout_s
+                while not fut.done() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if not fut.done():
+                    return False, "service_timeout:/overhead_usb/set_corridor_obstacle_enabled"
                 res = fut.result()
                 return bool(getattr(res, "success", False)), str(getattr(res, "message", ""))
             finally:
@@ -424,12 +464,22 @@ class Ros2TelemetryBridge:
                 ev = (msg.data or "").strip().lower()
                 now = time.time()
                 with self._lock:
-                    if "grasp" in ev and "release" not in ev:
-                        self.grasp_event_carrying = True
-                        self.last_grasp_event_ts = now
-                    elif "release" in ev:
+                    if ("release" in ev) or ("detach" in ev) or ("carrying:false" in ev):
                         self.grasp_event_carrying = False
                         self.last_grasp_event_ts = now
+                    elif ("grasp" in ev) or ("attach" in ev) or ("carrying:true" in ev):
+                        self.grasp_event_carrying = True
+                        self.last_grasp_event_ts = now
+
+            def _on_overhead_alert(msg: RosString) -> None:
+                try:
+                    d = json.loads(msg.data)
+                    if isinstance(d, dict):
+                        with self._lock:
+                            self.overhead_alert = d
+                            self.last_overhead_alert_ts = time.time()
+                except Exception:
+                    pass
 
             def _on_diag(msg: RosString) -> None:
                 try:
@@ -540,6 +590,7 @@ class Ros2TelemetryBridge:
             node.create_subscription(Image, "/overhead_usb/image_overlay", _on_overhead_overlay, qos_profile_sensor_data, callback_group=cb_group)
             node.create_subscription(CompressedImage, "/overhead_usb/image_raw/compressed", _on_overhead_jpg, qos_profile_sensor_data, callback_group=cb_group)
             node.create_subscription(CompressedImage, "/overhead_usb/image_overlay/compressed", _on_overhead_overlay_jpg, qos_profile_sensor_data, callback_group=cb_group)
+            node.create_subscription(RosString, "/overhead_usb/obstacle_alert", _on_overhead_alert, 10, callback_group=cb_group)
 
             # Real Elite CS625 safety_mode & robot_mode (latched TRANSIENT_LOCAL)
             try:
@@ -653,5 +704,6 @@ class Ros2TelemetryBridge:
                 "ft_stats": stats,
                 "force_state": fc_retained,
                 "inferred_carrying": self.inferred_carrying(now),
+                "overhead_alert": dict(self.overhead_alert) if (now - self.last_overhead_alert_ts) < 4.0 else {},
                 "camera_info": camera_info,
             }

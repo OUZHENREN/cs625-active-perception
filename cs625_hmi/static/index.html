@@ -267,6 +267,12 @@
                 </select>
                 <button class="btn btn-sm ros-only hidden" id="btnReplayPlan" title="重播最近一次保存的 MoveIt 3D 预演轨迹">重播预演</button>
                 <button class="btn btn-sm hidden" id="btnStopPlanReplay">回真机</button>
+                <button class="btn btn-sm ros-only hidden" id="btnCaptureOverheadBg" title="木桌空桌无工件且无遮挡时，重新采集干净顶置背景并消除 BG_TINT">采空桌背景</button>
+                <label class="check-row ros-only hidden" style="margin:0; font-size:11px; gap:4px;" title="开启或临时关闭顶置相机走廊动态障碍避让">
+                  <input type="checkbox" id="chkCorridorObstacle" checked />
+                  <span>走廊避障</span>
+                </label>
+                <span class="pill pill-warn hidden" id="overheadTintBadge" title="顶置背景偏色，走廊障碍已自动静音；请空桌点击【采空桌背景】">BG_TINT</span>
                 <button class="btn sim-only" id="btnToggleObstacle">注入障碍</button>
                 <button class="btn" id="btnFullscreen3d" style="margin-left:auto;">全屏</button>
                 <button class="btn" id="btnLaunchStudioTop">:8766</button>
@@ -567,6 +573,7 @@
           <div class="btn-row">
             <button class="btn btn-sm" id="btnCamHealth">相机体检</button>
             <button class="btn btn-sm" id="btnCamStart">单启相机</button>
+            <button class="btn btn-sm" id="btnVisionCaptureOverheadBg" title="木桌空桌无工件且无遮挡时，重新采集干净顶置背景并消除 BG_TINT">采空桌背景</button>
             <button class="btn btn-sm" id="btnRefreshVision">刷新测量</button>
             <span class="pill" id="studioStatusPill">Studio 未启动</span>
             <button class="btn btn-sm btn-primary" id="btnStudioStart">启动 :8766</button>
