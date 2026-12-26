@@ -473,7 +473,7 @@ elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent
   fi
 fi
 
-# 6) 顶置 60 fps 独立线程 USB 粗定位与避障节点（当 /dev/video0 与标定外参就绪时自动拉起）
+# 6) 顶置 30 fps 独立线程 USB 粗定位与避障节点（AUTO_WB=1、upright 默认、runtime/ 背景隔离）
 OV_STATE="跳过"
 if [ -f runtime/overhead_usb.pid ] && kill -0 "$(cat runtime/overhead_usb.pid 2>/dev/null)" 2>/dev/null; then
   OV_STATE="已在运行(pid $(cat runtime/overhead_usb.pid))"
@@ -481,14 +481,16 @@ elif [ -e /dev/video0 ] && [ -x install/cs625_sensor_adapter/lib/cs625_sensor_ad
   mkdir -p runtime/logs
   OV_YAML="$(pwd)/config/real/overhead_usb_homography.yaml"
   setsid nohup ros2 run cs625_sensor_adapter overhead_usb_observer_node --ros-args \
-    -p device_index:=0 -p width:=1280 -p height:=720 -p fps:=60.0 \
+    -p device_index:=0 -p width:=1280 -p height:=720 -p fps:=30.0 \
+    -p placement_mode:=upright \
     -p homography_yaml:="${OV_YAML}" \
+    -p runtime_background_path:="$(pwd)/runtime/overhead_empty_bg.png" \
     < /dev/null > runtime/logs/overhead_usb.log 2>&1 &
   echo $! > runtime/overhead_usb.pid
   sleep 2
   if kill -0 "$(cat runtime/overhead_usb.pid)" 2>/dev/null; then
     OV_STATE="OK(pid $(cat runtime/overhead_usb.pid))"
-    echo "[开工] 顶置 60 fps USB 相机节点：已启动（独立采集线程，pid $(cat runtime/overhead_usb.pid)）"
+    echo "[开工] 顶置 30 fps USB 相机节点：已启动（AUTO_WB=ON / upright / runtime背景，pid $(cat runtime/overhead_usb.pid)）"
   else
     OV_STATE="启动失败"
     echo "[开工] 顶置 USB 相机节点启动失败，见 runtime/logs/overhead_usb.log"

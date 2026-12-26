@@ -279,9 +279,9 @@ def test_overhead_three_table_roi_wb_neutralization_and_corridor_box():
     dets = _detect_corridor(s1_green, s1_box)
     assert len(dets) == 1 and dets[0] >= 3000.0
 
-    # Also verify C++ source enforces AWB warm-up >= 35 frames & excludes counterweight_poly_uv_ from corridor
+    # Also verify C++ source enforces AWB warm-up (>=15 frames at 30 fps) & excludes counterweight_poly_uv_ from corridor
     cpp_src = (REPO / "src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp").read_text()
-    assert "frame_seq_ >= 35" in cpp_src
+    assert "frame_seq_ >= 15" in cpp_src
     assert "counterweight_poly_uv_" in cpp_src
     assert "corridor_poly_uv_" in cpp_src
     assert "locked_wp_hull" in cpp_src

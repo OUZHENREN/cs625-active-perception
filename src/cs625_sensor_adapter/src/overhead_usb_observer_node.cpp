@@ -388,8 +388,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   OverheadUsbObserverNode() : Node("overhead_usb_observer_node") {
     declare_parameter<int>("device_index", -1);
     declare_parameter<std::string>("stream_url", "");
-    declare_parameter<std::string>("placement_mode", "auto");  // auto | upright | flat_xy | side_xz
-    declare_parameter<double>("fps", 60.0);
+    declare_parameter<std::string>("placement_mode", "upright");  // upright (default) | auto | flat_xy | side_xz
+    declare_parameter<double>("fps", 30.0);
     declare_parameter<double>("image_pub_fps", 15.0);
     declare_parameter<int>("width", 1280);
     declare_parameter<int>("height", 720);
@@ -401,6 +401,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     declare_parameter<std::vector<double>>("corridor_roi_norm", {0.25, 0.20, 0.50, 0.60});
     declare_parameter<std::vector<double>>("workpiece_roi_norm", {0.05, 0.05, 0.90, 0.90});
     declare_parameter<std::string>("background_image_path", "");
+    declare_parameter<std::string>("runtime_background_path", "runtime/overhead_empty_bg.png");
     declare_parameter<std::string>("workpiece_stl_path", "");
     declare_parameter<std::string>("slot_latest_json_path", "runtime/measurements/slot_latest.json");
     declare_parameter<int>("jpeg_quality", 82);
@@ -450,21 +451,33 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       load_calibration(hyaml);
     }
     bg_img_path_ = get_parameter("background_image_path").as_string();
-    if (bg_img_path_.empty() && !hyaml.empty()) {
+    runtime_bg_path_ = get_parameter("runtime_background_path").as_string();
+    std::string fallback_bg_path = bg_img_path_;
+    if (fallback_bg_path.empty() && !hyaml.empty()) {
       const auto pos = hyaml.find_last_of('/');
       if (pos != std::string::npos) {
-        bg_img_path_ = hyaml.substr(0, pos + 1) + "overhead_empty_bg.png";
+        fallback_bg_path = hyaml.substr(0, pos + 1) + "overhead_empty_bg.png";
       }
     }
-    if (!bg_img_path_.empty()) {
-      cv::Mat saved_bg = cv::imread(bg_img_path_, cv::IMREAD_COLOR);
+    // Load priority: explicit background_image_path -> runtime/overhead_empty_bg.png -> config/real fallback.
+    // Runtime /capture_background writes ONLY to runtime_bg_path_ so tracked config/real/ never dirties git!
+    std::string load_bg_path;
+    if (!bg_img_path_.empty() && std::filesystem::exists(bg_img_path_)) {
+      load_bg_path = bg_img_path_;
+    } else if (!runtime_bg_path_.empty() && std::filesystem::exists(runtime_bg_path_)) {
+      load_bg_path = runtime_bg_path_;
+    } else if (!fallback_bg_path.empty() && std::filesystem::exists(fallback_bg_path)) {
+      load_bg_path = fallback_bg_path;
+    }
+    if (!load_bg_path.empty()) {
+      cv::Mat saved_bg = cv::imread(load_bg_path, cv::IMREAD_COLOR);
       if (!saved_bg.empty()) {
         cv::Mat bgr_b;
         cv::GaussianBlur(saved_bg, bgr_b, cv::Size(7, 7), 1.5);
         bg_bgr_ = bgr_b;
         cv::cvtColor(bgr_b, bg_gray_, cv::COLOR_BGR2GRAY);
         RCLCPP_INFO(get_logger(), "Loaded persisted empty wooden-table background (BGR): %s (%dx%d)",
-                    bg_img_path_.c_str(), saved_bg.cols, saved_bg.rows);
+                    load_bg_path.c_str(), saved_bg.cols, saved_bg.rows);
       }
     }
 
@@ -525,8 +538,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           save_next_bg_ = true;
           track_locked_ = false;
           lost_lock_frames_ = 0;
+          cand_confirm_count_ = 0;
           res->success = true;
-          res->message = "next_frame_will_lock_and_persist_empty_table_background";
+          res->message = "next_frame_will_lock_and_persist_to_" + runtime_bg_path_;
         });
 
     const auto period = std::chrono::duration<double>(1.0 / std::min(fps_, 30.0));
@@ -627,15 +641,16 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         // Must set FPS BEFORE first cap_.read(), and keep >=3 V4L2 mmap buffers so usbipd never drops alternate frames!
         cap_.set(cv::CAP_PROP_FPS, fps_);
         cap_.set(cv::CAP_PROP_BUFFERSIZE, 4);
-        // Lock focus, white balance, gain, and sharpness to prevent focal breathing & brightness flicker
+        // Lock focus, gain, and sharpness, but keep hardware AUTO_WB=1!
+        // Real hardware 2026-12-26 confirmed VID_0C45&PID_6370 turns neon-green under manual AUTO_WB=0 / 4600K,
+        // while AUTO_WB=1 settles cleanly to neutral natural RGB.
         cap_.set(cv::CAP_PROP_AUTOFOCUS, 0);
         cap_.set(cv::CAP_PROP_FOCUS, 50);
         cap_.set(cv::CAP_PROP_GAIN, 0);
         cap_.set(cv::CAP_PROP_SHARPNESS, 3);
-        cap_.set(cv::CAP_PROP_AUTO_WB, 0);
-        cap_.set(cv::CAP_PROP_WB_TEMPERATURE, 4600);
+        cap_.set(cv::CAP_PROP_AUTO_WB, 1);
         cap_.set(cv::CAP_PROP_AUTO_EXPOSURE, 1);  // V4L2 manual exposure mode
-        // Startup 1-shot 3-table ROI adaptive exposure lock (<= 10.5 ms -> guarantees full 60 fps day & night!)
+        // Startup 1-shot 3-table ROI adaptive exposure lock (<= 10.5 ms -> guarantees smooth 30 fps day & night!)
         int chosen_exp = 100;
         double best_cost = 1e9;
         for (int ev : {45, 70, 85, 100}) {
@@ -668,9 +683,30 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           }
         }
         cap_.set(cv::CAP_PROP_EXPOSURE, chosen_exp);
+        // Brief AWB settle read (~0.5 s at 30 fps) and log settled RGB channel means
+        cv::Mat wb_probe;
+        for (int k = 0; k < 15; ++k) {
+          try {
+            cap_.read(wb_probe);
+          } catch (const cv::Exception&) {
+            wb_probe.release();
+          }
+        }
+        double mean_b = 0.0, mean_g = 0.0, mean_r = 0.0, cast_ratio = 1.0;
+        if (!wb_probe.empty()) {
+          const int rx0 = static_cast<int>(wb_probe.cols * 0.28);
+          const int rx1 = static_cast<int>(wb_probe.cols * 0.78);
+          const int ry0 = static_cast<int>(wb_probe.rows * 0.12);
+          const int ry1 = static_cast<int>(wb_probe.rows * 0.75);
+          const cv::Scalar m = cv::mean(wb_probe(cv::Rect(rx0, ry0, std::max(1, rx1 - rx0), std::max(1, ry1 - ry0))));
+          mean_b = m[0]; mean_g = m[1]; mean_r = m[2];
+          const double mn = std::max(1.0, std::min({mean_b, mean_g, mean_r}));
+          const double mx = std::max({mean_b, mean_g, mean_r});
+          cast_ratio = mx / mn;
+        }
         RCLCPP_INFO(get_logger(),
-                    "Overhead USB startup 3-table ROI exposure locked: %d (%.1f ms), WB=4600K, AF=OFF, Gain=0",
-                    chosen_exp, chosen_exp * 0.1);
+                    "Overhead USB startup locked: exp=%d (%.1f ms), fps=%.0f, AUTO_WB=ON (ROI BGR=[%.1f,%.1f,%.1f] cast=%.2f), AF=OFF, Gain=0",
+                    chosen_exp, chosen_exp * 0.1, fps_, mean_b, mean_g, mean_r, cast_ratio);
       }
     }
   }
@@ -941,11 +977,12 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           }
         }
       }
-      // Proper hysteresis: keep lock down to IoU >= 0.24 (and require 5 consecutive bad frames to drop lock!)
-      if (best_iou < 0.24 || best_edge > 15.0) {
-        if (++lost_lock_frames_ >= 5) {
+      // Tighten hysteresis: release lock promptly within 4 frames (~0.13 s) when workpiece is removed
+      if (best_iou < 0.30 || best_edge > 9.0) {
+        if (++lost_lock_frames_ >= 4) {
           track_locked_ = false;
           lost_lock_frames_ = 0;
+          cand_confirm_count_ = 0;
           best_score = -1e9;
         }
       } else {
@@ -988,7 +1025,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       }
     }
 
-    if (!track_locked_ && best_iou < 0.36) return false;
+    // Strict initial acquisition gate: rejects shadow/curtain false locks (e.g. IoU 40.3%, Edge 6.7 px)
+    // while cleanly passing real workpieces (measured IoU 55–80%, Edge 1.4–2.5 px).
+    if (!track_locked_ && (best_iou < 0.48 || best_edge > 4.5)) return false;
     if (track_locked_) {
       if (commit_lock) {
         // Smooth EMA temporal filter so the locked 3D wireframe stays rock-steady with zero jitter!
@@ -1099,8 +1138,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     if (!has_extrinsics_ || (!table_poly_uv_.empty() && poly_img_cols_ == cols && poly_img_rows_ == rows)) return;
     poly_img_cols_ = cols;
     poly_img_rows_ = rows;
-    // 1. Wooden workpiece table right 3/4 active volume (synced with config/tasks/common.yaml; physical right edge X=1.45m)
-    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.41, 1.46, table_z_, table_z_ + 0.46, cols, rows);
+    // 1. Wooden workpiece table right 3/4 active volume, excluding rear maroon curtain & metal disc (Y >= 1.25 m)
+    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.41, 1.24, table_z_, table_z_ + 0.46, cols, rows);
     // 2. Slot table tight surface footprint (keeps chairs/floor out of white-balance ROI)
     slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.05, cols, rows);
     // 3. Robot base table rear silver+blue counterweight exclusion zone (measured top rim reaches Y=0.487 m at Z=0.085 m)
@@ -1204,8 +1243,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
     bool obstacle_detected = false;
     double obs_area = 0.0;
-    double last_wp_iou = 0.0;
-    double last_edge_px = 25.0;
+    double last_wp_iou = track_locked_ ? last_wp_iou_ : 0.0;
+    double last_edge_px = track_locked_ ? last_edge_px_ : 25.0;
     std::string active_mode = modes_.empty() ? "upright" : modes_.front().name;
     cv::Point2d obs_xy(0.0, 0.0);
 
@@ -1243,16 +1282,24 @@ class OverheadUsbObserverNode : public rclcpp::Node {
       bool bg_tinted = false;
       cv::Mat fg;
       if (bg_bgr_.empty() || bg_bgr_.size() != bgr_blur.size()) {
-        // Wait >= 35 frames (~1.0 s) on cold camera boot before saving background so USB AWB/AE settles
-        // (prevents persisting a neon-green cold-start background to config/real/overhead_empty_bg.png).
-        if (!save_next_bg_ || frame_seq_ >= 35) {
+        // Wait >= 15 frames (~0.5 s at 30 fps) on fresh boot before persisting runtime background
+        // so USB AWB/AE settles; writes ONLY to gitignored runtime_bg_path_ (never mutates config/real/).
+        if (!save_next_bg_ || frame_seq_ >= 15) {
           bg_bgr_ = bgr_blur.clone();
           bg_gray_ = blur.clone();
           cv::cvtColor(bg_bgr_, bg_lab_, cv::COLOR_BGR2Lab);
-          if (save_next_bg_ && !bg_img_path_.empty()) {
-            cv::imwrite(bg_img_path_, frame);
+          if (save_next_bg_ && !runtime_bg_path_.empty()) {
+            try {
+              const std::filesystem::path p(runtime_bg_path_);
+              if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+              cv::imwrite(runtime_bg_path_, frame);
+              RCLCPP_INFO(get_logger(), "Persisted AWB-settled empty wooden-table background -> %s",
+                          runtime_bg_path_.c_str());
+            } catch (const std::exception& e) {
+              RCLCPP_WARN(get_logger(), "Failed to persist runtime background %s: %s",
+                          runtime_bg_path_.c_str(), e.what());
+            }
             save_next_bg_ = false;
-            RCLCPP_INFO(get_logger(), "Persisted AWB-settled empty wooden-table background -> %s", bg_img_path_.c_str());
           }
         }
       } else {
@@ -1392,7 +1439,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
                                                    mode_idx, est_x, est_y, est_yaw, est_tilt,
                                                    c_iou, c_edge, c_uv, /*commit_lock=*/false);
-          if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.38 && est_y <= 1.42) {
+          if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.42 && est_y <= 1.16) {
             const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
             if (sc > best_cand_score) {
               best_cand_score = sc;
@@ -1406,6 +1453,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         }
         if (best_cand_score > -1e8) {
           if (track_locked_) {
+            lost_lock_frames_ = 0;
             constexpr double kAlpha = 0.22;
             double dyaw = best_eyaw - track_yaw_;
             while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
@@ -1419,19 +1467,52 @@ class OverheadUsbObserverNode : public rclcpp::Node {
                              track_x_, track_y_, track_yaw_, track_tilt_, table_z_, best_cuv, hull_s, &stl_outline_verts_);
             best_mi = track_mode_idx_;
             best_ex = track_x_; best_ey = track_y_; best_eyaw = track_yaw_; best_etilt = track_tilt_;
+            ok_3d = true;
           } else {
-            track_locked_ = true;
-            lost_lock_frames_ = 0;
-            track_mode_idx_ = best_mi;
-            track_x_ = best_ex; track_y_ = best_ey; track_yaw_ = best_eyaw; track_tilt_ = best_etilt;
+            // Require 3 spatially consistent consecutive frames (<=35 mm, <=10 deg) before committing lock
+            double c_dyaw = best_eyaw - cand_yaw_;
+            while (c_dyaw > M_PI) c_dyaw -= 2.0 * M_PI;
+            while (c_dyaw < -M_PI) c_dyaw += 2.0 * M_PI;
+            const bool consistent =
+                (cand_confirm_count_ > 0) &&
+                (best_mi == cand_mi_) &&
+                (std::hypot(best_ex - cand_x_, best_ey - cand_y_) <= 0.035) &&
+                (std::abs(c_dyaw) <= 10.0 * M_PI / 180.0);
+            if (consistent) {
+              ++cand_confirm_count_;
+            } else {
+              cand_confirm_count_ = 1;
+            }
+            cand_mi_ = best_mi;
+            cand_x_ = best_ex;
+            cand_y_ = best_ey;
+            cand_yaw_ = best_eyaw;
+            if (cand_confirm_count_ >= 3) {
+              track_locked_ = true;
+              lost_lock_frames_ = 0;
+              track_mode_idx_ = best_mi;
+              track_x_ = best_ex; track_y_ = best_ey; track_yaw_ = best_eyaw; track_tilt_ = best_etilt;
+              ok_3d = true;
+            }
           }
-          ok_3d = true;
-          last_wp_iou = best_ciou;
-          last_edge_px = best_cedge;
-          box_uv = best_cuv;
-          active_mode = modes_[static_cast<size_t>(best_mi)].name;
-          locked_wp_hull = std::move(best_hull);
-          publish_coarse_6dof(modes_[static_cast<size_t>(best_mi)], best_ex, best_ey, best_eyaw, best_etilt);
+          if (ok_3d) {
+            last_wp_iou = best_ciou;
+            last_edge_px = best_cedge;
+            last_wp_iou_ = best_ciou;
+            last_edge_px_ = best_cedge;
+            box_uv = best_cuv;
+            active_mode = modes_[static_cast<size_t>(best_mi)].name;
+            locked_wp_hull = std::move(best_hull);
+            publish_coarse_6dof(modes_[static_cast<size_t>(best_mi)], best_ex, best_ey, best_eyaw, best_etilt);
+          }
+        } else {
+          cand_confirm_count_ = 0;
+          if (track_locked_ && ++lost_lock_frames_ >= 4) {
+            track_locked_ = false;
+            lost_lock_frames_ = 0;
+            last_wp_iou_ = 0.0;
+            last_edge_px_ = 25.0;
+          }
         }
 
         // 2. Dynamic corridor obstacle check STRICTLY inside 3D-projected inter-table air corridor
@@ -1538,9 +1619,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
   int dev_idx_ = -1;
   std::string stream_url_;
-  std::string placement_mode_cfg_ = "auto";
+  std::string placement_mode_cfg_ = "upright";
   std::vector<PlacementModeSpec> modes_;
-  double fps_ = 60.0;
+  double fps_ = 30.0;
   double ema_fps_ = 30.0;
   double img_pub_period_s_ = 1.0 / 15.0;
   int width_ = 1280;
@@ -1565,14 +1646,19 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   bool track_locked_ = false;
   int track_mode_idx_ = 0;
   double track_x_ = 0.0, track_y_ = 0.0, track_yaw_ = 0.0, track_tilt_ = 0.0;
+  double last_wp_iou_ = 0.0, last_edge_px_ = 25.0;
   int last_flow_pts_ = 0;
   cv::Mat bg_gray_;
   cv::Mat bg_bgr_;
   cv::Mat bg_lab_;
   cv::Mat prev_gray_;
   std::string bg_img_path_;
+  std::string runtime_bg_path_ = "runtime/overhead_empty_bg.png";
   bool save_next_bg_ = false;
   int lost_lock_frames_ = 0;
+  int cand_confirm_count_ = 0;
+  int cand_mi_ = 0;
+  double cand_x_ = 0.0, cand_y_ = 0.0, cand_yaw_ = 0.0;
   int poly_img_cols_ = 0;
   int poly_img_rows_ = 0;
   std::vector<cv::Point> table_poly_uv_;
