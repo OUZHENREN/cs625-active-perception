@@ -1069,6 +1069,8 @@ class MuJoCoSimRuntime:
         speed_mult: float = 4.0,
         path: pathlib.Path | None = None,
         on_finish=None,
+        on_auto_return=None,
+        auto_return_hold_s: float = 2.5,
     ) -> dict[str, Any]:
         """Animate MoveIt `--plan-only` joint trajectories in 3D MuJoCo + Studio :8766 with full 465 mm collision verdict."""
         plan_path = path or PLAN_TRAJECTORY_PATH
@@ -1326,10 +1328,8 @@ class MuJoCoSimRuntime:
                 )
                 self._emit("INFO" if verdict == "PASS" else "WARN", done_msg)
                 with self._lock:
-                    self.active_phase = "IDLE"
-                    self.carrying_workpiece = False
                     self.plan_replay_info.update({
-                        "running": False,
+                        "running": not stopped,
                         "verdict": verdict,
                         "verified_at_ts": time.time(),
                         "progress_pct": 100.0 if not stopped else self.plan_replay_info.get("progress_pct", 0.0),
@@ -1346,6 +1346,41 @@ class MuJoCoSimRuntime:
                 if on_finish is not None:
                     try:
                         on_finish(snap_info)
+                    except Exception:
+                        pass
+
+                # Hold final frame briefly (default 2.5 s) with DONE_AUTO_RETURN banner, then auto-exit
+                # replay mode so live ROS 2 digital-twin joint synchronization resumes automatically!
+                hold_s = max(0.0, float(auto_return_hold_s))
+                if not stopped and hold_s > 0.0:
+                    auto_msg = (
+                        f"3D 预演播完（{verdict} · {collision_count} 碰撞），{hold_s:.1f} s 后自动切回实时数字孪生..."
+                    )
+                    with self._lock:
+                        self.plan_replay_info.update({
+                            "running": True,
+                            "phase": "DONE_AUTO_RETURN",
+                            "progress_pct": 100.0,
+                            "auto_return_s": round(hold_s, 1),
+                            "summary": auto_msg,
+                        })
+                    deadline = time.monotonic() + hold_s
+                    while time.monotonic() < deadline and not self._plan_stop.is_set():
+                        time.sleep(0.05)
+
+                with self._lock:
+                    self.active_phase = "IDLE"
+                    self.carrying_workpiece = False
+                    self.plan_replay_running = False
+                    self.plan_replay_info.update({
+                        "running": False,
+                        "phase": "IDLE",
+                        "auto_return_s": 0.0,
+                        "summary": done_msg,
+                    })
+                if on_auto_return is not None:
+                    try:
+                        on_auto_return()
                     except Exception:
                         pass
             except Exception as exc:  # noqa: BLE001

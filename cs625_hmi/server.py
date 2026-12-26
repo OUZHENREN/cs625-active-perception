@@ -73,6 +73,40 @@ FAVICON_SVG = (
 )
 
 
+def _extract_readable_phase_error(
+    t_started: float,
+    fallback_hint: str = "",
+    *,
+    runtime_dir: pathlib.Path | None = None,
+) -> str:
+    """Prefer latest failed phase detail (`phase: detail`) from runtime/phase_log_*.json over raw JSON stdout lines."""
+    rdir = runtime_dir if runtime_dir is not None else (REPO_ROOT / "runtime")
+    candidates: list[tuple[float, pathlib.Path]] = []
+    for scope_name in ("load", "unload", "full"):
+        p = rdir / f"phase_log_{scope_name}.json"
+        try:
+            if p.is_file():
+                mt = p.stat().st_mtime
+                if mt >= float(t_started) - 1.0:
+                    candidates.append((mt, p))
+        except OSError:
+            continue
+    candidates.sort(key=lambda it: it[0], reverse=True)
+    for _mt, p in candidates:
+        try:
+            rec = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(rec, list):
+                continue
+            for entry in reversed(rec):
+                if isinstance(entry, dict) and entry.get("ok") is False:
+                    ph = str(entry.get("phase") or "?")
+                    det = str(entry.get("detail") or entry.get("failure_mode") or "failed").strip()
+                    return f"{ph}: {det}"[:220]
+        except Exception:  # noqa: BLE001
+            continue
+    return str(fallback_hint or "").strip()[:220]
+
+
 class HMIController:
     def __init__(self, source: str = "sim", studio_port: int = 8766) -> None:
         self.source = source if source in ("sim", "ros2") else "sim"
@@ -370,13 +404,30 @@ class HMIController:
                 for ln in proc.stdout:
                     self.append_console(ln)
                     s_ln = ln.strip()
-                    if any(k in s_ln for k in ("MoveIt services are not available", "SAFETY_BLOCK", "REFUSED", "FAILED", "ERROR", "CONFLICT")):
-                        err_hint = s_ln[:140]
+                    # Skip raw pretty-printed JSON key-value lines such as `"failure_mode": "EXEC_FAILED",`
+                    if s_ln.startswith('"') and '":' in s_ln:
+                        continue
+                    if any(
+                        k in s_ln
+                        for k in (
+                            "MoveIt services are not available",
+                            "ENVELOPE_REJECT",
+                            "SAFETY_BLOCK",
+                            "REFUSED",
+                            "FAILED",
+                            "ERROR",
+                            "CONFLICT",
+                            "ABORT:",
+                        )
+                    ):
+                        err_hint = s_ln[:200]
                 code = proc.wait()
                 self._proc_finished_elapsed = round(max(0.0, time.time() - t_started), 1)
                 self._proc_last_exit = int(code)
                 self._proc_last_label = label
-                self._proc_last_err = err_hint if code != 0 else ""
+                self._proc_last_err = (
+                    _extract_readable_phase_error(t_started, err_hint) if code != 0 else ""
+                )
                 if code != 0:
                     self._ros_recovery_pending = True
                 elif self.source == "ros2" and not self.estop_active:
@@ -1138,11 +1189,12 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
     async def api_plan_replay(req: Request):
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
         spd = float(body.get("speed_mult", ctrl.sim.plan_replay_speed))
-        res = ctrl.sim.start_plan_replay(speed_mult=spd)
+        res = ctrl.sim.start_plan_replay(speed_mult=spd, on_auto_return=ctrl._force_sync_ros_to_twin)
         return JSONResponse(res, status_code=200 if res.get("ok") else 404)
 
     async def api_plan_stop(_req: Request):
         ctrl.sim.stop_plan_replay()
+        ctrl._force_sync_ros_to_twin()
         ctrl.log_event("INFO", "已停止 3D 预演动画，恢复实时姿态显示")
         return JSONResponse({"ok": True})
 
@@ -1252,20 +1304,22 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                 "stderr": res.stderr[-800:],
             })
 
-        on_done = (
-            (
-                lambda rc, _lbl: (
-                    ctrl.sim.start_plan_replay(
-                        speed_mult=replay_speed,
-                        on_finish=ctrl._update_preview_gate_from_replay,
-                    )
-                    if rc == 0
-                    else None
-                )
+        def _on_dry_plan_done(rc: int, _lbl: str) -> None:
+            if rc != 0:
+                return
+            try:
+                ver = ctrl.sim.verify_plan_file()
+                if ver.get("ok"):
+                    ctrl._update_preview_gate_from_replay(ver)
+            except Exception:
+                pass
+            ctrl.sim.start_plan_replay(
+                speed_mult=replay_speed,
+                on_finish=ctrl._update_preview_gate_from_replay,
+                on_auto_return=ctrl._force_sync_ros_to_twin,
             )
-            if action == "plan-only"
-            else None
-        )
+
+        on_done = _on_dry_plan_done if action == "plan-only" else None
         ok, msg = ctrl.start_subprocess(
             f"效率主线 ({scope}/{world}/{ctrl_mode}/{action})", cmd, on_complete=on_done
         )
@@ -1349,9 +1403,17 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                     "summary": f"纯离线 3D 预演规划失败 (exit={rc_p})，若尚无实测位姿请先运行【① 动臂拍照并预演】",
                 })
                 return
+            # Immediately audit the saved plan synchronously (~30 ms) so PASS unlocks Step ② right away!
+            try:
+                ver = ctrl.sim.verify_plan_file()
+                if ver.get("ok"):
+                    ctrl._update_preview_gate_from_replay(ver)
+            except Exception:
+                pass
             res_rp = ctrl.sim.start_plan_replay(
                 speed_mult=replay_speed,
                 on_finish=ctrl._update_preview_gate_from_replay,
+                on_auto_return=ctrl._force_sync_ros_to_twin,
             )
             if not res_rp.get("ok"):
                 ctrl.real_preview_gate.update({
@@ -1454,9 +1516,17 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
                         "summary": f"抓插规划失败 (exit={rc_p})，已锁定执行按钮",
                     })
                     return
+                # Immediately audit saved plan synchronously so Step ② unlocks right away without waiting for animation
+                try:
+                    ver = ctrl.sim.verify_plan_file()
+                    if ver.get("ok"):
+                        ctrl._update_preview_gate_from_replay(ver)
+                except Exception:
+                    pass
                 res_rp = ctrl.sim.start_plan_replay(
                     speed_mult=replay_speed,
                     on_finish=ctrl._update_preview_gate_from_replay,
+                    on_auto_return=ctrl._force_sync_ros_to_twin,
                 )
                 if not res_rp.get("ok"):
                     ctrl.real_preview_gate.update({
@@ -1546,6 +1616,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if max_depth_mm > 0.0:
             cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
 
+        ctrl.sim.stop_plan_replay()
         ok, msg = ctrl.start_subprocess(f"② 确认执行抓插 ({scope}/real/{ctrl_mode})", cmd)
         if ok:
             ctrl.real_preview_gate["ready"] = False

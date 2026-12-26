@@ -217,7 +217,10 @@
     const t = state.lastTelemetry;
     const pr = t && t.plan_replay ? t.plan_replay : null;
     if (pr && pr.running && state.cam === "overview") {
-      $("#viewportHud").textContent = `3D 预演动画 (${pr.speed_mult}×) · [${pr.phase_index}/${pr.phase_total}] ${pr.phase} · ${Number(pr.progress_pct || 0).toFixed(0)}% · 超限 ${pr.limit_violations || 0}`;
+      $("#viewportHud").textContent =
+        pr.phase === "DONE_AUTO_RETURN"
+          ? `3D 预演播完（${pr.verdict || "PASS"} · ${pr.collision_count || 0} 碰撞），即将切回实时数字孪生…`
+          : `3D 预演动画 (${pr.speed_mult}×) · [${pr.phase_index}/${pr.phase_total}] ${pr.phase} · ${Number(pr.progress_pct || 0).toFixed(0)}% · 超限 ${pr.limit_violations || 0}`;
     } else {
       const phase = t ? t.mission_phase : "IDLE";
       const modeStr = state.source === "ros2" ? "ROS 2 真机" : "MuJoCo 仿真";
@@ -503,9 +506,13 @@
     const t = state.lastTelemetry || {};
     const simDemo = Boolean(t.demo_running);
     const simPaused = Boolean(t.demo_paused);
-    const busy = Boolean(t.proc_running || simDemo || (t.plan_replay && t.plan_replay.running));
+    // Decouple 3D replay animation from real-robot busy state: animation never blocks left controls or shows red Stop!
+    const busy = state.source === "ros2" ? Boolean(t.proc_running) : Boolean(t.proc_running || simDemo);
     const estop = Boolean(t.estop_active);
     const carrying = Boolean(t.carrying_workpiece);
+    const tcpZ = Array.isArray(t.tcp_xyz_m) && t.tcp_xyz_m.length >= 3 ? Number(t.tcp_xyz_m[2]) : null;
+    const tcpY = Array.isArray(t.tcp_xyz_m) && t.tcp_xyz_m.length >= 3 ? Number(t.tcp_xyz_m[1]) : null;
+    const onWoodenTable = Boolean(carrying && tcpZ !== null && tcpY !== null && tcpZ <= 0.35 && tcpY >= 0.45);
     const scopeZh = { load: "装入", unload: "取出", full: "全流程" }[state.scope] || "任务";
 
     // Sync full-screen Pause/Resume button
@@ -615,6 +622,7 @@
     if (!recBox) return;
     const hideAllRecBtns = () => {
       [
+        "#btnRecReleaseOnTable",
         "#btnRecClearEstop",
         "#btnRecRehang",
         "#btnRecSelectRemain",
@@ -681,7 +689,7 @@
     if (carrying) {
       $("#recoveryTitle").textContent = estop ? "带件急停中止（9.85 kg 在爪）" : "带件任务中断（9.85 kg 在爪）";
       $("#recoveryHint").textContent =
-        "严禁从头重跑或初始化夹爪。核对安全并重挂后按两段规程恢复：① 若在插槽内须先点【① 沿插入轨迹安全退槽】退至 pre_insert 悬停并目视确认脱槽；② 已在槽外再点【② 沿原轨迹放回桌面】（槽内误点自动拦截，落桌保持撑爪不松爪）。";
+        "严禁从头重跑或初始化夹爪。核对安全并重挂后按工况恢复：⓪ 仍在木桌上未抬起（TCP Z≤0.35 m 且 Y≥0.45 m）点【⓪ 桌上未离桌脱困】松爪→+8.5 mm退把→+260 mm竖抬→回基准位；① 在插槽内点【① 沿插入轨迹安全退槽】；② 悬空或槽外点【② 沿原轨迹放回桌面】。";
     } else {
       $("#recoveryTitle").textContent = estop ? "真机已急停中止（空载）" : "真机任务已中断（空载）";
       $("#recoveryHint").textContent =
@@ -693,6 +701,14 @@
       $("#btnRecSelectRemain").classList.remove("hidden");
     }
     if (carrying) {
+      const btnOnTab = $("#btnRecReleaseOnTable");
+      if (btnOnTab) {
+        btnOnTab.classList.remove("hidden");
+        btnOnTab.className = "btn btn-sm " + (onWoodenTable ? "btn-primary" : "btn-ok-outline");
+        btnOnTab.textContent = onWoodenTable
+          ? "★ ⓪ 桌上未离桌脱困（推荐：松爪→+8.5mm退把→回基准位）"
+          : "⓪ 桌上未离桌脱困（松爪→退把→回基准位）";
+      }
       $("#btnRecReturnTable").classList.remove("hidden");
       $("#btnRecRetreatSlot").classList.remove("hidden");
       $("#btnRecSwitchUnload").classList.remove("hidden");
@@ -916,6 +932,16 @@
         label: "重挂外部控制",
         hint: "示教器切本地或急停/保护停止后对齐控制器记忆并重新挂起 external_control",
         moves_robot: false,
+        confirm_needed: true,
+      });
+    });
+  }
+  if ($("#btnRecReleaseOnTable")) {
+    $("#btnRecReleaseOnTable").addEventListener("click", () => {
+      runMaintenanceAction("release_on_table_and_exit", {
+        label: "⓪ 桌上未离桌脱困（松爪→退把→回基准位）",
+        hint: "【仅限确认 9.85 kg 工件已稳坐木桌未离桌（TCP Z≤0.35 m 且 Y≥0.45 m）】将执行：闭合松爪至 ≤242 mm → 切空载并卸附着 → 沿 +tool_X 水平退把 +8.5 mm → 纯竖直抬升 +260 mm → 回双桌基准位；若不在木桌区会自动拒止 REFUSED_NOT_ON_TABLE。",
+        moves_robot: true,
         confirm_needed: true,
       });
     });
@@ -2181,7 +2207,7 @@
     $("#missionPhasePill").textContent = t.estop_active
       ? "急停 STOPPED"
       : prRunning
-        ? `3D 预演 · ${pr.phase} (${Number(pr.progress_pct || 0).toFixed(0)}%)`
+        ? (pr.phase === "DONE_AUTO_RETURN" ? "3D 预演播完 · 即将切回实时" : `3D 预演 · ${pr.phase} (${Number(pr.progress_pct || 0).toFixed(0)}%)`)
         : t.demo_paused
           ? `已暂停 · ${t.mission_phase}`
           : t.demo_running

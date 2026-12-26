@@ -244,6 +244,14 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/gripper_delayed_close.py", "--delay", "20", "--width", "0", "--unlock"],
         "hint": "倒计时 20 s 后闭合至 0 mm（用于单人取出卡滞工件）",
     },
+    "release_on_table_and_exit": {
+        "label": "⓪ 桌上未离桌脱困（松爪→退把→回基准位）",
+        "group": "quick",
+        "moves_robot": True,
+        "confirm_needed": True,
+        "cmd": [sys.executable, "scripts/release_on_table_and_exit.py", "--confirm", "--allow-release"],
+        "hint": "【仅限工件稳坐木桌未离桌（TCP Z≤0.35 m 且 Y≥0.45 m）】严格顺序：闭合松爪至 ≤242 mm → 切空载并卸附着 → 沿 +tool_X 水平退把 +8.5 mm → 纯竖直抬升 +260 mm → 回双桌基准位；若在槽内或悬空自动拒止 REFUSED_NOT_ON_TABLE",
+    },
     "retreat_from_insert_trace": {
         "label": "① 沿插入轨迹安全退槽",
         "group": "quick",
