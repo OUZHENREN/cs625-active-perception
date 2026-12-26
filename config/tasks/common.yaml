@@ -1,11 +1,11 @@
 pre_grasp:
-- 0.852732
-- 0.590125
-- 0.367867
+- 0.85272
+- 0.590144
+- 0.365619
 grasp:
-- 0.852732
-- 0.600125
-- 0.217867
+- 0.85272
+- 0.600144
+- 0.215619
 # 2026-12-19 所有者最终口径：抓取"从上方往下进入"（工具 +Z ≈ 世界 −Z）。
 # 抓取姿态的唯一权威 = config 下方 grasp_in_workpiece_frame（2026-12-26 STL 双扶手严格对称中心，工具轴朝下）：
 #   grasp_q 必须 = T_工件参考 · grasp_in_workpiece_frame.quaternion（本值即该推导结果）。
@@ -42,16 +42,15 @@ approach_motion:
   gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
 
 grasp_in_workpiece_frame:
-  # 2026-12-26 几何对称权威：由 弹仓_装配导出.STL 双扶手内壁（X=-330.500 / -86.500 mm，内跨 243.999 mm，
-  # Z∈[-170.572, -27.428] mm）严格对称中心推导，取代 2026-11-24 旧示教快照（偏左 1.758 mm、歪斜 0.546°）。
-  # 抓取点相对工件的固定位姿 —— 用它推导任意工件位姿下的抓取点，与坐标系约定无关：
-  #     grasp = T_工件实测 @ grasp_in_workpiece_frame
-  # 配合 L 型退让（+10.0 mm 垂直下降 -> +1.5 mm 水平滑入），左右指间隙严格 2.00 / 2.00 mm。
+  # 2026-12-26 几何对称+实机吃满深度权威：
+  #   - XY 严格取自 弹仓_装配导出.STL 双扶手内壁对称中心（X=-208.500 mm，左右指间隙严格 2.00 / 2.00 mm，零倾角）；
+  #   - Z 采用实机验证插入深度 -0.096751 m（比纯 STL 几何中点 -0.099000 深 2.25 mm，单段外撑一次吃满提手内壁）；
+  #   - joints_deg_at_verification 与 C++17 admittance_math.hpp:kCarriedWpPtsTcp、pose_math.py:T_S_TCP 全链单源同步。
   source: "cad_stl_handle_symmetry_20261226"
-  translation: [-0.208500, 0.012464, -0.099000]
+  translation: [-0.208500, 0.012464, -0.096751]
   quaternion: [0.0, 0.0, -0.707107, 0.707107]
-  joints_deg_at_verification: [43.4909, -123.3279, -98.2742, -48.2948, 90.5716, 55.2680]
-  recorded_at: "2026-12-26T16:50"
+  joints_deg_at_verification: [43.4922, -123.4431, -98.3334, -48.1204, 90.5716, 55.2692]
+  recorded_at: "2026-12-26T22:50"
 
 workpiece_reference:
   xyz: [0.64553, 0.63131, 0.12028]
@@ -969,61 +968,63 @@ insert_admittance:
   cog_sensor_workpiece_m: [-0.050, -0.006, 0.083]
   mass_below_ft_empty_kg: 6.353
   cog_sensor_empty_m: [0.0035, 0.0017, 0.0685]
-  # 2026-12-25 MuJoCo CAD 扫描实测验证：slot_origin 局部系入口向 -X 偏置 -3.0 mm、倾角 -10.5°，
-  # 全程 100..445 mm 上滚轮/后壁穿透由 -2.89 mm 清零至 0.00 mm（上滚轮 +1.74 mm / 后壁 +2.29 mm），
-  # 且 100% 保留对任意倾斜/旋转插槽姿态的泛化性（转正终点 straighten 保持绝对槽基准不变）。
-  entry_tilt_deg: -10.5
-  entry_slot_x_offset_mm: -3.0
+  # 2026-12-26 实机延迟稳定性回归（锚定 12-24 丝滑落座 120719/123800 与 12-26 乒乓事故 215134/221116）：
+  #   - 刚性铝槽侧壁 K_env ≈ 20,000 N/m、CS625 真实伺服+RS485 滞后 τ ≈ 0.22 s，相位稳定下界要求
+  #     B_y > 2*K_env*τ/π ≈ 2800 N·s/m；12-25 下调至 1400 直接引发 1.47 Hz 侧壁撞击自激，现回归 3000；
+  #   - 恢复 12-24 实机验证的 -9.5° 入口线与 0 mm X 偏置及实测样条（配合 pose_math.py:T_S_TCP 解析对齐对称抓取）；
+  #   - 关闭未实机验证的槽内/转正离散 Y 拨动，并将 RIM_SEARCH 严格收回到槽口 <=110 mm（杜绝 141-183 mm 槽道误触）；
+  #   - 进给采用温和稳态高效档（16/10/4.0 mm/s，10 s 拉直，in_slot 关节速限 0.05 rad/s）。
+  entry_tilt_deg: -9.5
+  entry_slot_x_offset_mm: 0.0
   entry_sensor_x_offset_m: 0.0
-  # 速度前馈连续滞后预算（彻底取代 lag_mm > 2.5 开关式斩波，适配实机 τ=0.22 s 伺服滞后）
+  # 速度前馈连续滞后预算（适配实机 τ=0.22 s 伺服滞后）
   lag_feedforward_tau_s: 0.22
   lag_base_margin_mm: 2.5
-  # 接触感知自适应连续进给（无阻力巡航提速，遇阻平滑连续降速）
+  # 接触感知自适应连续进给（稳态温和档：无阻巡航提速，遇阻平滑降慢）
   air_lead_depth_mm: 100.0
-  air_feed_mm_s: 24.0            # 0-100 mm 无接触空程进给 (mm/s)
-  slot_cruise_feed_mm_s: 18.0    # 100-405 mm 槽内零阻力巡航进给 (mm/s)
-  slot_feed_mm_s: 8.0            # 接触区或深段柔顺进给 (mm/s)
+  air_feed_mm_s: 16.0            # 0-100 mm 无接触空程进给 (mm/s)
+  slot_cruise_feed_mm_s: 10.0    # 100-380 mm 槽内零阻力巡航进给 (mm/s)
+  slot_feed_mm_s: 4.0            # 接触区或深段柔顺进给 (mm/s)
   contact_slow_force_n: 5.0
   contact_slow_moment_nm: 1.5
-  deep_slow_depth_mm: 405.0
-  straighten_duration_s: 7.5     # 槽底绕双滚轮轴纯转正时长 (s)
-  # 真机 6-DOF 导纳参数（同步 24 核实滞后优化 B + 独立底部滚轮轴 Rx 柔顺调平 + 槽内 Y 居中解耦；K_z = 0 严格保持无源轴向追踪）
-  # 2026-12-25 19 组真机日志复盘：将 B_y 由 3200 降至 1400（保持 B_x=3200 沿 -10.5° 稳固贴壁），解决偏心 Y 擦壁响应过慢问题
-  B_xyz: [3200.0, 1400.0, 3500.0]
+  deep_slow_depth_mm: 380.0
+  straighten_duration_s: 10.0    # 槽底绕双滚轮轴纯转正时长 (s)
+  # 真机 6-DOF 延迟稳定导纳参数（B_x=B_y=3000 > 2800 N·s/m 稳定下界；K_z = 0 严格保持无源轴向追踪）
+  B_xyz: [3000.0, 3000.0, 1500.0]
   K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
-  # 槽内偏心 Y 1-2 mm 微调居中与转正解冻 Y（锚定 203431 / 171638 / 183142 / 114948 真机侧壁渐进卡滞实录）
-  in_slot_y_center_enabled: true
-  in_slot_y_center_step_mm: 0.5        # 单步 0.5 mm 轻柔横移（不猛撞对侧壁）
-  in_slot_y_center_max_mm: 2.0         # 槽内 Y 微调总限幅 ±2.0 mm（匹配 1-2 mm 槽壁裕度）
-  in_slot_y_center_min_depth_mm: 140.0 # 仅在进入槽身内部后触发（与入口顶沿 RIM_SEARCH 分层不混淆）
-  in_slot_y_center_fy_trigger_n: 3.5   # 单侧挤压侧向力判据
-  in_slot_y_center_fz_trigger_n: 8.5   # 越下压阻力越大判据
-  in_slot_y_center_m_trigger_nm: 2.2   # My/Mz 擦壁阻力矩判据
-  straighten_y_center_enabled: true    # 转正段解冻 Y 并启用 3 级判向微居中（消除 203431 在 -6.07° 咬死）
-  straighten_y_center_max_mm: 2.0      # 转正段 Y 微居中限幅 ±2.0 mm
-  straighten_y_center_m_trigger_nm: 2.0 # |My|>2.0 或 |Mx|>2.5 或 |Fy|>4.0 暂停转角并执行 0.5 mm 微居中
-  B_rx: 200.0                    # 独立底部滚轮轴滚转阻尼（兼顾槽底调平速度与 τ=0.22 s 滞后相位裕度）
+  # 槽内与转正离散 Y 拨动默认关闭（仅保留仿真/消融开关，真机严禁叠加未校验延迟裕度的离散横推）
+  in_slot_y_center_enabled: false
+  in_slot_y_center_step_mm: 0.5
+  in_slot_y_center_max_mm: 2.0
+  in_slot_y_center_min_depth_mm: 140.0
+  in_slot_y_center_fy_trigger_n: 3.5
+  in_slot_y_center_fz_trigger_n: 8.5
+  in_slot_y_center_m_trigger_nm: 2.2
+  straighten_y_center_enabled: false
+  straighten_y_center_max_mm: 2.0
+  straighten_y_center_m_trigger_nm: 2.0
+  B_rx: 220.0                    # 独立底部滚轮轴滚转阻尼（适配 τ=0.22 s 滞后相位裕度）
   K_rx: 1.5                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
-  max_corr_rx_deg: 3.5           # 覆盖抓持滚转偏斜与多角度误差
+  max_corr_rx_deg: 2.5           # 覆盖抓持滚转偏斜与多角度误差
   max_corr_y_mm: 26.0
-  B_ry: 160.0
+  B_ry: 120.0
   K_ry: 7.2
-  B_rz: 900.0
+  B_rz: 500.0
   K_rz: 20.4
-  # 入口槽口顶面碰触主动避让与横移找正（RIM_SEARCH；复现 182245 在 64.5 mm 撞顶面飙力场景）
+  # 入口槽口顶面碰触主动避让（RIM_SEARCH 仅覆盖 <=110 mm 槽口区，彻底杜绝 140-185 mm 槽内误触推墙）
   rim_search_enabled: true
-  rim_search_max_depth_mm: 185.0 # 覆盖 Y 顶沿与 X 前后沿
-  rim_search_fz_trigger_n: 8.5   # 连续 2 帧 |Fz| > 8.5 N 立刻触发上抬卸力
-  rim_search_fy_trigger_n: 9.0
-  rim_search_mx_trigger_nm: 2.2
-  rim_search_lift_mm: 5.0        # 上抬 5 mm 彻底卸力（同步冻结回退 e_rx，绝不在顶面歪斜工件）
-  rim_search_step_mm: 2.5        # 按 Y=-sign(Mx)/Fy、X=+sign(Fx) 每次横移 2.5 mm
+  rim_search_max_depth_mm: 110.0 # 严格限定槽口入口区，不侵入 WEDGE_SLIDE 槽身段
+  rim_search_fz_trigger_n: 10.0  # 连续 2 帧 |Fz| > 10 N 触发上抬卸力
+  rim_search_fy_trigger_n: 14.0
+  rim_search_mx_trigger_nm: 3.0
+  rim_search_lift_mm: 4.0        # 上抬 4 mm 彻底卸力（同步冻结回退 e_rx）
+  rim_search_step_mm: 2.0        # 按 Y=-sign(Mx)/Fy、X=+sign(Fx) 每次横移 2.0 mm
   rim_search_max_x_mm: 10.0      # 累计 X 找正限幅 ±10 mm
-  rim_search_max_y_mm: 10.0      # 累计 Y 找正限幅 ±10 mm
-  rim_search_max_attempts: 5     # 最多试探 5 次，仍顶住则安全中止
-  # 槽底防单角提前触底调平门（depth >= 430 mm 且 Fz >= 13 N 同时 |Mx| > 2.5 N·m 先调平再落底转正）
-  bottom_level_mx_threshold_nm: 2.5
-  bottom_level_mx_release_nm: 2.0
+  rim_search_max_y_mm: 8.0       # 累计 Y 找正限幅 ±8 mm
+  rim_search_max_attempts: 4     # 最多试探 4 次，仍顶住则安全中止
+  # 槽底防单角提前触底调平门
+  bottom_level_mx_threshold_nm: 3.5
+  bottom_level_mx_release_nm: 3.0
   deadband_f_n: 2.0
   deadband_m_nm: 0.35
   soft_relief_fx_n: 12.0
@@ -1032,19 +1033,19 @@ insert_admittance:
   hard_m_raw_nm: 17.5
   hard_delta_m_nm: 13.5
   hard_delta_f_n: 55.0
-  in_slot_max_joint_speed_rad_s: 0.09
-  # 2026-12-25 基于 slot_frame -3.0 mm / -10.5° 零干涉基线的平滑标称样条（0-165 mm 对齐新入口线）
+  in_slot_max_joint_speed_rad_s: 0.05
+  # 12-24 真机 120719/123800 丝滑落座实测标称样条（0-165 mm 对齐 -9.5° 入口线，225 mm 处 -4.2 mm / -11.35°）
   nominal_spline_knots:
-    - [0.0, 0.00, 0.00, -10.50]
-    - [80.0, -0.05, -0.20, -10.50]
-    - [165.0, -0.10, -0.35, -10.55]
-    - [200.0, -0.80, -0.30, -10.85]
-    - [225.0, -1.20, -0.25, -11.15]
-    - [250.0, -0.90, -0.20, -11.20]
-    - [300.0, -0.40, 0.00, -11.10]
-    - [350.0, 0.00, 0.05, -10.95]
-    - [400.0, 0.25, 0.05, -10.75]
-    - [445.0, 0.60, 0.10, -10.50]
+    - [0.0, 0.00, 0.00, -9.50]
+    - [165.0, 0.00, 0.00, -9.50]
+    - [200.0, -2.21, 0.21, -9.90]
+    - [225.0, -4.20, 0.28, -11.35]
+    - [250.0, -3.43, 0.25, -11.55]
+    - [300.0, -2.00, 0.45, -11.55]
+    - [350.0, -0.61, 0.40, -11.45]
+    - [375.0, -0.19, 0.31, -11.35]
+    - [400.0, 0.08, 0.30, -11.25]
+    - [445.0, 0.00, 0.15, -11.00]
 
 # 力控判据的唯一阈值表（2026-12-18）。所有状态的目标/通过/回退/ABORT 都从这里读，
 # 代码里不许再散落魔法数字。比例判据一律带噪声地板（传感器 40 min 漂 1.5 N）。

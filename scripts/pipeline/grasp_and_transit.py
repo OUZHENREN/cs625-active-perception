@@ -404,11 +404,13 @@ def build_slot_clearance_aabb_list(
     pre_insert_xyz: np.ndarray,
     *,
     margin_xy_m: float = 0.040,
-    margin_z_m: float = 0.030,
+    margin_z_m: float = 0.015,
 ) -> list[list[float]]:
     """根据实时推导的 pre_insert 构造插槽主体外扩安全禁区 AABB（供 C++17 执行器逐毫秒硬检查，防跨桌搬运擦撞插槽）。
 
-    插槽顶沿位于 pre_insert TCP 下方约 0.30 m（工件底端在 TCP 下方 0.45 m，故禁区覆盖插槽全高并向上预留安全余量）。
+    实测插槽顶沿 Z=0.4446 m（pre_insert_z≈0.7423 m 下方 0.298 m），`max(0.45, p_z-0.28)+0.015`
+    令禁区顶面位于 0.4773 m（仍高出真实插槽顶沿 +32.7 mm），同时保证 above_pre_insert(+80 mm)
+    处 465 mm 带件最底角（Z≈0.4971 m）相对禁区保持 ~19.8 mm 余量（> C++17 5 mm 硬限）。
     """
     p = np.asarray(pre_insert_xyz, dtype=float).reshape(3)
     # Slot body spans roughly [-0.14, +0.18] in X, [-0.26, +0.26] in Y around pre_insert XY, and Z up to pre_insert_z - 0.28
@@ -493,8 +495,9 @@ def build_high_corridor_carry_segments(
     lift_xyz = np.asarray(here_tcp, dtype=float).copy()
     lift_xyz[2] = max(float(lift_xyz[2]) + max(eff_lift_mm, 240.0) / 1000.0, lift_min_z)
 
+    actual_above_mm = max(eff_above_mm, 80.0)
     above_pre_xyz = np.asarray(pre_insert_xyz, dtype=float).copy()
-    above_pre_xyz[2] += max(eff_above_mm, 80.0) / 1000.0
+    above_pre_xyz[2] += actual_above_mm / 1000.0
     q_init = [float(v) for v in start_q[:6]]
 
     def _plan_j(goal_q: list[float], seed_q: list[float]):
@@ -577,9 +580,9 @@ def build_high_corridor_carry_segments(
     blend_radii = [0.0, 0.08, 0.03]  # 离桌垂直段零提前拐弯；高空过道大圆角；门廊平顺转竖直
     transit_until_seg = 2
     tag_base = (
-        f"obs_corridor(z={chosen_via_z:.2f}m)+above{eff_above_mm:.0f}"
+        f"obs_corridor(z={chosen_via_z:.2f}m)+above{actual_above_mm:.0f}"
         if obs_z > 0.10
-        else f"high_corridor(z={chosen_via_z:.2f}m)+above{eff_above_mm:.0f}"
+        else f"high_corridor(z={chosen_via_z:.2f}m)+above{actual_above_mm:.0f}"
     )
     return {
         "segs": segs,

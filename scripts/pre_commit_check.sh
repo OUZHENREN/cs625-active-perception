@@ -72,6 +72,26 @@ if [[ "${FAST}" == "1" ]]; then
   run_step "文档一致性 (python3 scripts/check_docs.py)" python3 scripts/check_docs.py
   run_step "仓库治理合同 (python3 test/contract_checks.py)" python3 test/contract_checks.py
 else
+  step_total=4
+  run_step "Python 静态未定义名检查 (pyflakes on scripts/)" python3 -c '
+import glob, io, pathlib, sys
+try:
+    import pyflakes.api, pyflakes.reporter
+except ImportError:
+    print("[pyflakes] not installed, skipping")
+    sys.exit(0)
+errs = []
+for fn in sorted(glob.glob("scripts/*.py") + glob.glob("scripts/pipeline/*.py")):
+    out, err = io.StringIO(), io.StringIO()
+    pyflakes.api.check(pathlib.Path(fn).read_text(encoding="utf-8"), fn, pyflakes.reporter.Reporter(out, err))
+    for ln in out.getvalue().splitlines():
+        if "undefined name" in ln or "referenced before assignment" in ln:
+            errs.append(ln)
+if errs:
+    print("\n".join(errs), file=sys.stderr)
+    sys.exit(1)
+print("[pyflakes] 0 undefined-name errors across scripts/")
+'
   run_step "pytest 离线单元测试 (python3 -m pytest test/ -q)" python3 -m pytest test/ -q
   run_step "文档一致性 (python3 scripts/check_docs.py)" python3 scripts/check_docs.py
   run_step "仓库治理合同 (python3 test/contract_checks.py)" python3 test/contract_checks.py

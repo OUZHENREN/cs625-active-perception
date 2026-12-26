@@ -685,11 +685,16 @@ def run_real(args) -> int:
             joint_lag_rad = float(np.max(np.abs(q_cmd_int - q_live)))
             lag_tau_s = float(adm.get("lag_feedforward_tau_s", 0.22))
             lag_base_mm = float(adm.get("lag_base_margin_mm", 2.5))
+            R_world_ft = fk["T_ft"][:3, :3]
+            raw_w = latest["w"]
+            raw_m_norm = float(np.linalg.norm(raw_w[3:]))
+            peak_m_raw = max(peak_m_raw, raw_m_norm)
+            ext_w = (raw_w - w_tare) - (_grav_wrench_sensor(R_world_ft) - w_grav_tare)
             in_impact_zone_real = (ctrl.depth_m < 0.095) or (ctrl.depth_m >= 0.390)
             in_contact_real = (
                 in_impact_zone_real
-                or float(np.linalg.norm(ext[:3])) >= 3.0
-                or float(np.linalg.norm(ext[3:])) >= 0.9
+                or float(np.linalg.norm(ext_w[:3])) >= 3.0
+                or float(np.linalg.norm(ext_w[3:])) >= 0.9
                 or ctrl.state == ContactState.RIM_SEARCH
             )
             if in_contact_real:
@@ -715,11 +720,6 @@ def run_real(args) -> int:
             else:
                 lag_stall_since = None
 
-            R_world_ft = fk["T_ft"][:3, :3]
-            raw_w = latest["w"]
-            raw_m_norm = float(np.linalg.norm(raw_w[3:]))
-            peak_m_raw = max(peak_m_raw, raw_m_norm)
-            ext_w = (raw_w - w_tare) - (_grav_wrench_sensor(R_world_ft) - w_grav_tare)
             # 连续力-速度平滑降速（消除 12 N 阶跃开/停顿挫；仅超 18 N 才硬暂停下插让位）
             lat_f_n = math.hypot(float(ext_w[0]), float(ext_w[1]))
             lat_throttle = float(np.clip(1.0 - max(0.0, lat_f_n - 6.0) / 14.0, 0.15, 1.0))

@@ -398,14 +398,14 @@ inline bool cs625_check_tool_envelope(
   }};
 
   // Exact carried 454.6x131x465 mm workpiece boundary points in TCP (my_end_effector_link) frame
-  // derived from STL + config/tasks/common.yaml:grasp_in_workpiece_frame (cad_stl_handle_symmetry_20261226):
-  //   X_tcp in [-0.0970, +0.0350], Y_tcp in [-0.2280, +0.2280], Z_tcp in [-0.1410, +0.3240] m
+  // derived from STL + config/tasks/common.yaml:grasp_in_workpiece_frame (z=-0.096751 m real-verified depth):
+  //   X_tcp in [-0.0970, +0.0350], Y_tcp in [-0.2280, +0.2280], Z_tcp in [-0.1440, +0.3225] m
   static const std::array<Vec3, 12> kCarriedWpPtsTcp = {{
-      Vec3( 0.0350, -0.2280, -0.1410), Vec3( 0.0350,  0.2280, -0.1410),
-      Vec3(-0.0970, -0.2280, -0.1410), Vec3(-0.0970,  0.2280, -0.1410),
-      Vec3( 0.0350, -0.2280,  0.3240), Vec3( 0.0350,  0.2280,  0.3240),
-      Vec3(-0.0970, -0.2280,  0.3240), Vec3(-0.0970,  0.2280,  0.3240),
-      Vec3(-0.0310,  0.0000,  0.3240), Vec3(-0.0310, -0.2280,  0.1500),
+      Vec3( 0.0350, -0.2280, -0.1440), Vec3( 0.0350,  0.2280, -0.1440),
+      Vec3(-0.0970, -0.2280, -0.1440), Vec3(-0.0970,  0.2280, -0.1440),
+      Vec3( 0.0350, -0.2280,  0.3225), Vec3( 0.0350,  0.2280,  0.3225),
+      Vec3(-0.0970, -0.2280,  0.3225), Vec3(-0.0970,  0.2280,  0.3225),
+      Vec3(-0.0310,  0.0000,  0.3225), Vec3(-0.0310, -0.2280,  0.1500),
       Vec3(-0.0310,  0.2280,  0.1500), Vec3( 0.0350,  0.0000,  0.1500),
   }};
 

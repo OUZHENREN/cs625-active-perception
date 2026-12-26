@@ -67,11 +67,50 @@ T_S_PIVOT = np.array([
     [0.0, 0.0, 0.0, 1.0],
 ])
 
+# Historical 2026-11-24 grasp calibration anchor (used when T_S_PIVOT was verified in-slot)
+_T_WP_TCP_20261124_T = np.array([-0.206742, 0.012464, -0.096751], dtype=float)
+_T_WP_TCP_20261124_Q = np.array([0.004255, -0.000836, -0.705708, 0.708489], dtype=float)
+
+
+def _sync_t_s_tcp_from_grasp_config(t_s_tcp_anchor: np.ndarray) -> np.ndarray:
+    """Keep the physical workpiece pose inside the slot strictly invariant when grasp_in_workpiece_frame changes.
+
+    T_slot_wp = T_S_TCP_anchor @ inv(T_wp_tcp_20261124)
+    T_S_TCP   = T_slot_wp @ T_wp_tcp_active
+              = T_S_TCP_anchor @ inv(T_wp_tcp_20261124) @ T_wp_tcp_active
+
+    Eliminates the +0.41 deg roll / 3.35 mm diagonal skew introduced when grasp_in_workpiece_frame moved
+    from the legacy 2026-11-24 snapshot to the STL symmetric handle center without updating T_S_TCP.
+    """
+    try:
+        import yaml
+        from pathlib import Path as _P
+
+        cfg = yaml.safe_load((_P(__file__).resolve().parents[2]
+                              / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8")) or {}
+        g = cfg.get("grasp_in_workpiece_frame") or {}
+        t_cur = g.get("translation")
+        q_cur = g.get("quaternion") or g.get("rotation_xyzw")
+        if not (isinstance(t_cur, list) and len(t_cur) == 3 and isinstance(q_cur, list) and len(q_cur) == 4):
+            return t_s_tcp_anchor.copy()
+        T_old = np.eye(4, dtype=float)
+        T_old[:3, :3] = R.from_quat(_T_WP_TCP_20261124_Q).as_matrix()
+        T_old[:3, 3] = _T_WP_TCP_20261124_T
+        T_new = np.eye(4, dtype=float)
+        T_new[:3, :3] = R.from_quat([float(v) for v in q_cur]).as_matrix()
+        T_new[:3, 3] = [float(v) for v in t_cur]
+        return t_s_tcp_anchor @ np.linalg.inv(T_old) @ T_new
+    except Exception:  # noqa: BLE001
+        return t_s_tcp_anchor.copy()
+
+
 # Active transforms in the 2026-12-05 upgraded TCP frame:
-#   T_B_TCP = T_B_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0195, -0.215, -0.135]
-#   T_S_TCP = T_S_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0975, -0.193, -0.1365]
+#   T_B_TCP        = T_B_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0195, -0.215, -0.135]
+#   T_S_TCP_20261124 = T_S_PIVOT @ inv(T_TCP_PIVOT) -> t = [-0.0975, -0.193, -0.1365]
+#   T_S_TCP        = T_S_TCP_20261124 analytically synced to common.yaml:grasp_in_workpiece_frame
 T_B_TCP = T_B_PIVOT @ T_PIVOT_TCP
-T_S_TCP = T_S_PIVOT @ T_PIVOT_TCP
+T_S_TCP_20261124 = T_S_PIVOT @ T_PIVOT_TCP
+T_S_TCP = _sync_t_s_tcp_from_grasp_config(T_S_TCP_20261124)
 
 PRE_GRASP_OFFSET_M = 0.120      # senior: box_pre_grasp = grasp * (x + 120 mm)
 PRE_INSERT_BACKOFF_M = 0.350    # senior: pre_insert = rotated * (z - 350 mm)

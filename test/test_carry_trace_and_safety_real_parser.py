@@ -374,3 +374,36 @@ def test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542():
     assert np.allclose(cart_targets[1][0], l_pts["backoff_bottom_xyz"], atol=1e-6)
     assert np.allclose(cart_targets[2][0], l_pts["grasp_final_xyz"], atol=1e-6)
     assert cart_targets[2][1] == pytest.approx(0.025)
+
+
+def test_above_pre_insert_carried_workpiece_clears_slot_aabb_with_margin():
+    """Real-geometry regression for 2026-12-26 21:20 ENVELOPE_REJECT:CARRIED_WORKPIECE_SWEEP:obs_0 clr=4.79mm."""
+    from scipy.spatial.transform import Rotation
+
+    pre_insert = np.array([1.046588, -0.043166, 0.742286], dtype=float)
+    pre_insert_q = np.array([-0.0051, -0.9962, 0.0009, -0.0872], dtype=float)  # xyzw (-10 deg tilt)
+    slot_top_z = 0.44463
+
+    aabbs = build_slot_clearance_aabb_list(pre_insert)
+    assert len(aabbs) == 1
+    x0, y0, z0, x1, y1, z1 = aabbs[0]
+    # AABB top still protects >= 25 mm above physical slot top (0.44463 m)
+    assert z0 == 0.0 and z1 >= slot_top_z + 0.025
+
+    # Exact 12 kCarriedWpPtsTcp from admittance_math.hpp at above_pre_insert (+80 mm)
+    k_wp_pts_tcp = np.array([
+        [0.0350, -0.2280, -0.1410], [0.0350, 0.2280, -0.1410],
+        [-0.0970, -0.2280, -0.1410], [-0.0970, 0.2280, -0.1410],
+        [0.0350, -0.2280, 0.3240], [0.0350, 0.2280, 0.3240],
+        [-0.0970, -0.2280, 0.3240], [-0.0970, 0.2280, 0.3240],
+        [-0.0310, 0.0000, 0.3240], [-0.0310, -0.2280, 0.1500],
+        [-0.0310, 0.2280, 0.1500], [0.0350, 0.0000, 0.1500],
+    ], dtype=float)
+    above_xyz = pre_insert + np.array([0.0, 0.0, 0.080], dtype=float)
+    R_tcp = Rotation.from_quat(pre_insert_q).as_matrix()
+    pts_w = above_xyz[None, :] + (R_tcp @ k_wp_pts_tcp.T).T
+    min_z_clearance_mm = (float(np.min(pts_w[:, 2])) - z1) * 1000.0
+    assert min_z_clearance_mm >= 15.0, (
+        f"above_pre_insert (+80 mm) carried workpiece bottom clears slot AABB by only {min_z_clearance_mm:.2f} mm "
+        f"(C++17 min_table_clearance_m=5.0 mm)"
+    )

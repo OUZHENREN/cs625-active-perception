@@ -26,14 +26,16 @@ if str(REPO / "scripts") not in sys.path:
 def test_common_yaml_slice4_y_centering_single_source():
     common = yaml.safe_load((REPO / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
     adm = common["insert_admittance"]
-    assert float(adm["B_xyz"][0]) == 3200.0
-    assert float(adm["B_xyz"][1]) == 1400.0
-    assert float(adm["B_xyz"][2]) == 3500.0
-    assert adm["in_slot_y_center_enabled"] is True
+    # 2026-12-26 真机延迟稳定性回归：刚性铝槽侧壁 K_env≈20000 N/m + τ=0.22 s 要求 B_y > 2800 N·s/m，
+    # 且真机默认关闭未校验延迟裕度的离散 Y 拨动（机制代码保留供仿真/消融测试）。
+    assert float(adm["B_xyz"][0]) >= 2800.0
+    assert float(adm["B_xyz"][1]) >= 2800.0
+    assert float(adm["B_xyz"][2]) >= 1000.0
+    assert adm["in_slot_y_center_enabled"] is False
     assert float(adm["in_slot_y_center_step_mm"]) == 0.5
     assert float(adm["in_slot_y_center_max_mm"]) == 2.0
     assert float(adm["in_slot_y_center_min_depth_mm"]) == 140.0
-    assert adm["straighten_y_center_enabled"] is True
+    assert adm["straighten_y_center_enabled"] is False
     assert float(adm["straighten_y_center_max_mm"]) == 2.0
     assert float(adm["straighten_y_center_m_trigger_nm"]) == 2.0
 

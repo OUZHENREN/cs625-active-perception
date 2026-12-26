@@ -29,7 +29,8 @@ def test_stl_handle_symmetry_orthogonality_and_clearances():
     rep = cgt.analyze_stl_grasp_symmetry()
     assert rep["config_source"] == "cad_stl_handle_symmetry_20261226"
     assert abs(rep["offset_vs_stl_center_mm"]["dx"]) <= 0.05, f"X 偏离双扶手中心: {rep['offset_vs_stl_center_mm']}"
-    assert abs(rep["offset_vs_stl_center_mm"]["dz"]) <= 0.05, f"Z 偏离双扶手中心: {rep['offset_vs_stl_center_mm']}"
+    # Z 采用实机验证吃满扶手内壁深度 -0.096751 m（比纯 STL 几何中点 -0.099000 深 2.249 mm，在 ±3.0 mm 标定安全窗内）
+    assert 0.0 <= rep["offset_vs_stl_center_mm"]["dz"] <= 2.50, f"Z 偏离实机标定深插窗: {rep['offset_vs_stl_center_mm']}"
     assert rep["orthogonality_err_deg"] <= 0.01, f"姿态正交误差超标: {rep['orthogonality_err_deg']}°"
 
     fc = rep["finger_clearance_mm"]
