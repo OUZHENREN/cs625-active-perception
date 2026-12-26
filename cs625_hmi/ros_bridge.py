@@ -83,6 +83,8 @@ class Ros2TelemetryBridge:
         self._cancel_cli = None
         self._jt_action_cli = None
         self._ros_node = None
+        self._grasp_evt_pub = None
+        self._carrying_pub = None
 
         self.safety_mode: int | None = None
         self.last_safety_ts: float = 0.0
@@ -199,6 +201,31 @@ class Ros2TelemetryBridge:
                     pass
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)
+
+    def publish_grasp_detached(self) -> bool:
+        """Broadcast `/cs625/carrying_state=False` & `/cs625/grasp_state_event` immediately after manual release."""
+        with self._lock:
+            self.grasp_event_carrying = False
+            self.last_grasp_event_ts = time.time()
+            self._ft_inferred_carrying = False
+            self._ft_carry_hi = 0
+            pub_evt = self._grasp_evt_pub
+            pub_carry = self._carrying_pub
+        if pub_evt is None and pub_carry is None:
+            return False
+        try:
+            from std_msgs.msg import Bool as _RosBool
+            from std_msgs.msg import String as _RosString
+
+            for _ in range(2):
+                if pub_evt is not None:
+                    pub_evt.publish(_RosString(data="workpiece_detached"))
+                    pub_evt.publish(_RosString(data="release_confirmed"))
+                if pub_carry is not None:
+                    pub_carry.publish(_RosBool(data=False))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def call_overhead_capture_bg(self, timeout_s: float = 1.5) -> tuple[bool, str]:
         """Call `/overhead_usb/capture_background` (std_srvs/Trigger) to lock clean empty-table bg."""
@@ -393,12 +420,15 @@ class Ros2TelemetryBridge:
             node = rclpy.create_node("cs625_hmi_ros_bridge")
             cb_group = ReentrantCallbackGroup()
             from std_srvs.srv import Trigger as _Trig
+            from std_msgs.msg import Bool as _RosBool
             from rclpy.action import ActionClient as _AC
             from control_msgs.action import FollowJointTrajectory as _FJT
             with self._lock:
                 self._ros_node = node
                 self._cancel_cli = node.create_client(_Trig, "/cs625/executor/cancel", callback_group=cb_group)
                 self._jt_action_cli = _AC(node, _FJT, "/arm_controller/follow_joint_trajectory", callback_group=cb_group)
+                self._grasp_evt_pub = node.create_publisher(RosString, "/cs625/grasp_state_event", 10)
+                self._carrying_pub = node.create_publisher(_RosBool, "/cs625/carrying_state", 10)
 
             def _on_js(msg: JointState) -> None:
                 idx = {n: i for i, n in enumerate(msg.name)}
@@ -629,6 +659,8 @@ class Ros2TelemetryBridge:
                 self._ros_node = None
                 self._cancel_cli = None
                 self._jt_action_cli = None
+                self._grasp_evt_pub = None
+                self._carrying_pub = None
             node.destroy_node()
         except Exception as exc:  # noqa: BLE001
             self.error = str(exc)

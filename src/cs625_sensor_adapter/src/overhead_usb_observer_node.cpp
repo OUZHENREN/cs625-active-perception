@@ -1452,8 +1452,24 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     bool arm_occl_hold = last_arm_occl_hold_;
     double arm_occl_ratio = last_arm_occl_ratio_;
     const bool carrying_now = carrying_.load();
-    bool in_hand_mode = last_in_hand_mode_;
-    double in_hand_edge_px = last_in_hand_edge_px_;
+    if (prev_carrying_ && !carrying_now) {
+      // Carrying falling edge (workpiece released/detached): immediately clear latched IN-HAND FK
+      // and stale tabletop lock so tabletop 6-DOF detector cleanly reacquires the placed workpiece.
+      last_in_hand_mode_ = false;
+      last_in_hand_edge_px_ = 25.0;
+      last_arm_occl_hold_ = false;
+      last_arm_occl_ratio_ = 0.0;
+      track_locked_ = false;
+      lost_lock_frames_ = 0;
+      cand_confirm_count_ = 0;
+      last_wp_iou_ = 0.0;
+      last_edge_px_ = 25.0;
+      last_locked_wp_hull_.clear();
+      RCLCPP_INFO(get_logger(), "Carrying falling edge (true->false): cleared IN-HAND FK & reset tabletop tracker");
+    }
+    prev_carrying_ = carrying_now;
+    bool in_hand_mode = carrying_now ? last_in_hand_mode_ : false;
+    double in_hand_edge_px = in_hand_mode ? last_in_hand_edge_px_ : 25.0;
     const bool corridor_enabled = enable_corridor_obstacle_.load();
     if (in_hand_mode) {
       active_mode = "in_hand_fk";
@@ -2011,6 +2027,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   std::atomic<bool> stop_capture_{false};
   std::atomic<bool> enable_corridor_obstacle_{true};
   std::atomic<bool> carrying_{false};
+  bool prev_carrying_ = false;
   std::atomic<double> cap_ema_fps_{30.0};
   std::mutex frame_mtx_;
   cv::Mat latest_raw_frame_;

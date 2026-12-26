@@ -146,6 +146,7 @@ def load_gravity_model(
     """加载单源空载/带件质量与传感器系质心（config/real/ft_sensor_calibration.json + common.yaml）。"""
     empty_mass = 6.353
     empty_cog = [0.0035, 0.0017, 0.0685]
+    mount_rz_deg = 0.0
     try:
         d = json.loads(cal_path.read_text(encoding="utf-8"))
         if d.get("tool_mass_kg") is not None:
@@ -153,6 +154,8 @@ def load_gravity_model(
         cog_raw = d.get("cog_sensor_m") or d.get("cog_m")
         if isinstance(cog_raw, list) and len(cog_raw) == 3:
             empty_cog = [float(v) for v in cog_raw]
+        if d.get("mount_rz_deg") is not None:
+            mount_rz_deg = float(d["mount_rz_deg"])
     except Exception:  # noqa: BLE001
         pass
 
@@ -184,6 +187,7 @@ def load_gravity_model(
         "empty_cog_sensor_m": [round(v, 5) for v in empty_cog],
         "carried_mass_kg": round(carried_mass, 4),
         "carried_cog_sensor_m": [round(v, 5) for v in carried_cog],
+        "mount_rz_deg": round(mount_rz_deg, 4),
         "gravity": float(gravity),
     }
 
@@ -213,6 +217,7 @@ class PoseGravityCompensator:
         self._empty_cog = [float(v) for v in m["empty_cog_sensor_m"]]
         self._carried_mass = float(m["carried_mass_kg"])
         self._carried_cog = [float(v) for v in m["carried_cog_sensor_m"]]
+        self._mount_rz_deg = float(m.get("mount_rz_deg", 0.0))
         self._gravity = float(m.get("gravity", G))
         self._carrying = False
         self._rot_bs = None  # 3x3 numpy array when /joint_states is live
@@ -269,12 +274,14 @@ class PoseGravityCompensator:
             carrying = self._carrying
             mass = self._carried_mass if carrying else self._empty_mass
             cog = self._carried_cog if carrying else self._empty_cog
+            mount_rz_deg = self._mount_rz_deg
             g = self._gravity
         if rot_bs is None:
             return [float(v) for v in phys6[:6]]
         f_ext, m_ext = compensate_gravity(
             phys6[:3], phys6[3:6], rot_bs, mass, cog,
-            zero_force_n=(0.0, 0.0, 0.0), zero_torque_nm=(0.0, 0.0, 0.0), gravity=g,
+            zero_force_n=(0.0, 0.0, 0.0), zero_torque_nm=(0.0, 0.0, 0.0),
+            gravity=g, mount_rz_deg=mount_rz_deg,
         )
         return [f_ext[0], f_ext[1], f_ext[2], m_ext[0], m_ext[1], m_ext[2]]
 
@@ -433,14 +440,19 @@ def compensate_gravity(
     zero_force_n: list[float] | tuple[float, ...] = (0.0, 0.0, 0.0),
     zero_torque_nm: list[float] | tuple[float, ...] = (0.0, 0.0, 0.0),
     gravity: float = G,
+    mount_rz_deg: float = 0.0,
 ) -> tuple[list[float], list[float]]:
     """实时在线重力补偿（传感器坐标系）：扣除零点偏置与当前姿态下的负载重力/弯矩。
 
     符号约定（2026-12-15 实测）：F_s = F0 + m * g_s, M_s = M0 + r_s x (m * g_s)，
-    其中 g_s = R_base_sensor^T @ [0, 0, -g]。返回净外部接触力与力矩 (F_ext, M_ext)。
+    其中 g_s = (R_base_sensor @ Rz(mount_rz_deg))^T @ [0, 0, -g]。返回净外部接触力与力矩 (F_ext, M_ext)。
     """
     import numpy as np
     R_bs = np.asarray(rot_base_to_sensor, dtype=float).reshape(3, 3)
+    if abs(float(mount_rz_deg)) > 1e-6:
+        th = math.radians(float(mount_rz_deg))
+        c, s = math.cos(th), math.sin(th)
+        R_bs = R_bs @ np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=float)
     g_s = R_bs.T @ np.array([0.0, 0.0, -float(gravity)], dtype=float)
     fg = float(mass_kg) * g_s
     mg = np.cross(np.asarray(cog_sensor_m, dtype=float), fg)

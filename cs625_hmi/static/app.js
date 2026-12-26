@@ -470,7 +470,8 @@
     const maintBox = $("#maintActionsGrid");
     quickBox.innerHTML = "";
     maintBox.innerHTML = "";
-    Object.entries(cat.maintenance || {}).forEach(([key, spec]) => {
+    const maintMap = cat.maintenance || {};
+    Object.entries(maintMap).forEach(([key, spec]) => {
       const btn = document.createElement("button");
       btn.className = "btn btn-sm" + (spec.moves_robot ? " btn-danger-outline" : "");
       btn.textContent = spec.label;
@@ -479,6 +480,16 @@
       if (spec.group === "quick") quickBox.appendChild(btn);
       else maintBox.appendChild(btn);
     });
+
+    const wireDirectPark = (id, key) => {
+      const el = $(id);
+      const spec = maintMap[key];
+      if (!el || !spec) return;
+      el.title = spec.hint || "";
+      el.onclick = () => runMaintenanceAction(key, spec);
+    };
+    wireDirectPark("#btnDirectStandby", "goto_standby_dual_table");
+    wireDirectPark("#btnDirectParkTray", "goto_park_pose");
 
     const nodes = cat.cpp_nodes || [];
     $("#cppNodesBody").innerHTML = nodes
@@ -674,9 +685,12 @@
     }
 
     // Real ROS 2 mode recovery strip (stays visible after clearing E-stop so user can complete rehang -> return/resume!)
+    // Keep recovery box visible whenever idle AND either interrupted OR still carrying 9.85 kg
+    // (e.g. right after Stage 1 【① 沿插入轨迹安全退槽】 exits 0, operator immediately needs Stage 2 【② 沿原轨迹放回桌面】!)
     const rosInterrupted =
       !busy &&
-      (estop ||
+      (carrying ||
+        estop ||
         Boolean(t.proc_stopped_by_user) ||
         Boolean(t.ros_recovery_pending) ||
         (t.proc_last_exit != null && Number(t.proc_last_exit) !== 0));
@@ -706,13 +720,15 @@
         btnOnTab.classList.remove("hidden");
         btnOnTab.className = "btn btn-sm " + (onWoodenTable ? "btn-primary" : "btn-ok-outline");
         btnOnTab.textContent = onWoodenTable
-          ? "★ ⓪ 桌上未离桌脱困（推荐：松爪→+8.5mm退把→回基准位）"
+          ? "★ ⓪ 桌上未离桌脱困（推荐：松爪→退把→回基准位）"
           : "⓪ 桌上未离桌脱困（松爪→退把→回基准位）";
       }
       $("#btnRecReturnTable").classList.remove("hidden");
+      if ($("#returnAutoExitRow")) $("#returnAutoExitRow").classList.remove("hidden");
       $("#btnRecRetreatSlot").classList.remove("hidden");
       $("#btnRecSwitchUnload").classList.remove("hidden");
     } else {
+      if ($("#returnAutoExitRow")) $("#returnAutoExitRow").classList.add("hidden");
       $("#btnRecRestart").classList.remove("hidden");
       $("#btnRecRestart").textContent = "重置全选重跑";
       $("#btnRecGoStandby").classList.remove("hidden");
@@ -948,12 +964,22 @@
   }
   if ($("#btnRecReturnTable")) {
     $("#btnRecReturnTable").addEventListener("click", () => {
-      runMaintenanceAction("return_workpiece_to_table", {
-        label: "② 沿原轨迹放回桌面",
-        hint: "【第 2 步·仅限带件在槽外】沿搬运轨迹连续线段投影慢速落桌（0.05→0.025 rad/s+六维力护卫，落桌保持撑爪）；若仍在槽内自动拦截，须先点【① 沿插入轨迹安全退槽】",
-        moves_robot: true,
-        confirm_needed: true,
-      });
+      const autoExit = Boolean($("#chkReturnAutoExit") && $("#chkReturnAutoExit").checked);
+      if (autoExit) {
+        runMaintenanceAction("return_workpiece_to_table_and_exit", {
+          label: "② 沿原轨迹放回桌面并自动松爪撤出（含释放 9.85 kg 工件）",
+          hint: "【安全警告：已勾选自动松爪释放 9.85 kg 工件】将执行：C++17 单条连续平滑放回桌面 → 校核落座偏差 ≤5 mm → 自动闭合松爪并切空载 → 单条平滑 L 型退把并回双桌基准位；若仍在槽内或未落座将自动拦截。",
+          moves_robot: true,
+          confirm_needed: true,
+        });
+      } else {
+        runMaintenanceAction("return_workpiece_to_table", {
+          label: "② 沿原轨迹放回桌面（仅放回保持撑爪）",
+          hint: "【第 2 步·仅限带件在槽外】沿搬运轨迹 C++17 单条平滑落桌（落桌保持撑爪不松爪）；若仍在槽内自动拦截，须先点【① 沿插入轨迹安全退槽】",
+          moves_robot: true,
+          confirm_needed: true,
+        });
+      }
     });
   }
   if ($("#btnRecRetreatSlot")) {
@@ -1043,14 +1069,27 @@
   if ($("#btnRealExecPreview")) {
     $("#btnRealExecPreview").addEventListener("click", async () => {
       if (state.source !== "ros2") return;
-      if (!window.confirm("【注意：将移动真机抓插】步骤 ② 将复用刚刚 3D 预演通过的实测位姿，直接执行真机抓取与插装（不重拍），确认周边安全？")) return;
+      const allowRelease = Boolean($("#chkStep2AllowRelease")?.checked);
+      const confirmTxt = allowRelease
+        ? "【注意：将移动真机抓插并自动松爪释放 9.85 kg 工件】步骤 ② 将复用 3D 预演通过的位姿执行抓取与插装，并在确认落座后自动松爪撤回（--allow-release）。确认周边安全？"
+        : "【注意：将移动真机抓插】步骤 ② 将复用刚刚 3D 预演通过的实测位姿，直接执行真机抓取与插装（不重拍，落座后保持夹持不自动松爪），确认周边安全？";
+      if (!window.confirm(confirmTxt)) return;
       setFeedback($("#missionFeedback"), "② 正在下发抓插执行...", false);
       const r = await apiJson("/api/mission/execute_after_preview", {
         method: "POST",
-        body: JSON.stringify({ confirmed: true, scope: state.scope, controller_mode: state.controllerMode }),
+        body: JSON.stringify({
+          confirmed: true,
+          scope: state.scope,
+          controller_mode: state.controllerMode,
+          allow_release: allowRelease,
+        }),
       });
       if (r.ok && r.data.ok) {
-        setFeedback($("#missionFeedback"), `② 已启动抓插执行（力控 ${state.controllerMode}），请持续监控`, false);
+        setFeedback(
+          $("#missionFeedback"),
+          `② 已启动抓插执行（力控 ${state.controllerMode}${allowRelease ? " · 含自动松爪" : ""}），请持续监控`,
+          false
+        );
       } else {
         setFeedback($("#missionFeedback"), r.data.error || r.data.message || "步骤 ② 被拦截或启动失败", true);
       }

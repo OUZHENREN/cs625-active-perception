@@ -1028,6 +1028,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             if actual < 275.0:
                 ctrl.carrying_workpiece = False
                 ctrl.sim.carrying_workpiece = False
+                ctrl.ros.publish_grasp_detached()
             ctrl.log_event("INFO", f"真机 HIBTOT 夹爪动作完成（独立于机械臂急停）：实测跨距 {actual:.1f} mm")
             return JSONResponse({
                 "ok": True,
@@ -1600,6 +1601,7 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         nbv_mode = str(gate.get("nbv_mode") or ctrl.nbv_mode or "fisher_active")
         real_cap = float(np.clip(float(gate.get("speed_tier_rad_s") or 0.20), 0.05, 0.30))
         max_depth_mm = float(gate.get("max_depth_mm") or 0.0)
+        allow_release = bool(body.get("allow_release", False))
         manip_phases = list(gate.get("manip_phases") or [])
         if not manip_phases:
             manip_phases = [p["key"] for p in load_scope_phases(scope) if p["group"] not in ("感知", "建模")]
@@ -1615,14 +1617,24 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             cmd.append("--allow-fast-unloaded")
         if max_depth_mm > 0.0:
             cmd += ["--max-depth-mm", f"{max_depth_mm:.1f}"]
+        if allow_release:
+            cmd.append("--allow-release")
 
         ctrl.sim.stop_plan_replay()
-        ok, msg = ctrl.start_subprocess(f"② 确认执行抓插 ({scope}/real/{ctrl_mode})", cmd)
+        rel_tag = "+自动松爪" if allow_release else ""
+        ok, msg = ctrl.start_subprocess(f"② 确认执行抓插{rel_tag} ({scope}/real/{ctrl_mode})", cmd)
         if ok:
             ctrl.real_preview_gate["ready"] = False
             ctrl.real_preview_gate["verdict"] = "CONSUMED"
-            ctrl.real_preview_gate["summary"] = "已按本次预演结果下发抓插执行"
-        return JSONResponse({"ok": ok, "message": msg, "command": " ".join(cmd)}, status_code=200 if ok else 409)
+            ctrl.real_preview_gate["summary"] = (
+                "已按本次预演结果下发抓插执行（含 --allow-release 落座自动松爪撤回）"
+                if allow_release
+                else "已按本次预演结果下发抓插执行（落座默认保持夹持）"
+            )
+        return JSONResponse(
+            {"ok": ok, "message": msg, "allow_release": allow_release, "command": " ".join(cmd)},
+            status_code=200 if ok else 409,
+        )
 
     async def api_task_stop(_req: Request):
         ros_stop = ctrl.ros.emergency_stop_robot() if ctrl.source == "ros2" else {"ok": True, "actions": ["sim"]}

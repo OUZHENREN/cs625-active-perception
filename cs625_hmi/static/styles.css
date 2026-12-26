@@ -461,6 +461,15 @@ details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
 }
 .recovery-hint { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
 .recovery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.recovery-grid .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 28px;
+  line-height: 1.3;
+  padding: 5px 8px;
+  text-align: center;
+  word-break: break-word;
+}
 .btn-warn-outline {
   background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.65); color: var(--warn); font-weight: 600;
 }

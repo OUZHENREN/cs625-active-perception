@@ -266,7 +266,15 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "moves_robot": True,
         "confirm_needed": True,
         "cmd": [sys.executable, "scripts/return_workpiece_to_table.py", "--execute"],
-        "hint": "【严格两段第 2 步·仅限带件在槽外】沿搬运轨迹连续线段投影逆向慢速落桌（0.05→0.025 rad/s+六维力护卫，落桌保持撑爪不松爪）；若仍在槽内自动拦截，须先点【① 沿插入轨迹安全退槽】",
+        "hint": "【严格两段第 2 步·仅限带件在槽外】沿搬运轨迹连续线段投影 C++17 单条平滑落桌（落桌保持撑爪不松爪）；若仍在槽内自动拦截，须先点【① 沿插入轨迹安全退槽】",
+    },
+    "return_workpiece_to_table_and_exit": {
+        "label": "② 沿原轨迹放回桌面（落桌后自动松爪撤出回基准位）",
+        "group": "quick",
+        "moves_robot": True,
+        "confirm_needed": True,
+        "cmd": [sys.executable, "scripts/return_workpiece_to_table.py", "--execute", "--allow-release", "--release-and-exit"],
+        "hint": "【严格两段第 2 步·仅限带件在槽外】C++17 单条平滑放回桌面 → 校核落座偏差 ≤5 mm 后自动松爪切空载 → 单条平滑 L 型退把并回双桌基准位；若仍在槽内自动拦截",
     },
     "return_workpiece_to_table_dry": {
         "label": "放回桌面轨迹预检",

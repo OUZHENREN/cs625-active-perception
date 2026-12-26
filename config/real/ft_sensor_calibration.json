@@ -3,15 +3,16 @@
   "method": "F_s = F0 + lambda*u,  u = R_bs^T*[0,0,-1];  M_s = M0 + r x (F_s - F0)",
   "units": "设备输出 N / N·m（不是手册写的 kg）；kg 仅由 N/9.80665 反算",
   "zero_force_n": [
-    0.05,
-    -70.51,
-    1.29
+    -5.01,
+    -39.81,
+    2.41
   ],
   "zero_torque_nm": [
-    -2.789,
-    0.022,
-    0.112
+    -2.041,
+    -0.105,
+    0.366
   ],
+  "mount_rz_deg": 0.0,
   "tool_mass_kg": 6.353,
   "tool_mass_config_kg": 6.409,
   "cog_m": [
@@ -96,6 +97,24 @@
     ],
     "verdict": "力/力矩符号在 0–70° 全部成立；CoG 反推误差约 1.1 mm",
     "caveat": "零点会缓慢漂移（约 40 min 内约 1.5 N）：每次实验前应重新偏移归零"
+  },
+  "zero_recalibration_20261226": {
+    "date": "2026-12-26",
+    "runs": [
+      "20261226_211442_real_load_efficient",
+      "20261226_213058_real_load_efficient",
+      "20261226_220951_real_load_efficient"
+    ],
+    "frames": 2205,
+    "distinct_free_air_poses": 7,
+    "zero_force_n_20261215": [0.05, -70.51, 1.29],
+    "zero_torque_nm_20261215": [-2.789, 0.022, 0.112],
+    "drift_force_n": [-5.06, 30.7, 1.12],
+    "drift_torque_nm": [0.748, -0.127, 0.254],
+    "post_update_force_rms_n": 0.947,
+    "post_update_moment_rms_nm": 0.059,
+    "post_update_empty_norm_range_n": [60.66, 63.26],
+    "note": "保留 2026-12-15 11 姿态标定质量 6.353 kg 与质心 [3.5, 1.7, 68.5] mm（与 12-26 7 姿态跨竖直到大倾角吻合 RMS 0.947 N / 0.059 N·m，轴向偏差 Rz=0.225°≈0°），仅校正 11 天零点漂移（Fy 漂移 +30.70 N），恢复空载 |F|≈62.3±1.6 N 物理真值与 90 N 空载门槛余量"
   },
   "practical_rule": "每次实验开始：先读 3 s 稳定值 → 点“偏移归零”；存盘 F0 仅作起点"
 }
