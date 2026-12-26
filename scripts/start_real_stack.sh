@@ -458,14 +458,15 @@ elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent
   setsid nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
     -p execute:=true \
     -p action_name:=/arm_controller/follow_joint_trajectory \
-    -p max_joint_speed_rad_s:=0.30 \
-    -p max_joint_accel_rad_s2:=0.60 \
+    -p max_joint_speed_rad_s:=0.20 \
+    -p max_joint_accel_rad_s2:=0.35 \
+    -p launch_hold_sec:=1.2 \
     < /dev/null > runtime/logs/persistent_executor.log 2>&1 &
   echo $! > runtime/persistent_executor.pid
   sleep 2
   if kill -0 "$(cat runtime/persistent_executor.pid)" 2>/dev/null; then
     EXEC_STATE="OK(pid $(cat runtime/persistent_executor.pid))"
-    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，vmax=0.30 / accel=0.60 / 125 Hz 看门狗）"
+    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，vmax=0.20 / accel=0.35 / launch_hold=1.2s / 125 Hz 看门狗）"
   else
     EXEC_STATE="启动失败"
     echo "[开工] 常驻 C++17 平滑执行器启动失败，见 runtime/logs/persistent_executor.log"

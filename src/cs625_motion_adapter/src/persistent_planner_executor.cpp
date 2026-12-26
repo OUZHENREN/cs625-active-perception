@@ -291,7 +291,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     declare_parameter<std::string>("tool_frame", "my_end_effector_link");
     declare_parameter<std::string>("action_name", "/arm_controller/follow_joint_trajectory");
     declare_parameter<double>("max_joint_speed_rad_s", 0.20);
-    declare_parameter<double>("max_joint_accel_rad_s2", 0.60);
+    declare_parameter<double>("max_joint_accel_rad_s2", 0.35);
+    declare_parameter<double>("launch_hold_sec", 1.2);
     declare_parameter<double>("abs_moment_hard_nm", 22.0);
     declare_parameter<double>("delta_moment_guard_nm", 10.0);
     declare_parameter<double>("delta_force_guard_n", 38.0);
@@ -304,7 +305,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     action_name_ = get_parameter("action_name").as_string();
     max_speed_ = std::clamp(get_parameter("max_joint_speed_rad_s").as_double(), 0.01, 0.70);
     limits_.default_joint_accel_rad_s2 =
-        std::clamp(get_parameter("max_joint_accel_rad_s2").as_double(), 0.15, 0.65);
+        std::clamp(get_parameter("max_joint_accel_rad_s2").as_double(), 0.12, 0.45);
+    launch_hold_sec_ = std::clamp(get_parameter("launch_hold_sec").as_double(), 0.0, 2.5);
     limits_.abs_moment_hard_nm = get_parameter("abs_moment_hard_nm").as_double();
     limits_.delta_moment_guard_nm = get_parameter("delta_moment_guard_nm").as_double();
     limits_.delta_force_guard_n = get_parameter("delta_force_guard_n").as_double();
@@ -394,8 +396,9 @@ class PersistentPlannerExecutor : public rclcpp::Node {
 
     RCLCPP_INFO(
         get_logger(),
-        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f)",
-        action_name_.c_str(), max_speed_, execute_ ? "true" : "false",
+        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, accel=%.2f, launch_hold=%.2fs, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f)",
+        action_name_.c_str(), max_speed_, limits_.default_joint_accel_rad_s2, launch_hold_sec_,
+        execute_ ? "true" : "false",
         limits_.abs_moment_hard_nm, limits_.delta_moment_guard_nm,
         limits_.delta_force_guard_n, limits_.wrist_effort_abs_limit);
   }
@@ -474,13 +477,13 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     if (js_ok && action_client_->action_server_is_ready()) {
       constexpr double kBrakeSec = 0.05;  // 50 ms dead stop
       FollowJT::Goal stop_goal;
-      stop_goal.trajectory.header.stamp = now();
+      stop_goal.trajectory.header.stamp.sec = 0;
+      stop_goal.trajectory.header.stamp.nanosec = 0;
       stop_goal.trajectory.joint_names.assign(kPlannerJoints.begin(), kPlannerJoints.end());
 
       trajectory_msgs::msg::JointTrajectoryPoint p0;
       p0.positions.assign(q_now.begin(), q_now.end());
       p0.velocities.assign(dq_now.begin(), dq_now.end());
-      p0.accelerations.assign(6, 0.0);
       p0.time_from_start.sec = 0;
       p0.time_from_start.nanosec = 0;
 
@@ -491,7 +494,6 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         p1.positions[j] = std::clamp(q_end, limits_.joint_min_rad[j], limits_.joint_max_rad[j]);
       }
       p1.velocities.assign(6, 0.0);
-      p1.accelerations.assign(6, 0.0);
       p1.time_from_start.sec = 0;
       p1.time_from_start.nanosec = static_cast<uint32_t>(kBrakeSec * 1e9);
 
@@ -616,6 +618,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     const double req_speed = detail::extract_double_field(payload, "speed_rad_s", max_speed_);
     const double req_accel = detail::extract_double_field(
         payload, "max_accel_rad_s2", limits_.default_joint_accel_rad_s2);
+    const double req_launch_hold = std::clamp(
+        detail::extract_double_field(payload, "launch_hold_sec", launch_hold_sec_), 0.0, 2.5);
     const double blend_r = detail::extract_double_field(payload, "blend_radius_rad", 0.06);
     const auto junction_radii = detail::extract_double_array(payload, "junction_blend_radii");
     const auto seg_speed_caps = detail::extract_double_array(payload, "segment_speed_caps");
@@ -689,12 +693,17 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       publish_exec_result(req_id, false, "FIRST_POINT_FAR", 0.0, 0, elapsed_ms(t0));
       return;
     }
+    // Anchor trajectory start cleanly to measured q_live so t=0..launch_hold matches actual arm state
+    if (start_diff > 1e-5) {
+      segments.front().insert(segments.front().begin(), q_live);
+    }
 
-    // 1+2. Hard speed clamp + smooth loaded accel ceiling (0.20 rad/s^2 prevents 16.26 kg err=-4!)
+    // 1+2. Hard speed clamp + smooth accel ceiling (carrying <= 0.20, unloaded <= 0.35 rad/s^2)
     const double max_allowed =
         carrying ? limits_.default_joint_speed_rad_s : limits_.hard_max_joint_speed_rad_s;
     const double speed_cap = std::clamp(req_speed, 0.01, max_allowed);
-    const double max_accel_allowed = carrying ? limits_.loaded_max_joint_accel_rad_s2 : 0.45;
+    const double max_accel_allowed =
+        carrying ? limits_.loaded_max_joint_accel_rad_s2 : limits_.default_joint_accel_rad_s2;
     const double accel_cap = std::clamp(req_accel, 0.12, max_accel_allowed);
     std::vector<RetimedPoint> retimed;
     if (!seg_speed_caps.empty() && segments.size() > 1) {
@@ -774,21 +783,45 @@ class PersistentPlannerExecutor : public rclcpp::Node {
       }
     }
 
-    // Build JointTrajectory with positions + velocities + accelerations
+    // Build JointTrajectory with:
+    //  1) Zero header.stamp (0, 0): starts cleanly upon arm_controller acceptance even after async
+    //     MoveIt collision checks (prevents past-timestamp jump / twitch!).
+    //  2) Stationary launch_hold (default 1.2 s, aligned with battle-tested execute_assembly_chunks.py):
+    //     absorbs Elite CS625's 1.0–1.5 s cold-start servo wake-up latency with zero tracking error
+    //     (fixes 2026-12-26 nbv:workpiece code=6 err=-4 at t=1.281 s!).
+    //  3) Positions + velocities only (empty accelerations): uses exact C1 cubic Hermite splines in
+    //     ros2_control joint_trajectory_controller without piecewise-constant qdd corner overshoot.
     auto jt = std::make_shared<trajectory_msgs::msg::JointTrajectory>();
-    jt->header.stamp = now();
+    jt->header.stamp.sec = 0;
+    jt->header.stamp.nanosec = 0;
     jt->joint_names.assign(kPlannerJoints.begin(), kPlannerJoints.end());
+    auto fill_stamp = [](double t_sec, builtin_interfaces::msg::Duration& d) {
+      const double clamped = std::max(0.0, t_sec);
+      const int32_t sec = static_cast<int32_t>(std::floor(clamped));
+      const uint32_t nsec = static_cast<uint32_t>(std::llround((clamped - static_cast<double>(sec)) * 1e9));
+      if (nsec >= 1000000000u) {
+        d.sec = sec + 1;
+        d.nanosec = 0u;
+      } else {
+        d.sec = sec;
+        d.nanosec = nsec;
+      }
+    };
+    if (req_launch_hold > 1e-6) {
+      trajectory_msgs::msg::JointTrajectoryPoint hold;
+      hold.positions.assign(q_live.begin(), q_live.end());
+      hold.velocities.assign(6, 0.0);
+      fill_stamp(0.0, hold.time_from_start);
+      jt->points.push_back(hold);
+    }
     for (const auto& p : retimed) {
       trajectory_msgs::msg::JointTrajectoryPoint jp;
       jp.positions.assign(p.q.begin(), p.q.end());
       jp.velocities.assign(p.qd.begin(), p.qd.end());
-      jp.accelerations.assign(p.qdd.begin(), p.qdd.end());
-      jp.time_from_start.sec = static_cast<int32_t>(p.time_s);
-      jp.time_from_start.nanosec =
-          static_cast<uint32_t>((p.time_s - static_cast<double>(jp.time_from_start.sec)) * 1e9);
+      fill_stamp(p.time_s + req_launch_hold, jp.time_from_start);
       jt->points.push_back(jp);
     }
-    const double dur_s = retimed.back().time_s;
+    const double dur_s = retimed.back().time_s + req_launch_hold;
 
     // Trap-C fix: support per-segment MoveIt collision validation (`skip_collision_from_seg`),
     // so multi-segment pre_grasp validates high transit with MoveIt and ONLY relaxes final handle entry.
@@ -923,15 +956,17 @@ class PersistentPlannerExecutor : public rclcpp::Node {
 
     FollowJT::Goal goal;
     goal.trajectory = jt;
+    goal.trajectory.header.stamp.sec = 0;
+    goal.trajectory.header.stamp.nanosec = 0;
     for (const auto& jn : jt.joint_names) {
       control_msgs::msg::JointTolerance gtol;
       gtol.name = jn;
-      gtol.position = 0.01;
+      gtol.position = 0.015;
       gtol.velocity = 0.08;
       goal.goal_tolerance.push_back(gtol);
       control_msgs::msg::JointTolerance ptol;
       ptol.name = jn;
-      ptol.position = carrying ? 0.22 : 0.15;
+      ptol.position = carrying ? 0.25 : 0.20;
       ptol.velocity = 1.0;
       goal.path_tolerance.push_back(ptol);
     }
@@ -1072,15 +1107,25 @@ class PersistentPlannerExecutor : public rclcpp::Node {
                                    double ms) {
     auto pts = quintic_retime(q0, q1, max_speed_, 0.02);
     trajectory_msgs::msg::JointTrajectory jt;
-    jt.header.stamp = now();
+    jt.header.stamp.sec = 0;
+    jt.header.stamp.nanosec = 0;
     jt.joint_names.assign(kPlannerJoints.begin(), kPlannerJoints.end());
+    if (launch_hold_sec_ > 1e-6) {
+      trajectory_msgs::msg::JointTrajectoryPoint hold;
+      hold.positions.assign(q0.begin(), q0.end());
+      hold.velocities.assign(6, 0.0);
+      hold.time_from_start.sec = 0;
+      hold.time_from_start.nanosec = 0;
+      jt.points.push_back(hold);
+    }
     for (const auto& p : pts) {
       trajectory_msgs::msg::JointTrajectoryPoint jp;
       jp.positions.assign(p.q.begin(), p.q.end());
       jp.velocities.assign(p.qd.begin(), p.qd.end());
-      jp.accelerations.assign(p.qdd.begin(), p.qdd.end());
-      jp.time_from_start.sec = static_cast<int32_t>(p.time_s);
-      jp.time_from_start.nanosec = static_cast<uint32_t>((p.time_s - jp.time_from_start.sec) * 1e9);
+      const double ts = p.time_s + launch_hold_sec_;
+      const int32_t sec = static_cast<int32_t>(std::floor(ts));
+      jp.time_from_start.sec = sec;
+      jp.time_from_start.nanosec = static_cast<uint32_t>(std::llround((ts - static_cast<double>(sec)) * 1e9));
       jt.points.push_back(jp);
     }
     traj_pub_->publish(jt);
@@ -1132,7 +1177,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   std::string group_;
   std::string tool_frame_;
   std::string action_name_;
-  double max_speed_ = 0.10;
+  double max_speed_ = 0.20;
+  double launch_hold_sec_ = 1.2;
 
   mutable std::mutex state_mtx_;
   bool has_js_ = false;

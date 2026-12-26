@@ -1594,6 +1594,10 @@ class Runner(Node):
             motion.start_state.joint_state = JointState(
                 name=list(JOINTS), position=[float(v) for v in start_positions])
             motion.start_state.is_diff = False
+        else:
+            # MoveIt 2 Jazzy contract: empty start_state MUST set is_diff=True to use current state
+            # (avoids 3x "[ERROR] Found empty JointState message" per plan in move_group logs).
+            motion.start_state.is_diff = True
         motion.goal_constraints.append(constraints)
         motion.num_planning_attempts = 6
         motion.allowed_planning_time = 5.0
@@ -2114,6 +2118,28 @@ class Runner(Node):
         except Exception:  # noqa: BLE001
             pass
 
+        # One-shot startup controller-memory alignment (mirrors execute_assembly_chunks.py Hard Gate 0):
+        # if manual drag left controller command memory stale, align zero-displacement before first C++ move.
+        if not getattr(self, "_cpp_cmd_synced", False):
+            _sync_script = REPO / "scripts" / "sync_command_position.py"
+            if _sync_script.exists():
+                try:
+                    _chk = subprocess.run(
+                        [sys.executable, str(_sync_script)],
+                        capture_output=True, text=True, timeout=60,
+                    )
+                    if _chk.returncode == 1:
+                        self.get_logger().warn("[C++17 首动前校准] 检测到控制器记忆与实测位置偏差，执行零位移对齐...")
+                        _fix = subprocess.run(
+                            [sys.executable, str(_sync_script), "--apply", "--hold-only"],
+                            capture_output=True, text=True, timeout=120,
+                        )
+                        if _fix.returncode != 0:
+                            return True, False, "COMMAND_POSITION_SYNC_FAILED: run rehang_after_manual.py"
+                except Exception as _sync_exc:  # noqa: BLE001
+                    self.get_logger().warn(f"[C++17 首动前校准跳过] {_sync_exc}")
+            self._cpp_cmd_synced = True
+
         eff_profile = safety_profile
         if not eff_profile:
             eff_profile = (
@@ -2210,7 +2236,8 @@ class Runner(Node):
                 "req_id": req_id,
                 "phase": phase,
                 "speed_rad_s": float(speed_rad_s),
-                "max_accel_rad_s2": float(min(max_accel_rad_s2, 0.20) if carrying else max_accel_rad_s2),
+                "max_accel_rad_s2": float(min(max_accel_rad_s2, 0.20) if carrying else min(max_accel_rad_s2, 0.35)),
+                "launch_hold_sec": 1.2,
                 "carrying": bool(carrying),
                 "safety_profile": str(eff_profile),
                 "contact_guard": bool(contact_guard),
