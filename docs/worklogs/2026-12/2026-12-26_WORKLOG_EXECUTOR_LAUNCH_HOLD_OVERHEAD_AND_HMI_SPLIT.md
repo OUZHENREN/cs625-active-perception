@@ -64,3 +64,28 @@
 4. **Slice D — 桌上 L 型逆退脱困、报错可读化与 3D 预演自动收口（`666bc61`）**：
    - 改动：`scripts/release_on_table_and_exit.py`、`cs625_hmi/task_catalog.py`、`cs625_hmi/sim_runtime.py`、`cs625_hmi/server.py`、`cs625_hmi/static/index.html`、`cs625_hmi/static/app.js`、`test/test_on_table_recovery_and_hmi_ux.py`。
    - 结论：新增桌上未离桌安全脱困脚本（槽内/悬空拒止 `REFUSED_NOT_ON_TABLE`，木桌落座区松爪 `≤242 mm` → 切空载卸附着 → `+tool_X +8.5 mm` 退把 → `+260 mm` 竖抬 → 回 `standby_dual_table`，输出 chunk 经真实 `execute_assembly_chunks.py` 解析验收）；控制台恢复区加入【⓪ 桌上未离桌脱困】并按三种工况分流提示；规划完立即同步校核 `PASS/BLOCK`、回放不阻塞左侧面板并在播完停留 `2.5 s`（`DONE_AUTO_RETURN`）后自动恢复实时数字孪生；失败报错优先读取 `phase_log_*.json` 真实 `phase: detail`。经 `1440×900` 真实浏览器逐按钮实点（仿真启停复位、真机模式走廊避障/采空桌背景/纯离线预演快错、带件急停恢复区 `#btnRecReleaseOnTable` 确认框及视觉页采背景），0 JS 报错、零裁切，全仓 `709 passed, 1 skipped`。
+
+## 21:14 阶段 7：晚间真机实测排障（`211442`–`220951`）与 4 切片离线整改（`508a94b` / `61181e3` / `d5c40da` / `a68e9f6`）
+
+- **晚间现场实测与深挖出的隐蔽缺陷**：晚间完成 5 轮真机试验（`20261226_211442` 感知 48.69 s 通过，`211951` / `213058` / `215007` / `220951` 完整跑通感知、抓取、高位搬运至 `pre_insert` 并切入柔顺插装），实证主流程整体可行，同时定位出 12-25 激进调参引入的插装延迟振荡（`B_xy=1400 < 2 K_env τ / π ≈ 2800 N·s/m`、`12-26` 新抓点未同步到 `pose_math.py:T_S_TCP` 引发 `+0.41°` 槽内斜卡）、`20–24 s` 冷启动子进程空耗、窗口 A 死分支（检查 `"workpiece"` 而非 `"workpiece_fine"`）与复用插槽缺窗口 B、放回桌面落桌卸重触发 C++17 `DROP_DETECTED` 写 60 s 急停冷却锁死后续松爪、HMI 50 Hz `/joint_states` 与 `self._lock` 互斥引发 `120–150 s` 抖动、顶置相机在 `carrying true→false` 后滞留 `IN-HAND FK`、Step ② 缺 `--allow-release` 可选放行，以及 KWR75 11 天零点漂移（`Fy` 漂移 `+30.70 N` 抬高空载 `|F|` 至 `67–71 N`）。
+- **离线 4 切片逐片实施与零模拟实测提交**（全程零真机运动，未 push）：
+  1. **Slice 1 — 抓点/`T_S_TCP` 解析对齐与 12-24 延迟稳定插装基线（`508a94b`）**：同步 `common.yaml:grasp_in_workpiece_frame`（`z=-0.096751 m`）与 C++17 `kCarriedWpPtsTcp`；`pose_math.py:T_S_TCP` 改为从 `common.yaml` 解析换算，消除槽内 `3.35 mm` 对角斜卡；恢复 `B_xyz=[3000,3000,1500]`、`-9.5°`、`entry_slot_x_offset_mm=0.0`、`in_slot_y_center_enabled=false`、`rim_search<=110 mm` 与稳态进给 `16/10/4.0 mm/s + 10 s straighten`；补齐 `ext_w` 修复、槽区 AABB `margin_z_m=0.015` 与 `pre-commit` `pyflakes` 未定义名静态检查。重编 `cs625_motion_adapter` + `test_admittance_cpp`（`FK_err=0.00875 mm`），全仓 `713 passed, 1 skipped`。
+  2. **Slice 2 — 消除冷启动/段间空耗、修通窗口 A/B 预规划与速度分层（`61181e3`）**：新增进程内 `< 0.35 s` `check_control_health_inproc`、`< 0.25 s` `apply_environment_collision_inproc`、进程内 125 Hz `run_real_with_summary(..., external_node=node)` 与异步 `experiment_recorder.py start`，常规运行省去重复冷启动 `ensure_robot_ready.py`；修通窗口 A（`workpiece_fine`）并在 `--reuse-slot-pose` 跳过插槽观测时立即触发窗口 B `pre_grasp` 预规划；单源 `resolve_real_phase_speed_rad_s` 落实空载感知默认 `0.30 rad/s`（所有者 2026-12-26 批准）、带件搬运硬锁 `≤ 0.20 rad/s`、手动低速调试档（`0.05/0.10/0.15`）全阶段严格服从。全仓 `728 passed, 1 skipped`。
+  3. **Slice 3 — C++17 `drop_guard_until_seg` 与单节点连续放回+退出链（`d5c40da`）**：`persistent_planner_executor.cpp` 新增 `drop_guard_until_seg`（空中段 0 保持 100% 125 Hz 坠件急停，末段 1 垂直着台卸重平缓解除坠件误报且不写 `/tmp/teaching_estop_marker.json`，关节/力/力矩护卫全开）；`cpp_smooth_client.py` 支持复用共享 ROS 2 节点；`return_workpiece_to_table.py` 收紧槽口退槽门槛 `25→15 mm` 并单节点进程内直调 `release_on_table_and_exit.execute_on_table_release_and_exit`；严格先闭合确认 `≤242 mm` → 等待进程内切空载 + 卸 MoveIt 附着与世界残留体双完成 → 恢复 `skip_collision_check=False` 执行单条 L 型平滑退把。重编 `cs625_motion_adapter`，真机编译二进制 DDS 测试验证着台不写急停标记、空中坠件立即中止（`16 passed`），全仓 `730 passed, 1 skipped`。
+  4. **Slice 4 — HMI 无锁孪生同步、顶置放件清零、KWR75 零点重校与 Step ② `--allow-release`（`a68e9f6`）**：`sim_runtime.py` 将 `sync_from_ros_joints` 改为微秒级 `_state_lock` 投递由渲染线程私有 `rdata` 消费，`verify_plan_file` 改用私有 `MjData` 零锁争用（50 Hz 并发压测中位 `< 1 ms`）；`overhead_usb_observer_node.cpp` 检测 `carrying` 下降沿（`true→false`）立即清除 `IN-HAND FK` 并重锁木桌工件（重编 `cs625_sensor_adapter` 并通过编译版二进制实测）；基于晚间 3 轮 2,205 帧 7 姿态跨竖直到大倾角实测数据（保留 12-15 标定质量 `6.353 kg` 与质心 `[3.5, 1.7, 68.5] mm`，轴向偏角 `Rz=0.225°≈0°`），校正 11 天零点漂移 `zero_force_n=[-5.01, -39.81, +2.41] N` / `zero_torque_nm=[-2.041, -0.105, +0.366] N·m`（7 姿态力残差 `0.947 N RMS`、力矩 `0.059 N·m RMS`，空载 `|F|` 回归 `60.66–63.26 N` 物理真值，并向 `ft_sensor_node.py` 预留可选 `mount_rz_deg`）；控制台新增默认不勾选的 `#chkStep2AllowRelease`、快捷双停机位按钮、恢复区换行排版及手动松爪 `/cs625/carrying_state=False` 广播。经 `1440×900` 真实浏览器逐按钮实点验收（0 JS 报错、零裁切），全仓 `734 passed, 1 skipped`。
+
+### 真机锚定整圈节拍对照表（实测 vs 4 切片后预估，2026-12-26）
+
+| 阶段 / 口径 | 整改前实测（复用插槽） | 整改前实测（不复用插槽） | 4 切片后预估（复用插槽） | 4 切片后预估（不复用插槽） | 主要变化来源 |
+|---|---:|---:|---:|---:|---|
+| 启动前空等（脚本+健康+录制） | 20–24 s | 20–24 s | **3–4 s** | **3–4 s** | 去掉冷启 `ensure_robot_ready`、异步录制、进程内四项健康（省 ~18 s） |
+| 工件粗/精观测 + NBV + 建模 | ~30 s | ~30 s | **~22–24 s** | **~22–24 s** | 感知默认 `0.30 rad/s` + 进程内环境体更新 + 窗口 A 修通 |
+| 插槽精测（`observe/measure:slot_fine`） | 0 s（跳过） | 26–30 s | **0 s（跳过）** | **~20–22 s** | 复用 60 min 内实测可省 ~20–22 s；不复用也受益于 `0.30 rad/s` |
+| 抓取 + 抬升 + 高位搬运至 `pre_insert` | ~43–45 s | ~43–45 s | **~30–32 s** | **~31–33 s** | 窗口 B 预规划命中 + 消除段间冷启动；**带件仍严守 `≤ 0.20 rad/s`** |
+| **到达 `pre_insert` 累计（阶段内）** | **~73–75 s** | **~102 s** | **~52–56 s** | **~73–78 s** | 到槽口前立省 ~20–26 s |
+| 125 Hz 导纳插装（444.6 mm）+ 转正 + 释放 | ~67–80 s（含延迟震荡+冷启动） | ~67–80 s | **~64–70 s**（含 53 s 稳态插装+10 s 转正） | **~64–70 s** | 省去 4–5 s 导纳冷启动；恢复 12-24 稳态 `16/10/4 mm/s + 10 s` 防震荡 |
+| **阶段总计（`phases.json` 口径）** | **~140–155 s** | **~168–185 s** | **~116–126 s** | **~137–148 s** | — |
+| **挂钟总耗时（点击→落座完成）** | **~160–180 s** | **~190–210 s** | **~120–130 s** | **~140–152 s** | 较晚间实测整圈立省 **~45–58 s** |
+
+- **为何早先理论估算提到约 `60 s`、当前安全基线落在 `120–130 s`**：拆开共差约 `60 s`：① 稳态防延迟震荡的保守插装（`16/10/4 mm/s + 10 s straighten ≈ 53 s`）比早先激进目标（`~24 s`）多留 **+26–30 s** 安全裕度；② 带件搬运当前严格锁在 **`≤ 0.20 rad/s`**（相比后续理论 `0.35–0.50 rad/s` 多用 **+20–24 s**）；③ 实机腕部相机曝光/点云同步与夹爪物理动作固定 **+7 s**；④ 启动准备 **+3–4 s**。
+- **后续提速约定（所有者 2026-12-26 明确）**：当前阶段严禁提前把带件搬运速度上调至 `0.35–0.50 rad/s`，先在 `≤ 0.20 rad/s` + 稳态插装基线下跑通多轮真机完整落座；待后续上机稳定验收后，再逐级评审是否放开提速档位。
