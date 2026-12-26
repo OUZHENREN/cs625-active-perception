@@ -1,6 +1,6 @@
 # 工作日志：Web 控制台仿真/真机分流大修、真机同构 3D 预演与全量安全重构提交收口
 
-> 类型：WORKLOG｜日期：2026-12-25｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`）｜硬件：全离线审查、修复、真实浏览器逐按钮点击验收与规范本地提交（零真机动作，顶置 USB 保持 `DISABLED`）。
+> 类型：WORKLOG｜日期：2026-12-25（含跨夜至 2026-12-26 01:21 收口）｜工作区：`/home/oy/projects/cs625-active-perception`（分支 `main`，终点提交 `e1258dc`）｜硬件：早午（11:10–14:38）与晚间整改/深夜（19:00–01:21）为全离线重构、仿真、C++17 实拍数据集验收与浏览器真点测试（零真机运动，顶置 USB 保持 `DISABLED`）；18:02–18:12 有 1 轮短暂真机实测并留存 4 组归档（`180255 / 180525 / 181018 / 181223`）。
 
 ## 11:10 阶段 1：Web 控制台按钮实测暴露缺陷与 6 项底层隐患排查
 
@@ -70,4 +70,35 @@
 - **Slice 4（`3577cf9`）槽内偏 Y 居中微调与 423 参 `C_RL_v6` 24 核重训**：`common.yaml` 降 `B_y: 3200→1400`；Python 与 C++17 同步落地中段 `[140,360) mm` 偏 Y 居中（`0.5 mm/步, ±2.0 mm` 上限，含防双推 `|Fy|≤9 N` 与防滚转串扰 `|Mx|≤2.2 N·m` 闸）+ `STRAIGHTEN` 解冻 Y 与紧化 `back_wall_flush`（`≤1.2°`）；升级 X/Y 解耦 7 输出 `C_RL_v6`（423 参），24 核 3 种子重训并归档 `docs/evidence/thesis_mujoco_benchmarks_20261225/`：
   - 6 组独立配对 CRN 基准（`180` 次试跑）总通过 **`177/180 (98.3%)`**，全部 6 组平均腕力矩 `M_raw` 均低于 `B_v6`（`13.01 / 14.15 / 15.08 / 12.81 / 13.73 / 13.86 N·m`），新增 `eccentric_y_binding_n30`（1.3–1.8 mm 侧隙 + 高摩擦 + 真机滞后）`30/30` 且 `My` 较旧锁 Y 版下降 `12.3%`（`3.82 → 3.35 N·m`）；
   - `±8 mm / ±2.5° + 220 ms` 极限压力 `N=30` 达 **`24/30 (80.0%)` vs `B_v6 18/30 (60.0%)`**（`±8 mm Y-Rim 10/10`、`±2.5° Roll 9/10`）；编译版 `test_admittance_cpp --eval-json` 与 Python 实测最大偏差 **`2.895×10⁻¹¹`**。
-- **Slice 5（收口终验）今晚真机场景 6 闸端到端预演**：新增 `scripts/rehearse_real_scene_e2e.py` 直接消费 `180542 / 180554` 实拍数据集与 `overhead_sync.jpg`，`21.83 s` 全通过 6 项无 mock 实测并生成 6 张实景核验图（`docs/evidence/rehearsal_20261225/`，全部目视复核通过），清理 `/tmp` 临时文件并通过全量 `pytest` / `check_docs.py` / `contract_checks.py` 本地提交。
+- **Slice 5（`d17a593`，收口终验）今晚真机场景 6 闸端到端预演**：新增 `scripts/rehearse_real_scene_e2e.py` 直接消费 `180542 / 180554` 实拍数据集与 `overhead_sync.jpg`，`21.83 s` 全通过 6 项无 mock 实测并生成 6 张实景核验图（`docs/evidence/rehearsal_20261225/`，全部目视复核通过），清理 `/tmp` 临时文件并通过全量 `pytest` / `check_docs.py` / `contract_checks.py` 本地提交。
+
+## 23:08 阶段 9：上机前 3 处安全隐患清零（`280f78c`，全离线零真机运动）
+
+- **改动文件**：`scripts/apply_real_cell_scene.py`、`scripts/pipeline/insertion_and_unload.py`、`scripts/pipeline/moveit_prefetch.py`、`cs625_hmi/sim_runtime.py`、`test/test_safety_audit_fixes.py`、`test/test_slice3_hmi_alignment_and_park.py`。
+- **核心修复**：
+  1. `apply_real_cell_scene.py` 向 MoveIt 规划场景正式发布底座 `8.5 cm` 银色配重块静态碰撞盒（`z_max=0.085 m`），消除 MoveIt 规划与 MuJoCo/C++17 碰撞体口径差；
+  2. `insertion_and_unload.py` 与 Window D 并行预规划（`moveit_prefetch.py`）在 `withdraw` 拔爪前统一加入 `+10 mm tool_X` 脱把退让，确保电机保护座撤爪零擦碰且预规划签名 1:1 对齐；
+  3. `cs625_hmi/sim_runtime.py` 修复 `withdraw` 3D 预演对已松爪脱离的插槽工件误报 `BLOCK` 的假碰撞；
+  4. 新增回归单测并全绿提交 `280f78c`。
+
+## 00:12 阶段 10（跨夜归属 2026-12-25）：C++17 6-DOF 亚毫米感知压进 `< 250 ms`、顶置双流录制与 W52 结转（`080f196`，全离线零真机运动）
+
+- **改动文件**：`src/cs625_target_perception/include/cs625_target_perception/fast_cad_icp.hpp`、`src/cs625_target_perception/src/fast_cad_icp_capi.cpp`、`scripts/perception_6dof.py`、`scripts/coarse_pose.py`、`scripts/experiment_recorder.py`、`scripts/archive_experiment.py`、`docs/TODO.md`、`docs/todos/2026-W51_2026-12-14_2026-12-20.md`、`docs/evidence/rehearsal_20261225/*`、`test/test_perception_250ms_and_overhead_recorder.py`。
+- **核心改造与实测数据**：
+  1. **C++17 亚毫米感知 `< 250 ms` 重构**：在 `fast_cad_icp.hpp` / `fast_cad_icp_capi.cpp` 引入 OpenMP 多线程并行、表面可见性预筛与先验快路径；实拍 `WP_180542` 冷启动 **`234.6 ms`**（先验快路径 **`141.8 ms`**，端到端预演 `242.6 ms`）、`RMSE 1.17 mm`（平壁中值 `0.45 mm`、`Edge 2.87 px`）；`SLOT_180554` 冷启动 **`154.2 ms`**（先验快路径 **`117.6 ms`**，端到端预演 `158.2 ms`）、`RMSE 1.00 mm`（`Edge 2.87 px`）；12-21～25 全量 72 组实拍批测均耗 `WP 225.3 ms / 1.18 mm`、`Slot 145.3 ms / 0.71 mm` 零精度回退；
+  2. **顶置 USB 双流压缩录制归档**：`experiment_recorder.py` 与 `archive_experiment.py` 接入 `/overhead_usb/image_raw/compressed` + `/overhead_usb/image_overlay/compressed` 双流实时落盘归档，为后续真机实验留存完整顶置证据；
+  3. **验收与台账结转**：重跑 `scripts/rehearse_real_scene_e2e.py`（`18.8 s` 6/6 PASS，更新 `docs/evidence/rehearsal_20261225/rehearsal_report.json` 与 4 张核验图），全量 `pytest`（`686 passed, 1 skipped`）、`check_docs.py`、`contract_checks.py` 全绿；`docs/TODO.md` 按周结转归档 W51（`2026-12-14 ~ 12-20`）至 `docs/todos/2026-W51_2026-12-14_2026-12-20.md`。
+
+## 01:21 阶段 11（跨夜归属 2026-12-25）：L 型防擦碰入把统一与顶置 C++17 实拍看图三连修（`e1258dc`，全离线零真机运动）
+
+- **改动文件**：`config/tasks/common.yaml`、`scripts/pipeline/grasp_and_transit.py`、`scripts/pipeline/moveit_prefetch.py`、`scripts/run_pick_and_place.py`、`sim_mujoco/run_full_pipeline_demo.py`、`src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp`、`test/test_carry_trace_and_safety_real_parser.py`、`docs/TODO.md`。
+- **L 型防擦碰入把统一（保持手校 `grasp_in_workpiece_frame` 不变）**：
+  - 在 `common.yaml` 新增单源参数 `grasp_final_backoff_tool_x_m: 0.0015`、`grasp_slide_velocity: 0.025`；`grasp_and_transit.py` 抽出唯一权威函数 `compute_l_shaped_grasp_waypoints()`，供真机执行、`plan_only=True` 3D 预演、Window B 并行预规划与 MuJoCo 仿真 1:1 共用；
+  - 轨迹改为：高位安全口（`Z ≥ 0.625 m`）→ `pre_l`（`+10 mm tool_X, 0 mm tool_Y, -150 mm tool_Z`，消除旧斜插 `-2.08 mm` 横漂）→ 纯竖降落底（`0.045 rad/s`，全程电机罩间隙 `≥ +7.0 mm`）→ 水平滑入终抓位（`+1.5 mm tool_X, 0.025 m/s`）；在 12-25 实拍位姿 `180542` 上经 MuJoCo `mj_geomDistance` 实测，电机罩最小间隙从旧斜插 `+0.85 mm` 增至 **`+2.35 mm`**、挡肩 **`+2.81 mm`**，新增单测 `test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542` 覆盖。
+- **顶置 USB C++17 实拍直接看图发现并当场修复 3 处真实缺陷**：
+  - 直接驱动编译版 `install/cs625_sensor_adapter/lib/cs625_sensor_adapter/overhead_usb_observer_node` 通过本地 MJPEG 推流跑 12-24 实拍帧（`overhead_slot_sync.jpg` / `overhead_sync.jpg` / `overhead_empty_bg.png`）并目视核查 `/overhead_usb/image_overlay/compressed` 输出，发现并立即修复 3 处问题：
+    1. 12-24 遗留冷启动绿偏空背景（木桌均值 `B=23.0, G=147.9, R=66.9`）导致 3 通道灰世界增益在 `2.2×` 处饱和爆炸——新增 `bg_cast_ratio > 1.80` 判据，自动切入曝光正常的主导通道做 ROI 亮度匹配差分并在 HUD 顶栏追加 `BG_TINT` 提醒重采干净背景；
+    2. 实测反投影配重块顶沿（`Z=0.085 m`）达 `Y=0.487 m` 露出原排除框（`Y=0.43 m`）——将 `counterweight_poly_uv_` 修正为 `X∈[-0.15,0.32], Y∈[0.08,0.495], Z∈[0,0.095]`，同时收紧插槽桌台面 WB ROI 与木桌合法中心 `X ≤ 1.38 m`；
+    3. 候选轮廓按面积降序第 1 个过阈即 `break` 的贪心截断——改为评估前 5 个轮廓全部得分（`iou - 0.055 * min(edge_px, 15)`）后锁定最优解。
+  - 重编 `cs625_sensor_adapter` 复测：`overhead_slot_sync.jpg` 即使叠加旧绿偏背景也精准锁定木桌银色工件（`WP [747, 811] mm, -0°`，`IoU 78.1%`，边缘残差由 **`13.7 px → 2.2 px`**）；空桌绿偏图保持 **0 误锁 / 0 走廊误报**。
+- **全量验收与次日上机前两项提醒**：执行 `python3 scripts/check_docs.py`、`python3 test/contract_checks.py` 与 `pre-commit` 全量 `pytest test/ -q`（**`687 passed, 1 skipped`**）后本地提交 `e1258dc`（未 push）；在 `docs/TODO.md` 置顶记入下次独立真机短对话开场两项确认：① 停 `standby_dual_table` 清空木桌通电 1 s 后点击「采集空背景」替换绿偏 `overhead_empty_bg.png`；② 首次 L 型入把现场肉眼核对左右夹指相对扶手内壁对称性，再决定是否微调 `±1 mm`。
