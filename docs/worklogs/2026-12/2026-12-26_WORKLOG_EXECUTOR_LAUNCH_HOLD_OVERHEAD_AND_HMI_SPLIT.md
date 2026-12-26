@@ -47,3 +47,20 @@
   - `scripts/ft_sensor_node.py` 在串口与 Windows COM7 两种数据源均接入 `SessionTareState`（最近 10 帧均值会话归零），新增发布 `/ft_sensor/wrench_compensated`（RELIABLE depth 50，兼容 `SensorDataQoS` 与 RELIABLE 订阅端）与 `/ft_sensor/tare`（`std_srvs/srv/Trigger`）；**严格保持 `/ft_sensor/wrench` 原样物理重力输出**，确保 C++17 `DROP_DETECTED >= 120 N` 与控制台带件迟滞检测不受归零影响；
   - `scripts/experiment_recorder.py` 在 `cmd_stop --result-code` 时同步写回 `result`（`ok`/`failed`）、`status`（`OK`/`FAIL`）并就地修正 `summary.md` 结果行，`render_summary()` 同步增加非零结果码防御归一；更正 `docs/evidence/experiment_index.md` 中 `20261226_152058_real_load_efficient` 状态为 `failed`。
 - **实测验收**：`scripts/ft_sensor_node.py --self-test` 通过，新增 `test/test_ft_tare_and_recorder_status.py` 通过真实 ROS 2 `Trigger` 服务调用与 `SensorDataQoS` 订阅验证（归零后 `/ft_sensor/wrench` 保留 `-47.8 N` 物理重力，`/ft_sensor/wrench_compensated` 精准输出 `+15.0 N` 净接触力；录制器失败运行 `run.json` 与 `summary.md` 一致输出 `failed / 结果码 1`），相关测试 `33 passed in 0.78s`。
+
+## 16:48 阶段 6：16:12 / 16:15 真机归档 4 切片离线整改与逐片验收（`0b57ffb` / `21701e7` / `332bb75` / `666bc61`）
+
+针对 16:12–16:16 两轮真机联调（`20261226_161205_real_load_efficient` 感知段 `52.42 s` 全绿、`20261226_161528_real_load_efficient` 抓取段暴露 9 项缺陷），全程离线完成 4 个独立可回滚切片并经 `pre-commit` 全仓测试与浏览器真点验收：
+
+1. **Slice A — STL 双扶手严格对称抓点与微调工具（`0b57ffb`）**：
+   - 改动：`config/tasks/common.yaml`、`src/cs625_motion_adapter/include/cs625_motion_adapter/admittance_math.hpp`、`sim_mujoco/gate0_grasp_spike.py`、`scripts/calibrate_grasp_trim.py`、`test/test_stl_grasp_symmetry_and_trim.py`。
+   - 结论：将 `grasp_in_workpiece_frame` 由 `2026-11-24` 偏左旧示教快照（+Y_tcp 左指干涉 `-0.127 mm`）切换为 `弹仓_装配导出.STL` 严格对称中心 `[-208.500, +12.464, -99.000] mm` 与正交零倾角 `[0, 0, -0.707107, 0.707107]`（`source: cad_stl_handle_symmetry_20261226`），同步重算 `grasp` / `pre_grasp` / `grasp_q` / `joints_deg_at_verification` 与 C++17 `kCarriedWpPtsTcp`（严格 Y 对称 `±0.2280 m`）。实测左右间隙恢复 `2.000 / 2.000 mm`（不对称度 `0.000 mm`），重编 `cs625_motion_adapter` + `test_admittance_cpp` + MuJoCo 进槽 0 初始接触，全仓 `700 passed`。
+2. **Slice B — 顶置 USB `BG_TINT` 禁障、臂遮挡冻结与在爪 FK 投影（`21701e7`）**：
+   - 改动：`src/cs625_sensor_adapter/src/overhead_usb_observer_node.cpp`、`scripts/pipeline/grasp_and_transit.py`、`cs625_hmi/ros_bridge.py`、`cs625_hmi/server.py`、`cs625_hmi/static/index.html`、`cs625_hmi/static/app.js`、`test/test_overhead_live_frames_cpp.py`。
+   - 结论：`bg_tinted==true` 或 `!enable_corridor_obstacle` 时硬静音走廊障碍并显示 `BG_TINT · OBS_MUTED`；缩窄纯空中走廊 ROI 并扣除铝桌前沿/桌缝带 + 3 帧 `≤80 mm` 防抖；机械臂遮挡木桌时保持 `HOLD [ARM_OCCL]` 不掉锁；收到在爪事件切换 `IN-HAND FK` 实时投影 465 mm 工件轮廓并算 `in_hand_edge_px`；`grasp_and_transit.py` 双保险检查 `bg_tinted`，控制台补齐【采空桌背景】与【走廊避障】开关。重编 `cs625_sensor_adapter` 并经编译版 C++17 二进制实测（`7 passed`），全仓 `702 passed`。
+3. **Slice C — KWR75 姿态随动实时重力补偿、`< 1 ms` 进程内同步与 `9/5` 续跑修复（`332bb75`）**：
+   - 改动：`scripts/ft_sensor_node.py`、`scripts/run_pick_and_place.py`、`scripts/run_task.py`、`test/test_ft_gravity_comp_and_fast_sync.py`。
+   - 结论：`ft_sensor_node.py` 双模式接入单源 `cs625_fk(q)` 实时重力补偿（空载 `6.353 kg` / 带件 `16.203 kg` + 组合质心）及 `/ft_sensor/set_carrying`，`/ft_sensor/tare` 对重力补偿后近 10 帧残差归零，`/ft_sensor/wrench` 保持原样物理重力；`run_pick_and_place.py` 用进程内 `< 1 ms` `fast_check_command_position_sync()` 取代 `12.67 s` 子进程并消去 `grip` 冗余状态查询；`run_task.py` 修复局部 `--phases` 的 `9/5` 续跑总数。ROS 2 真实链路验证大角度转腕补偿误差 `< 0.05 N`，全仓 `705 passed`。
+4. **Slice D — 桌上 L 型逆退脱困、报错可读化与 3D 预演自动收口（`666bc61`）**：
+   - 改动：`scripts/release_on_table_and_exit.py`、`cs625_hmi/task_catalog.py`、`cs625_hmi/sim_runtime.py`、`cs625_hmi/server.py`、`cs625_hmi/static/index.html`、`cs625_hmi/static/app.js`、`test/test_on_table_recovery_and_hmi_ux.py`。
+   - 结论：新增桌上未离桌安全脱困脚本（槽内/悬空拒止 `REFUSED_NOT_ON_TABLE`，木桌落座区松爪 `≤242 mm` → 切空载卸附着 → `+tool_X +8.5 mm` 退把 → `+260 mm` 竖抬 → 回 `standby_dual_table`，输出 chunk 经真实 `execute_assembly_chunks.py` 解析验收）；控制台恢复区加入【⓪ 桌上未离桌脱困】并按三种工况分流提示；规划完立即同步校核 `PASS/BLOCK`、回放不阻塞左侧面板并在播完停留 `2.5 s`（`DONE_AUTO_RETURN`）后自动恢复实时数字孪生；失败报错优先读取 `phase_log_*.json` 真实 `phase: detail`。经 `1440×900` 真实浏览器逐按钮实点（仿真启停复位、真机模式走廊避障/采空桌背景/纯离线预演快错、带件急停恢复区 `#btnRecReleaseOnTable` 确认框及视觉页采背景），0 JS 报错、零裁切，全仓 `709 passed, 1 skipped`。
