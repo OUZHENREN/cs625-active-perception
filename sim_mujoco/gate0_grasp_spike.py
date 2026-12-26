@@ -295,7 +295,8 @@ def verify_arm_fk_matches_ros() -> dict[str, float | bool]:
     model = spec.compile()
     data = mujoco.MjData(model)
 
-    q_deg = common["grasp_in_workpiece_frame"]["joints_deg_at_verification"]
+    giw = common["grasp_in_workpiece_frame"]
+    q_deg = giw["joints_deg_at_verification"]
     for jname, deg in zip(ARM_JOINT_NAMES, q_deg):
         adr = model.joint(jname).qposadr[0]
         data.qpos[adr] = math.radians(float(deg))
@@ -305,18 +306,19 @@ def verify_arm_fk_matches_ros() -> dict[str, float | bool]:
     tcp_pos = data.site_xpos[tcp_sid].copy()
     tcp_mat = data.site_xmat[tcp_sid].reshape(3, 3).copy()
 
-    # Note: joints_deg_at_verification was recorded on 2026-11-24 BEFORE the 2026-12-05 KWR75 upgrade
-    # added +22.5 mm along flange +Z (old TCP Z=77.0 mm -> new TCP Z=99.5 mm).
-    # Verify exact match by shifting tcp_site back -22.5 mm along tool +Z to the 11-24 TCP plane!
-    pre_kwr_tcp_pos = tcp_pos - tcp_mat @ np.array([0.0, 0.0, 0.0225])
+    # Legacy 2026-11-24 snapshots preceded the 2026-12-05 KWR75 upgrade (+22.5 mm along flange +Z).
+    # Current 2026-12-26 STL-symmetry authority is directly in the 2026-12-05 TCP frame (no shift).
+    recorded_at = str(giw.get("recorded_at", ""))
+    is_legacy_pre_kwr = recorded_at.startswith("2026-11-") and not str(giw.get("source", "")).startswith("cad_stl")
+    eval_tcp_pos = (tcp_pos - tcp_mat @ np.array([0.0, 0.0, 0.0225])) if is_legacy_pre_kwr else tcp_pos
     ref_pos = np.array(common["grasp"], dtype=float)
     ref_mat = R.from_quat(common["grasp_q"]).as_matrix()
 
-    pos_err_mm = float(np.linalg.norm(pre_kwr_tcp_pos - ref_pos) * 1000.0)
+    pos_err_mm = float(np.linalg.norm(eval_tcp_pos - ref_pos) * 1000.0)
     rot_err_deg = float(np.degrees(R.from_matrix(ref_mat.T @ tcp_mat).magnitude()))
     return {
         "mj_tcp_20261205_xyz": [round(float(v), 6) for v in tcp_pos],
-        "mj_tcp_20261124_equiv_xyz": [round(float(v), 6) for v in pre_kwr_tcp_pos],
+        "mj_tcp_eval_xyz": [round(float(v), 6) for v in eval_tcp_pos],
         "ref_tcp_xyz": [round(float(v), 6) for v in ref_pos],
         "pos_err_mm": round(pos_err_mm, 3),
         "rot_err_deg": round(rot_err_deg, 3),
