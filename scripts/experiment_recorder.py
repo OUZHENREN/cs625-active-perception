@@ -501,7 +501,11 @@ def render_summary(run: dict, stats: dict, phases: list[dict],
     lines.append(f"- 运行模式 mode：`{run.get('mode')}`")
     lines.append(f"- 采样频率：{run.get('params', {}).get('rate_hz')} Hz，"
                  f"图像：{'开启' if run.get('params', {}).get('images') else '关闭'}")
-    lines.append(f"- 结果：`{run.get('result')}`（结果码 {run.get('result_code')}）")
+    rc_display = run.get("result_code")
+    res_display = run.get("result")
+    if rc_display is not None and int(rc_display) != 0 and res_display in (None, "", "ok", "OK"):
+        res_display = "failed"
+    lines.append(f"- 结果：`{res_display}`（结果码 {rc_display}）")
     commit = run.get("git_commit") or "未知"
     dirty = run.get("git_dirty")
     lines.append(f"- git commit：`{commit}`"
@@ -1771,6 +1775,7 @@ def cmd_stop(args) -> int:
         rc_val = int(args.result_code)
         run_json["result_code"] = rc_val
         run_json["status"] = "OK" if rc_val == 0 else "FAIL"
+        run_json["result"] = "ok" if rc_val == 0 else "failed"
         try:
             run_json_path.write_text(
                 json.dumps(run_json, indent=2, ensure_ascii=False) + "\n",
@@ -1778,6 +1783,18 @@ def cmd_stop(args) -> int:
             )
         except OSError:
             pass
+        summary_path = run_dir / "summary.md"
+        if summary_path.exists():
+            try:
+                old_summary = summary_path.read_text(encoding="utf-8")
+                new_line = f"- 结果：`{run_json['result']}`（结果码 {rc_val}）"
+                updated_summary = re.sub(
+                    r"^- 结果：.*$", new_line, old_summary, count=1, flags=re.MULTILINE,
+                )
+                if updated_summary != old_summary:
+                    summary_path.write_text(updated_summary, encoding="utf-8")
+            except OSError:
+                pass
     print(f"[experiment_recorder] stopped id={run_dir.name} exit_code={code} "
           f"result_code={run_json.get('result_code')} "
           f"rows={run_json.get('rows')} images={run_json.get('images')}")

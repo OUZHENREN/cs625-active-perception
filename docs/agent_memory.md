@@ -8,7 +8,7 @@
   规则和数值；每个数字都能在原文件对应小节里查到。
 - 需要看某条旧结论的完整上下文、事故经过或旧口径写法时，按小节编号去 history 里查，
   原编号与标题保持不变。
-最后更新：2026-12-25
+最后更新：2026-12-26
 
 
 ## 夹爪跨距口径（所有者 2026-12-19 定案）
@@ -274,3 +274,5 @@
 历史条目（§10–§62 等一次性调试记录）见 docs/agent_memory_history.md
 
 **2026-12-25 晚间至跨夜全栈安全与算法升级现行口径**：① 永久默认 `0.20 rad/s`（保留显式 `--allow-fast-unloaded` / 手动 `0.30` 空载档，带件 C++17 速度 `≤0.20 rad/s` / 加速度 `≤0.20 rad/s²`），C++17 接入完整 `465 mm` 携带工件包络、MoveIt 同步发布 `8.5 cm` 配重块、高位走廊 `[0.76,0.48,0.90]`、L 型防擦碰入把（`+10 mm` 竖降→`+1.5 mm` 滑入，电机罩间隙 `+2.35 mm`）与 `+10 mm` 拔爪退让，`carry_trace` 重试防瞬移截断 + 触桌即止（杜绝二次抬升）；② 腕部 C++17 亚毫米 `obs→vis_CAD` 解析法线 ICP 已压进 `< 250 ms`（冷启动 WP `234.6 ms / 1.17 mm`、Slot `154.2 ms / 1.00 mm`，先验快路径 `141.8 / 117.6 ms`），顶置 C++17 含三桌 3D ROI + 8.5 cm 配重顶沿（`Y≤0.495 m`）排除 + 严重绿偏背景主导通道降级（`BG_TINT` 提示、实拍 `Edge 2.2 px`、空桌 0 误锁/0 误报）并接入双流压缩录制归档；③ 仿真/真机全对齐（`0.20 rad/s` 默认 + 三步真机工作台「① 感知并预演 → ② PASS 解锁执行 → ③ 全流程直跑」 + 15 cm 白色海绵托盘停机位 `[78,-116,-117,-37,90,78]°` + 进程内秒级负载切换 + 腕部 `RELIABLE` QoS）；④ 槽内偏 Y 挤阻双机制（中段 `[140,360) mm` 0.5 mm/步 `±2.0 mm` 居中 + `STRAIGHTEN` 解冻 Y + `B_y=1400`）与 423 参 X/Y 解耦无源 `C_RL_v6`（6 组 180 试 `177/180` 全套降 `M_raw`，C++17 推理误差 `2.9e-11`）。
+
+**2026-12-26 真机联调 4 切片现行口径（`c628113 / 4042f0a / 9c6c5f5` + Slice 4）**：① C++17 执行器（`persistent_planner_executor.cpp`）统一切入 `launch_hold_sec=1.2 s` 静止锚点、`header.stamp=(0,0)`、纯 `positions+velocities`（空 `accelerations`）、`max_joint_accel_rad_s2=0.35` 与 `path_tolerance=0.20/0.25 rad`，首动前单次校核 `sync_command_position.py` 并修复 MoveIt `start_state.is_diff=True`；② 顶置 USB（`overhead_usb_observer_node.cpp`）恢复 `AUTO_WB=1`、默认 `upright / 30 fps`、收紧有效工件区 `Y∈[0.42,1.16] m`（桌区多边形 `Y≤1.24 m` 剔除后窗帘）、`IoU≥0.48 && Edge≤4.5 px` 连续 3 帧锁定 + 4 帧迟滞失锁，运行时背景仅存 `runtime/overhead_empty_bg.png`（不污染 git 跟踪文件）；③ Web 控制台移除真机顶栏歧义开关，直出「纯离线 3D 预演 `[不动真机]` / ① 动臂拍照并预演 `[仅拍照]` / ② 确认执行抓插 `[动臂抓插]`」并折叠手动阶段表至 `#rosAdvancedPhases`；④ `ft_sensor_node.py` 双数据源补齐 `/ft_sensor/wrench_compensated` + `/ft_sensor/tare`（最近 10 帧均值仅作用于补偿话题，`/ft_sensor/wrench` 永久保持原样物理重力）；`experiment_recorder.py` `cmd_stop` 同步更新 `result` 与 `summary.md`。

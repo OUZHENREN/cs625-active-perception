@@ -46,11 +46,13 @@ WSL 侧接线（Windows 的 COM3 不能被 WSL 直接打开）
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 import math
 import pathlib
 import struct
 import sys
+import threading
 import time
 
 sys.stdout.reconfigure(line_buffering=True)
@@ -133,6 +135,101 @@ class FrameParser:
 
 ZERO_FILE = REPO / "config" / "real" / "ft_sensor_calibration.json"
 STREAM_PS = r"C:\Users\Public\kwr75_stream.ps1"
+
+
+class SessionTareState:
+    """Thread-safe session tare for /ft_sensor/wrench_compensated ONLY.
+
+    CRITICAL CONTRACT:
+      - `/ft_sensor/wrench` MUST remain untouched physical wrench (`raw - calibrated_zero`)
+        so downstream safety guards (`DROP_DETECTED >= 120 N` in C++17 executor and
+        gravity-based carrying hysteresis in `cs625_hmi/ros_bridge.py`) stay accurate.
+      - `/ft_sensor/tare` averages the latest up to `window` physical frames and subtracts
+        that offset exclusively from `/ft_sensor/wrench_compensated`.
+    """
+
+    def __init__(self, window: int = 10) -> None:
+        self._lock = threading.Lock()
+        self._buf: deque[list[float]] = deque(maxlen=max(1, int(window)))
+        self._offset: list[float] = [0.0] * 6
+        self._tared: bool = False
+
+    def record(self, wrench6: list[float] | tuple[float, ...]) -> None:
+        vals = [float(v) for v in wrench6[:6]]
+        with self._lock:
+            self._buf.append(vals)
+
+    def tare(self) -> tuple[bool, str]:
+        with self._lock:
+            n = len(self._buf)
+            if n == 0:
+                return False, "尚未收到 KWR75 有效数据帧，无法执行会话归零"
+            mean = [sum(sample[i] for sample in self._buf) / float(n) for i in range(6)]
+            self._offset = mean
+            self._tared = True
+        return (
+            True,
+            f"KWR75 会话归零完成（近 {n} 帧均值 F=[{mean[0]:+.2f},{mean[1]:+.2f},{mean[2]:+.2f}] N, "
+            f"M=[{mean[3]:+.3f},{mean[4]:+.3f},{mean[5]:+.3f}] N·m；仅作用于 /ft_sensor/wrench_compensated）",
+        )
+
+    def compensated(self, wrench6: list[float] | tuple[float, ...]) -> list[float]:
+        with self._lock:
+            off = self._offset
+            return [float(wrench6[i]) - off[i] for i in range(6)]
+
+    @property
+    def tared(self) -> bool:
+        with self._lock:
+            return self._tared
+
+    @property
+    def offset(self) -> list[float]:
+        with self._lock:
+            return list(self._offset)
+
+
+def _attach_tare_service(
+    node,
+    tare_state: SessionTareState,
+    *,
+    comp_topic: str = "/ft_sensor/wrench_compensated",
+    tare_service: str = "/ft_sensor/tare",
+):
+    """Attach `/ft_sensor/wrench_compensated` publisher + `/ft_sensor/tare` Trigger service."""
+    from geometry_msgs.msg import WrenchStamped
+    from std_srvs.srv import Trigger
+
+    # RELIABLE depth 50 is compatible with both BEST_EFFORT (SensorDataQoS) and RELIABLE subscribers.
+    pub_comp = node.create_publisher(WrenchStamped, comp_topic, 50)
+
+    def _on_tare(_req, resp):
+        ok, msg = tare_state.tare()
+        resp.success = bool(ok)
+        resp.message = str(msg)
+        if ok:
+            node.get_logger().info(f"[ft_sensor_node] {msg}")
+        else:
+            node.get_logger().warning(f"[ft_sensor_node] {msg}")
+        return resp
+
+    srv = node.create_service(Trigger, tare_service, _on_tare)
+    return pub_comp, srv
+
+
+def _make_wrench_msg(stamp, frame_id: str, w6: list[float]):
+    from geometry_msgs.msg import WrenchStamped
+
+    msg = WrenchStamped()
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    msg.wrench.force.x = float(w6[0])
+    msg.wrench.force.y = float(w6[1])
+    msg.wrench.force.z = float(w6[2])
+    msg.wrench.torque.x = float(w6[3])
+    msg.wrench.torque.y = float(w6[4])
+    msg.wrench.torque.z = float(w6[5])
+    return msg
 
 
 def compensate_gravity(
@@ -325,8 +422,17 @@ def main() -> int:
     rclpy.init(args=None)
     node = Node("ft_sensor_node")
     pub = node.create_publisher(WrenchStamped, topic, 50)
+    comp_topic = str(ros.get("compensated_topic", "/ft_sensor/wrench_compensated"))
+    tare_service = str(ros.get("tare_service", "/ft_sensor/tare"))
+    tare_state = SessionTareState(window=10)
+    pub_comp, _tare_srv = _attach_tare_service(
+        node, tare_state, comp_topic=comp_topic, tare_service=tare_service,
+    )
     diag = node.create_publisher(String, str(ros.get("diagnostics_topic", "/ft_sensor/diagnostics")), 10)
-    print(f"已连接 {port} @ {baud}，{'轮询' if args.poll else '流模式 1 kHz'} → 发布 {topic}")
+    print(
+        f"已连接 {port} @ {baud}，{'轮询' if args.poll else '流模式 1 kHz'} → "
+        f"发布 {topic} & {comp_topic}（服务 {tare_service}）"
+    )
 
     stream = FrameParser(gravity, raw_unit)
     frames = 0
@@ -347,17 +453,15 @@ def main() -> int:
                 last_poll = time.time()
             chunk = link.read(link.in_waiting or 1)
             for item in stream.feed(chunk) if chunk else []:
-                msg = WrenchStamped()
-                msg.header.stamp = node.get_clock().now().to_msg()
-                msg.header.frame_id = frame_id
+                stamp = node.get_clock().now().to_msg()
                 f = item["force"]; m = item["torque"]
-                msg.wrench.force.x = f[0] - zero_f[0]
-                msg.wrench.force.y = f[1] - zero_f[1]
-                msg.wrench.force.z = f[2] - zero_f[2]
-                msg.wrench.torque.x = m[0] - zero_m[0]
-                msg.wrench.torque.y = m[1] - zero_m[1]
-                msg.wrench.torque.z = m[2] - zero_m[2]
-                pub.publish(msg)
+                phys = [
+                    f[0] - zero_f[0], f[1] - zero_f[1], f[2] - zero_f[2],
+                    m[0] - zero_m[0], m[1] - zero_m[1], m[2] - zero_m[2],
+                ]
+                tare_state.record(phys)
+                pub.publish(_make_wrench_msg(stamp, frame_id, phys))
+                pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(phys)))
                 frames += 1
             now = time.time()
             if now - last_report >= 2.0:
@@ -373,6 +477,8 @@ def main() -> int:
                            "bad_per_min": round(bad_per_min, 1),
                            "resync_per_min": round(resync_per_min, 1),
                            "warn": bool(warn),
+                           "tared": tare_state.tared,
+                           "tare_offset_f": [round(v, 3) for v in tare_state.offset[:3]],
                            "port": port, "baud": baud}
                 diag.publish(String(data=json.dumps(payload, ensure_ascii=False)))
                 message = (f"帧 {frames}｜{rate:.1f} Hz｜坏帧 {stream.bad_frames}"
@@ -428,30 +534,40 @@ def run_windows_source(topic: str, frame_id: str, zero_f, zero_m, duration: floa
     rclpy.init(args=None)
     node = Node("ft_sensor_node")
     pub = node.create_publisher(WrenchStamped, topic, 50)
+    tare_state = SessionTareState(window=10)
+    pub_comp, _tare_srv = _attach_tare_service(
+        node, tare_state,
+        comp_topic="/ft_sensor/wrench_compensated",
+        tare_service="/ft_sensor/tare",
+    )
     diag = node.create_publisher(String, "/ft_sensor/diagnostics", 10)
-    print(f"Windows COM7 流式读取 → 发布 {topic}（已扣零点 F={zero_f} M={zero_m}）")
+    print(
+        f"Windows COM7 流式读取 → 发布 {topic} & /ft_sensor/wrench_compensated"
+        f"（服务 /ft_sensor/tare；已扣校准零点 F={zero_f} M={zero_m}）"
+    )
     started = time.time(); last = started; frames = 0; bad = 0; rate = 0.0
     try:
         for d in windows_frames():
             if not rclpy.ok():
                 break
             raw = d["raw"]
-            msg = WrenchStamped()
-            msg.header.stamp = node.get_clock().now().to_msg()
-            msg.header.frame_id = frame_id
-            msg.wrench.force.x = raw[0] - zero_f[0]
-            msg.wrench.force.y = raw[1] - zero_f[1]
-            msg.wrench.force.z = raw[2] - zero_f[2]
-            msg.wrench.torque.x = raw[3] - zero_m[0]
-            msg.wrench.torque.y = raw[4] - zero_m[1]
-            msg.wrench.torque.z = raw[5] - zero_m[2]
-            pub.publish(msg)
+            stamp = node.get_clock().now().to_msg()
+            phys = [
+                raw[0] - zero_f[0], raw[1] - zero_f[1], raw[2] - zero_f[2],
+                raw[3] - zero_m[0], raw[4] - zero_m[1], raw[5] - zero_m[2],
+            ]
+            tare_state.record(phys)
+            pub.publish(_make_wrench_msg(stamp, frame_id, phys))
+            pub_comp.publish(_make_wrench_msg(stamp, frame_id, tare_state.compensated(phys)))
             frames += 1; bad = d.get("bad", bad); rate = d.get("rate", rate)
             now = time.time()
             if now - last >= 2.0:
                 diag.publish(String(data=json.dumps(
                     {"frames": frames, "rate_hz": rate, "bad_frames": bad,
-                     "source": "windows:COM7", "zero_applied": True}, ensure_ascii=False)))
+                     "source": "windows:COM7", "zero_applied": True,
+                     "tared": tare_state.tared,
+                     "tare_offset_f": [round(v, 3) for v in tare_state.offset[:3]]},
+                    ensure_ascii=False)))
                 last = now
             rclpy.spin_once(node, timeout_sec=0.0)
             if duration and now - started >= duration:

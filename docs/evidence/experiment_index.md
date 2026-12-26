@@ -102,3 +102,4 @@
 | 20261225_181223_real_load_efficient | 2026-12-25 | real | load | efficient | 15.45 | ok | /home/oy/cs625_experiment_archive/20261225_181223_real_load_efficient |
 | 2026-12-25_crl_v6_6suite_n180_and_stress_n30 | 2026-12-25 | mujoco | force_crl_v6_6suite | 3seed_decoupled_xy | 2714.31 | ok | docs/evidence/thesis_mujoco_benchmarks_20261225 |
 | 2026-12-25_e2e_real_scene_rehearsal_6gates | 2026-12-25 | sim_real_replay | e2e_rehearsal | 180542_180554_all6 | 21.83 | ok | docs/evidence/rehearsal_20261225 |
+| 20261226_152058_real_load_efficient | 2026-12-26 | real | load | efficient | 16.92 | failed | /home/oy/cs625_experiment_archive/20261226_152058_real_load_efficient |
