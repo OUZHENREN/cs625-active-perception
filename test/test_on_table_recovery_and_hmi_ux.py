@@ -387,7 +387,7 @@ def test_slice3_compiled_cpp_executor_drop_guard_until_seg():
         js_pub = node.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
         ft_pub = node.create_publisher(WrenchStamped, "/ft_sensor/wrench", qos_profile_sensor_data)
         req_pub = node.create_publisher(String, "/cs625/executor/execute_trajectory", 10)
-        node.create_subscription(
+        res_sub = node.create_subscription(
             String, "/cs625/executor/result",
             lambda m: results.__setitem__(json.loads(m.data)["req_id"], json.loads(m.data)),
             10, callback_group=cbg,
@@ -410,9 +410,13 @@ def test_slice3_compiled_cpp_executor_drop_guard_until_seg():
         threading.Thread(target=exe.spin, daemon=True).start()
 
         t0 = time.monotonic()
-        while req_pub.get_subscription_count() == 0 and time.monotonic() - t0 < 5.0:
+        while (
+            req_pub.get_subscription_count() == 0
+            or res_sub.get_publisher_count() == 0
+            or js_pub.get_subscription_count() == 0
+        ) and time.monotonic() - t0 < 8.0:
             time.sleep(0.05)
-        time.sleep(0.4)
+        time.sleep(0.5)
 
         seg0 = [[Q0[j] + (Q1[j] - Q0[j]) * (i / 8.0) for j in range(6)] for i in range(9)]
         seg1 = [[Q1[j] + (Q2[j] - Q1[j]) * (i / 6.0) for j in range(6)] for i in range(7)]
@@ -524,3 +528,73 @@ def test_slice3_compiled_cpp_executor_drop_guard_until_seg():
         marker_path.unlink(missing_ok=True)
         if had_marker and old_marker_txt is not None:
             marker_path.write_text(old_marker_txt, encoding="utf-8")
+
+
+def test_abnormal_exit_anti_hang_and_static_workpiece_cleanup():
+    """真实 ROS 2 `/apply_planning_scene` + 退槽重力下垂防死等验收：
+    1. `_detach_workpiece_scene_inproc` 必须同时移除附着 `shielding_module`、世界 `shielding_module`
+       以及抓取前发布的 `real_cell_workpiece_static`，防止桌上异常脱困被 MoveIt Sample 0 误拦截卡壳；
+    2. `retreat_from_insert_trace.should_advance_retreat_waypoint` 在 16.26 kg 重力下垂（0.018 rad）下
+       0.35 s 稳定放行、绝不死等，同时对真实卡死（>0.040 rad 持续 3 s）安全中止。
+    """
+    import retreat_from_insert_trace as rfit
+
+    # 1. Anti-hang waypoint advancement under 16.26 kg gravity droop
+    assert rfit.should_advance_retreat_waypoint(0.010, 0.010, 0.0) == (False, False)  # cmd still moving
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.014, 0.0) == (True, False)   # arrived within 0.015 rad
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.018, 0.20, is_final=False) == (False, False)
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.018, 0.40, is_final=False) == (True, False)
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.018, 0.40, is_final=True) == (False, False)
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.018, 0.85, is_final=True) == (True, False)
+    assert rfit.should_advance_retreat_waypoint(0.001, 0.055, 3.10, is_final=False) == (False, True)
+
+    # 2. Real ROS 2 /apply_planning_scene service verifies BOTH shielding_module and real_cell_workpiece_static removal
+    rclpy = pytest.importorskip("rclpy")
+    from moveit_msgs.msg import CollisionObject
+    from moveit_msgs.srv import ApplyPlanningScene
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+
+    was_init = rclpy.ok()
+    if not was_init:
+        rclpy.init()
+    srv_node = Node("test_detach_static_srv")
+    cli_node = Node("test_detach_static_cli")
+    seen_attached: list[tuple[str, int]] = []
+    seen_world: list[tuple[str, int]] = []
+
+    def _on_apply(req, resp):
+        for a in req.scene.robot_state.attached_collision_objects:
+            seen_attached.append((a.object.id, a.object.operation))
+        for w in req.scene.world.collision_objects:
+            seen_world.append((w.id, w.operation))
+        resp.success = True
+        return resp
+
+    srv_node.create_service(ApplyPlanningScene, "/apply_planning_scene", _on_apply)
+    exe = SingleThreadedExecutor()
+    exe.add_node(srv_node)
+    import threading
+
+    stop_ev = threading.Event()
+
+    def _spin_srv():
+        while not stop_ev.is_set():
+            exe.spin_once(timeout_sec=0.02)
+
+    th = threading.Thread(target=_spin_srv, daemon=True)
+    th.start()
+    try:
+        ok, detail = rote._detach_workpiece_scene_inproc(cli_node, timeout_s=4.0)
+        assert ok is True, detail
+        assert ("shielding_module", CollisionObject.REMOVE) in seen_attached, seen_attached
+        assert ("shielding_module", CollisionObject.REMOVE) in seen_world, seen_world
+        assert ("real_cell_workpiece_static", CollisionObject.REMOVE) in seen_world, seen_world
+    finally:
+        stop_ev.set()
+        th.join(timeout=2.0)
+        exe.shutdown()
+        srv_node.destroy_node()
+        cli_node.destroy_node()
+        if not was_init and rclpy.ok():
+            rclpy.shutdown()

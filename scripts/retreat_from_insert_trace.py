@@ -73,6 +73,35 @@ def verify_carrying_workpiece_for_retreat(
     return True, "OK"
 
 
+def should_advance_retreat_waypoint(
+    max_rem_rad: float,
+    live_err_rad: float,
+    cmd_dwell_s: float,
+    *,
+    is_final: bool = False,
+) -> tuple[bool, bool]:
+    """Anti-hang waypoint advancement rule under 16.26 kg static gravity droop.
+
+    Returns `(advance, stall_abort)`:
+      - While command is still stepping (`max_rem_rad > 0.003`), keep stepping;
+      - Once command reaches waypoint (`max_rem_rad <= 0.003`):
+        * `live_err_rad <= 0.015`: advance immediately;
+        * `0.015 < live_err_rad <= 0.040`: advance after settle dwell (`0.35 s` mid-path, `0.80 s` final)
+          so normal 16.26 kg gravity droop (~0.013-0.022 rad) never hangs the retreat loop forever;
+        * `live_err_rad > 0.040` for `>= 3.0 s`: abort with tracking stall instead of hanging.
+    """
+    if max_rem_rad > 0.003:
+        return False, False
+    if live_err_rad <= 0.015:
+        return True, False
+    settle_s = 0.80 if is_final else 0.35
+    if live_err_rad <= 0.040 and cmd_dwell_s >= settle_s:
+        return True, False
+    if cmd_dwell_s >= 3.0:
+        return False, True
+    return False, False
+
+
 def project_onto_reverse_trace(
     wps: list[dict[str, Any]],
     *,
@@ -456,6 +485,7 @@ def run_real_retreat(
         q_cmd_int = latest["q"].copy()
         next_tick = time.perf_counter()
         wp_idx = 0
+        wp_cmd_arrived_ts: float | None = None
         while wp_idx < len(active_wps):
             if sig_stop["flag"]:
                 aborted = True
@@ -481,14 +511,32 @@ def run_real_retreat(
                 break
 
             wp_cur = active_wps[wp_idx]
+            is_final_wp = (wp_idx == len(active_wps) - 1)
             if use_joint_replay and isinstance(wp_cur.get("q"), list) and len(wp_cur["q"]) >= 6:
                 q_tgt = np.asarray(wp_cur["q"][:6], dtype=float)
                 dq_rem = q_tgt - q_cmd_int
                 max_rem = float(np.max(np.abs(dq_rem)))
                 live_err = float(np.max(np.abs(q_tgt - q_live)))
-                if max_rem <= 0.003 and live_err <= 0.012:
+                now_p = time.perf_counter()
+                if max_rem <= 0.003:
+                    if wp_cmd_arrived_ts is None:
+                        wp_cmd_arrived_ts = now_p
+                    dwell_s = now_p - wp_cmd_arrived_ts
+                else:
+                    wp_cmd_arrived_ts = None
+                    dwell_s = 0.0
+                adv, stall_abort = should_advance_retreat_waypoint(
+                    max_rem, live_err, dwell_s, is_final=is_final_wp
+                )
+                if adv:
                     wp_idx += 1
+                    wp_cmd_arrived_ts = None
                     continue
+                if stall_abort:
+                    aborted = True
+                    reason = f"stall_tracking_err(wp={wp_idx}/{len(active_wps)} err={math.degrees(live_err):.2f}deg)"
+                    print(f"[retreat] PROTECT_ABORT: {reason}")
+                    break
                 scale = min(1.0, max_dq / max(1e-9, max_rem))
                 q_next = q_cmd_int + dq_rem * scale
             else:
@@ -503,8 +551,16 @@ def run_real_retreat(
                 ) @ rot_hold
                 pos_err_mm = float(np.linalg.norm(fk_live["T_tcp"][:3, 3] - p_tgt) * 1000.0)
                 rot_err_deg = float(math.degrees(SciRot.from_matrix(rot_tgt @ fk_live["T_tcp"][:3, :3].T).magnitude()))
+                now_p = time.perf_counter()
+                if wp_cmd_arrived_ts is None:
+                    wp_cmd_arrived_ts = now_p
                 if pos_err_mm <= 3.0 and rot_err_deg <= 0.8:
                     wp_idx += 1
+                    wp_cmd_arrived_ts = None
+                    continue
+                if (now_p - wp_cmd_arrived_ts) >= 0.8 and pos_err_mm <= 6.0 and rot_err_deg <= 1.5 and not is_final_wp:
+                    wp_idx += 1
+                    wp_cmd_arrived_ts = None
                     continue
                 q_next = rrai.cs625_dls_ik_step(q_cmd_int, p_tgt, rot_tgt, max_dq_rad=max_dq, damping=0.04, iters=2)
             q_cmd = q_live + np.clip(q_next - q_live, -0.020, 0.020)

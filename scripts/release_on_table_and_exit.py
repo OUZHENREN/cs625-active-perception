@@ -448,17 +448,23 @@ def _detach_workpiece_scene_inproc(node: Any, timeout_s: float = 6.0) -> tuple[b
             f1 = cli.call_async(ApplyPlanningScene.Request(scene=sc_det))
             rclpy.spin_until_future_complete(node, f1, timeout_sec=timeout_s)
 
-            # Step B: remove world copy left behind by MoveIt detach
-            wr = CollisionObject()
-            wr.id = "shielding_module"
-            wr.header.frame_id = "world"
-            wr.operation = CollisionObject.REMOVE
+            # Step B: remove BOTH world `shielding_module` (left behind by MoveIt detach) AND
+            # `real_cell_workpiece_static` (left behind if run aborted during pre_grasp/grasp/grip on table!)
+            # so `skip_collision_check=False` on L-exit never gets falsely blocked at Sample 0.
+            wr_mod = CollisionObject()
+            wr_mod.id = "shielding_module"
+            wr_mod.header.frame_id = "world"
+            wr_mod.operation = CollisionObject.REMOVE
+            wr_static = CollisionObject()
+            wr_static.id = "real_cell_workpiece_static"
+            wr_static.header.frame_id = "world"
+            wr_static.operation = CollisionObject.REMOVE
             sc_rm = PlanningScene(is_diff=True)
-            sc_rm.world.collision_objects = [wr]
+            sc_rm.world.collision_objects = [wr_mod, wr_static]
             f2 = cli.call_async(ApplyPlanningScene.Request(scene=sc_rm))
             rclpy.spin_until_future_complete(node, f2, timeout_sec=timeout_s)
             ok = bool(f1.result() and f1.result().success) and bool(f2.result() and f2.result().success)
-            return ok, "detached_and_world_removed(in-proc)" if ok else "apply_planning_scene_partial"
+            return ok, "detached_and_world+static_removed(in-proc)" if ok else "apply_planning_scene_partial"
         finally:
             try:
                 node.destroy_client(cli)
@@ -511,8 +517,8 @@ def execute_on_table_release_and_exit(
     # Step 1: Close gripper smoothly to 240.0 mm (pos=0) and readback confirm <= 2.0 mm (span <= 242 mm)
     from pipeline.gripper_bridge import send_gripper_command
 
-    print("[on-table-exit] 步骤 1/4：闭合夹爪至 240.0 mm（pos=0）...")
-    res_cl = send_gripper_command("close", speed=35.0)
+    print("[on-table-exit] 步骤 1/4：闭合夹爪至 240.0 mm（pos=0, 45 mm/s）...")
+    res_cl = send_gripper_command("close", speed=45.0)
     if not res_cl.get("ok"):
         print(f"ABORT: 夹爪闭合命令失败 ({res_cl})，拒绝继续退臂！", file=sys.stderr)
         return 13
@@ -527,7 +533,7 @@ def execute_on_table_release_and_exit(
             if pos_mm <= 2.0:
                 confirmed_closed = True
                 break
-        time.sleep(0.25)
+        time.sleep(0.15)
     if not confirmed_closed:
         print(
             f"SAFETY_BLOCK: 夹爪松爪读回未确认到达 <=242 mm（实测行程={last_pos} mm），严禁移动机械臂！",
