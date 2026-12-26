@@ -247,6 +247,14 @@ def main() -> int:
         for _ in range(5):
             pub.publish(scene); rclpy.spin_once(node, timeout_sec=0.2)
     print(("已挂上" if a.attach else "已摘下") + f" attached object '{ID}' → link {a.link}")
+    try:
+        from std_msgs.msg import Bool as _RosBool
+        carry_pub = node.create_publisher(_RosBool, "/cs625/carrying_state", 10)
+        for _ in range(3):
+            carry_pub.publish(_RosBool(data=bool(a.attach)))
+            rclpy.spin_once(node, timeout_sec=0.05)
+    except Exception:  # noqa: BLE001
+        pass
     # 读回校验：MoveIt 服务偶尔"超时但其实已应用"，只看返回值会误判。
     try:
         from moveit_msgs.srv import GetPlanningScene

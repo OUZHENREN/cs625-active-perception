@@ -189,6 +189,101 @@ def existing_env_ids(node: Node) -> list[str]:
             if obj.id.startswith(PREFIX)]
 
 
+def build_environment_collision_objects(
+    model_path: pathlib.Path = MODEL_JSON,
+    config_path: pathlib.Path = SCENE_CONFIG,
+    *,
+    workpiece_xyz=None,
+    workpiece_quat=None,
+    padding: float = 0.015,
+    keep_workpiece: bool = False,
+    prefix: str = PREFIX,
+) -> tuple[list[CollisionObject], dict[str, int], str]:
+    """Pure builder: load model.json, subtract fixture (+ optional workpiece) XY regions, return ADD objects."""
+    mp = pathlib.Path(model_path)
+    if not mp.is_file():
+        return [], {}, f"NO_MODEL: {mp}"
+    model = json.loads(mp.read_text(encoding="utf-8"))
+    collisions = model.get("collisions") or []
+    if not collisions:
+        return [], {}, "NO_BOXES: model has no collision voxels"
+
+    scene = load_scene(pathlib.Path(config_path))
+    regions: list[tuple[str, np.ndarray, np.ndarray]] = []
+    fixture_lo, fixture_hi = fixture_region(scene, padding)
+    regions.append(("fixture", fixture_lo, fixture_hi))
+    if not keep_workpiece and workpiece_xyz is not None and workpiece_quat is not None:
+        work_lo, work_hi = workpiece_region(scene, workpiece_xyz, workpiece_quat, padding)
+        regions.append(("workpiece", work_lo, work_hi))
+
+    kept, removed = filter_boxes(collisions, regions)
+    objs = [box_object(f"{prefix}{box['name']}", box) for box in kept]
+    return objs, removed, f"publish {len(kept)}/{len(collisions)} env boxes (removed={removed})"
+
+
+def apply_environment_collision_inproc(
+    node: Node,
+    *,
+    workpiece_xyz=None,
+    workpiece_quat=None,
+    model_path: pathlib.Path = MODEL_JSON,
+    config_path: pathlib.Path = SCENE_CONFIG,
+    padding: float = 0.015,
+    keep_workpiece: bool = False,
+    prefix: str = PREFIX,
+    timeout_sec: float = 8.0,
+) -> tuple[bool, str]:
+    """In-process MoveIt environment table-voxel publisher (<0.25 s, eliminates 5-6 s cold subprocess)."""
+    add_objs, _removed, summary = build_environment_collision_objects(
+        model_path=model_path,
+        config_path=config_path,
+        workpiece_xyz=workpiece_xyz,
+        workpiece_quat=workpiece_quat,
+        padding=padding,
+        keep_workpiece=keep_workpiece,
+        prefix=prefix,
+    )
+    if not add_objs:
+        return False, summary
+
+    get_cli = getattr(node, "_env_get_scene_cli", None)
+    if get_cli is None:
+        get_cli = node.create_client(GetPlanningScene, "/get_planning_scene")
+        setattr(node, "_env_get_scene_cli", get_cli)
+    apply_cli = getattr(node, "_apply_scene_cli", None)
+    if apply_cli is None:
+        apply_cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+        setattr(node, "_apply_scene_cli", apply_cli)
+
+    if not apply_cli.wait_for_service(timeout_sec=min(4.0, timeout_sec)):
+        return False, "NO /apply_planning_scene"
+
+    old_ids: list[str] = []
+    if get_cli.wait_for_service(timeout_sec=min(2.0, timeout_sec)):
+        req_g = GetPlanningScene.Request()
+        req_g.components.components = PlanningSceneComponents.WORLD_OBJECT_NAMES
+        fut_g = get_cli.call_async(req_g)
+        deadline_g = node.get_clock().now().nanoseconds / 1e9 + min(4.0, timeout_sec)
+        while not fut_g.done() and node.get_clock().now().nanoseconds / 1e9 < deadline_g:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        if fut_g.done() and fut_g.result() is not None:
+            old_ids = [
+                obj.id for obj in fut_g.result().scene.world.collision_objects
+                if obj.id.startswith(prefix)
+            ]
+
+    scene_msg = PlanningScene()
+    scene_msg.is_diff = True
+    scene_msg.world.collision_objects = [remove_object(oid) for oid in old_ids] + add_objs
+    fut_a = apply_cli.call_async(ApplyPlanningScene.Request(scene=scene_msg))
+    deadline_a = node.get_clock().now().nanoseconds / 1e9 + timeout_sec
+    while not fut_a.done() and node.get_clock().now().nanoseconds / 1e9 < deadline_a:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    resp = fut_a.result() if fut_a.done() else None
+    ok = bool(resp and resp.success)
+    return ok, f"ApplyPlanningScene(inproc): {'success' if ok else 'FAILED'} | {summary}"
+
+
 def apply(objects: list[CollisionObject]) -> None:
     node = rclpy.create_node("apply_environment_collision")
     try:

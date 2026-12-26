@@ -427,8 +427,14 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
     return 0 if out is not None and out.state == ContactState.SEATED and actual_depth_mm >= 438.0 and (out.depth_m * 1000.0) >= 443.0 else 2
 
 
-def run_real(args) -> int:
+def run_real(args, external_node=None) -> int:
     """Execute 125 Hz dual-roller-axle admittance insertion on live CS625 hardware."""
+    rc, _summary = run_real_with_summary(args, external_node=external_node)
+    return rc
+
+
+def run_real_with_summary(args, external_node=None) -> tuple[int, str]:
+    """Execute 125 Hz admittance insertion (reusing external_node when provided) and return (rc, summary)."""
     import rclpy
     from geometry_msgs.msg import WrenchStamped
     from rclpy.node import Node
@@ -437,8 +443,9 @@ def run_real(args) -> int:
     from std_msgs.msg import Float64MultiArray, String as RosString
 
     if not args.execute:
-        print("REFUSED: 真机流式导纳插入必须显式传入 --execute")
-        return 2
+        msg = "REFUSED: 真机流式导纳插入必须显式传入 --execute"
+        print(msg)
+        return 2, msg
 
     adm = load_insert_admittance_config()
     slot_pos = np.array([float(v) for v in args.slot_origin.split(",")], dtype=float)
@@ -483,14 +490,25 @@ def run_real(args) -> int:
         sig_stop["flag"] = True
         sig_stop["signum"] = int(signum)
 
+    prev_sigint = None
+    prev_sigterm = None
     try:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGINT, _on_sig)
         signal.signal(signal.SIGTERM, _on_sig)
     except ValueError:
         pass
 
-    rclpy.init()
-    node = Node("cs625_real_roller_admittance")
+    owns_node = external_node is None
+    did_init = False
+    if owns_node:
+        if not rclpy.ok():
+            rclpy.init()
+            did_init = True
+        node = Node("cs625_real_roller_admittance")
+    else:
+        node = external_node
     latest: dict[str, Any] = {}
 
     def on_js(msg: JointState) -> None:
@@ -510,20 +528,49 @@ def run_real(args) -> int:
         )
         latest["w_t"] = time.time()
 
-    node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
-    node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_wrench, qos_profile_sensor_data)
+    sub_js = node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
+    sub_w = node.create_subscription(WrenchStamped, "/ft_sensor/wrench", on_wrench, qos_profile_sensor_data)
     cmd_pub = node.create_publisher(Float64MultiArray, "/forward_position_controller/commands", 10)
     fc_pub = node.create_publisher(RosString, "/force_control/state", 10)
+
+    def _cleanup_ros() -> None:
+        for s in (sub_js, sub_w):
+            try:
+                node.destroy_subscription(s)
+            except Exception:  # noqa: BLE001
+                pass
+        for p in (cmd_pub, fc_pub):
+            try:
+                node.destroy_publisher(p)
+            except Exception:  # noqa: BLE001
+                pass
+        if owns_node:
+            try:
+                node.destroy_node()
+            except Exception:  # noqa: BLE001
+                pass
+            if did_init and rclpy.ok():
+                try:
+                    rclpy.shutdown()
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+        except ValueError:
+            pass
 
     # Wait for live /joint_states and KWR75 wrench, then capture 0.5 s stationary tare baseline
     deadline = time.time() + 6.0
     while ("q" not in latest or "w" not in latest) and time.time() < deadline:
         rclpy.spin_once(node, timeout_sec=0.02)
     if "q" not in latest or "w" not in latest:
-        print(f"ABORT: 缺少实时话题 (has_q={'q' in latest}, has_w={'w' in latest})")
-        node.destroy_node()
-        rclpy.shutdown()
-        return 2
+        msg = f"ABORT: 缺少实时话题 (has_q={'q' in latest}, has_w={'w' in latest})"
+        print(msg)
+        _cleanup_ros()
+        return 2, msg
 
     tare_samples = []
     t_tare_end = time.time() + 0.5
@@ -567,10 +614,10 @@ def run_real(args) -> int:
         f"(m={mass_below_ft:.3f} kg, cog={np.round(cog_sensor_m, 3).tolist()} m 实辨识微分重力补偿在线)"
     )
     if start_offset_mm > 5.0:
-        print(f"ABORT: 实测起点与预插入参考线相差 {start_offset_mm:.1f} mm (> 5 mm)，禁止瞬移起动")
-        node.destroy_node()
-        rclpy.shutdown()
-        return 4
+        msg = f"ABORT: 实测起点与预插入参考线相差 {start_offset_mm:.1f} mm (> 5 mm)，禁止瞬移起动"
+        print(msg)
+        _cleanup_ros()
+        return 4, msg
 
     # 切入 forward_position_controller 前，先向其命令话题预写入当前实时关节角，
     # 覆盖上一次运行残留的旧指令，彻底消除切换瞬间的 RT SERVER 速度跳变告警。
@@ -583,10 +630,10 @@ def run_real(args) -> int:
         node, ["forward_position_controller"], ["arm_controller"]
     )
     if not ok_sw:
-        print(f"ABORT: 切 forward_position_controller 失败 ({sw_detail})")
-        node.destroy_node()
-        rclpy.shutdown()
-        return 3
+        msg = f"ABORT: 切 forward_position_controller 失败 ({sw_detail})"
+        print(msg)
+        _cleanup_ros()
+        return 3, msg
 
     dt = 1.0 / float(args.rate_hz)
     # 插槽内部与槽口附近强制慢速硬顶（来自 common.yaml:in_slot_max_joint_speed_rad_s），物理杜绝任何快跳/瞬移
@@ -904,8 +951,7 @@ def run_real(args) -> int:
         if trace_samples:
             _flush_insert_trace(final_state, final_reason)
             print(f"[real_admittance] 柔顺轨迹已存档（供精确关节退槽与反向标定）：{trace_path}")
-        node.destroy_node()
-        rclpy.shutdown()
+        _cleanup_ros()
 
     summary = (
         f"controller={args.controller} state={final_state} depth={actual_depth_mm:.1f}mm "
@@ -913,7 +959,7 @@ def run_real(args) -> int:
         f"tilt={tilt_deg:+.2f}deg peak_fz={peak_fz:.1f}N peak_mraw={peak_m_raw:.2f}Nm reason={final_reason}"
     )
     print(summary)
-    return 0 if final_state in ("SEATED", "PARTIAL_OK") else 6
+    return (0 if final_state in ("SEATED", "PARTIAL_OK") else 6), summary
 
 
 def build_parser() -> argparse.ArgumentParser:

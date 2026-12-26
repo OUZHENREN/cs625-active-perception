@@ -121,7 +121,26 @@ def ports_up() -> bool:
     return all(any(f":5000{port} " in line for line in estab) for port in ("1", "3", "4"))
 
 
+def _arm_controller_state() -> str:
+    try:
+        done = subprocess.run(
+            ["ros2", "control", "list_controllers", "--controller-manager", "/eli_ros2_control_node"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    for line in ((done.stdout or "") + "\n" + (done.stderr or "")).splitlines():
+        if "arm_controller" in line:
+            low = line.lower()
+            for st in ("active", "inactive", "unconfigured", "finalized"):
+                if f" {st}" in low or f"[{st}]" in low or low.rstrip().endswith(st):
+                    return st
+    return ""
+
+
 def switch(activate: bool) -> bool:
+    if not activate and _arm_controller_state() in ("inactive", "unconfigured"):
+        return True
     action = "--activate" if activate else "--deactivate"
     command = ["ros2", "control", "switch_controllers",
                "--controller-manager", "/eli_ros2_control_node",
@@ -131,7 +150,11 @@ def switch(activate: bool) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     text = (done.stdout or "") + (done.stderr or "")
-    return "Successfully" in text or "successful" in text.lower()
+    if "Successfully" in text or "successful" in text.lower():
+        return True
+    if not activate and _arm_controller_state() in ("inactive", "unconfigured"):
+        return True
+    return False
 
 
 def hold_at_current(measured: dict[str, float], duration: float = 0.8) -> bool:

@@ -36,6 +36,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Sequence
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -301,12 +302,12 @@ def _run_admittance_insert(
     chain: dict | None = None,
     max_joint_speed: float = 0.10,
     max_depth_mm: float = 0.0,
+    ros_node=None,
 ) -> tuple[bool, str, bool]:
     """Run real-time roller-axle admittance insertion (B / C_RL) or legacy fallback.
 
-    Streams stdout/stderr live so the HMI console immediately displays the exact C_RL
-    policy path + SHA256 banner before physical motion starts, and forwards termination
-    signals cleanly so `real_roller_admittance_insert.py` always restores `arm_controller`.
+    Reuses `ros_node` in-process for B/C_RL when supplied (eliminates ~4-5 s Python/scipy/rclpy
+    cold startup before insertion begins), while preserving full subprocess fallback.
     """
     cmd, err = _build_admittance_cmd(
         depth_mm,
@@ -318,6 +319,20 @@ def _run_admittance_insert(
     )
     if err:
         return False, err, False
+    mode_norm = str(controller or "B").upper()
+    if ros_node is not None and mode_norm in ("B", "C", "C_RL", "RL"):
+        try:
+            import real_roller_admittance_insert as _rrai
+            cli_argv = cmd[3:]  # strip [python, -u, script_path]
+            ns_args = _rrai.build_parser().parse_args(cli_argv)
+            print(f"[admittance_inproc] {' '.join(cli_argv)}", flush=True)
+            rc, line = _rrai.run_real_with_summary(ns_args, external_node=ros_node)
+            seated = rc == 0 and ("state=SEATED" in line or "PARTIAL_OK" in line)
+            return rc == 0, line, seated
+        except KeyboardInterrupt:
+            raise
+        except Exception as _ip_exc:  # noqa: BLE001
+            print(f"[admittance_inproc] 回退子进程执行: {_ip_exc}", flush=True)
     timeout_s = 600 if str(controller or "B") in ("B", "C_RL") else 1800
     print(f"[admittance_cmd] {' '.join(cmd)}", flush=True)
     proc = subprocess.Popen(
@@ -1045,6 +1060,57 @@ def planned_carry_m(name: str, cfg: Config) -> float:
     return float(np.linalg.norm(np.asarray(target, float) - np.asarray(cfg.grasp, float)))
 
 
+def resolve_real_phase_speed_rad_s(
+    phase: str,
+    *,
+    carrying: bool,
+    requested_speed: float = 0.0,
+    max_joint_speed_cap: float = 0.0,
+    loaded_max: float = 0.20,
+    unloaded_max: float = 0.30,
+) -> float:
+    """Authoritative real-hardware speed resolution (owner-approved 2026-12-26).
+
+    - Default mode (max_joint_speed_cap == 0 or ~0.20 or 0.30):
+        * Unloaded perception (`observe:*`/`nbv:*`/`baseline`/`standby*`): default `0.30 rad/s`;
+        * Carried moves (`carrying=True`): strictly hard-capped `<= 0.20 rad/s`;
+        * Close precision (`grasp`/`insert`/`straighten`/`withdraw`): capped `<= 0.10 rad/s`.
+    - Manual slow debug gear (`0.0 < max_joint_speed_cap < 0.20`):
+        * Honored strictly across ALL phases including unloaded perception (never forced up to 0.30).
+    """
+    is_unloaded_percept = (not carrying) and (
+        phase.startswith(("observe:", "nbv:")) or phase in ("baseline", "standby", "standby_dual_table")
+    )
+    is_fast_wl = is_unloaded_percept or ((not carrying) and phase == "pre_grasp")
+    is_close_precision = phase in ("grasp", "insert", "straighten", "withdraw")
+
+    cap = float(max_joint_speed_cap or 0.0)
+    req = float(requested_speed or 0.0)
+    percept_ceil = max(float(unloaded_max), 0.30)
+
+    if is_unloaded_percept:
+        if 0.0 < cap < float(loaded_max) - 1e-6:
+            # Explicit slow debug gear (0.05 / 0.10 / 0.15 rad/s): strictly obey user's slow cap!
+            eff = min(req, cap) if req > 0.0 else cap
+            return round(max(0.01, min(eff, percept_ceil)), 4)
+        # Default (0.20 loaded / 0.30 perception) or explicit 0.30: run unloaded perception at 0.30 rad/s
+        eff = req if (0.0 < req < float(loaded_max) - 1e-6) else 0.30
+        return round(max(0.01, min(eff, percept_ceil)), 4)
+
+    phase_ceil = (
+        float(unloaded_max)
+        if is_fast_wl
+        else (0.10 if is_close_precision else float(loaded_max))
+    )
+    eff = req if req > 0.0 else (cap if cap > 0.0 else phase_ceil)
+    if cap > 0.0:
+        eff = min(eff, cap)
+    if carrying:
+        eff = min(eff, float(loaded_max))
+    eff = min(eff, phase_ceil)
+    return round(max(0.01, eff), 4)
+
+
 class Runner(Node):
     def __init__(self) -> None:
         super().__init__("pick_and_place_runner")
@@ -1525,25 +1591,8 @@ class Runner(Node):
         target = float(width_mm)
         tol_mm = 1.0 if target <= 1.0 else 4.0
 
-        # Two-stage high-speed approach when expanding into handle cavity
-        if (
-            self.world == "real"
-            and speed_mm_s is None
-            and target >= 20.0
-            and start_position is not None
-            and float(start_position) < target - 12.0
-        ):
-            stage1 = max(0.0, target - 8.0)
-            self.gripper("grip", stage1, current, speed=45.0, verified_seated_release=verified_seated_release)
-            t1_end = time.time() + 4.0
-            while time.time() < t1_end:
-                pos1 = self.gripper("status").get("position_mm")
-                if pos1 is not None and float(pos1) >= stage1 - 3.0:
-                    break
-                time.sleep(0.10)
-            final_speed = 25.0
-        else:
-            final_speed = float(speed_mm_s) if speed_mm_s is not None else (45.0 if target <= 1.0 else 25.0)
+        # Single-stage direct expansion/retraction (2026-12-26: eliminates 44 mm mid-stroke stall/restart and saves ~7 s)
+        final_speed = float(speed_mm_s) if speed_mm_s is not None else (45.0 if target <= 1.0 else 35.0)
 
         for attempt in range(2):
             self.gripper("grip", target, current, speed=final_speed, verified_seated_release=verified_seated_release)
@@ -2360,22 +2409,16 @@ class Runner(Node):
                 _pts = [[float(v) for v in p["q"][:6]] for p in (_d.get("points") or [])]
                 if len(_pts) >= 2:
                     _carrying_now = (_PAYLOAD.get("profile") == "workpiece")
-                    _is_fast_wl = (not _carrying_now) and (
-                        phase in ("baseline", "standby", "standby_dual_table", "pre_grasp")
-                        or phase.startswith(("observe:", "nbv:"))
-                    )
-                    _is_close_precision = phase in ("grasp", "insert", "straighten", "withdraw")
                     import safety_limits as _sl_spd
                     _loaded_max, _unloaded_max = _sl_spd.load_speed_limits()
-                    _phase_ceil = (
-                        _unloaded_max
-                        if _is_fast_wl
-                        else (0.10 if _is_close_precision else _loaded_max)
+                    _spd = resolve_real_phase_speed_rad_s(
+                        phase,
+                        carrying=_carrying_now,
+                        requested_speed=float(max_joint_speed or 0.0),
+                        max_joint_speed_cap=float(self.max_joint_speed_cap or 0.0),
+                        loaded_max=_loaded_max,
+                        unloaded_max=_unloaded_max,
                     )
-                    _spd = float(max_joint_speed or self.max_joint_speed_cap or _phase_ceil)
-                    if self.max_joint_speed_cap > 0.0:
-                        _spd = min(_spd, float(self.max_joint_speed_cap))
-                    _spd = min(_spd, _phase_ceil)
                     _eff_safety_prof = (
                         "unloaded_observe"
                         if (not _carrying_now and (phase.startswith(("observe:", "nbv:")) or phase in ("baseline", "standby", "standby_dual_table")))
@@ -2405,22 +2448,18 @@ class Runner(Node):
         if phase:
             command += ["--phase", phase]
         eff_speed = float(max_joint_speed or 0.0)
-        if self.world == "real" and self.max_joint_speed_cap > 0.0:
+        if self.world == "real":
             _carrying_fb = (_PAYLOAD.get("profile") == "workpiece")
-            _is_fast_fb = (not _carrying_fb) and (
-                phase in ("baseline", "standby", "standby_dual_table", "pre_grasp")
-                or phase.startswith(("observe:", "nbv:"))
-            )
-            _is_close_fb = phase in ("grasp", "insert", "straighten", "withdraw")
             import safety_limits as _sl_fb
             _loaded_fb, _unloaded_fb = _sl_fb.load_speed_limits()
-            _fb_ceil = (
-                _unloaded_fb
-                if _is_fast_fb
-                else (0.10 if _is_close_fb else _loaded_fb)
+            eff_speed = resolve_real_phase_speed_rad_s(
+                phase,
+                carrying=_carrying_fb,
+                requested_speed=eff_speed,
+                max_joint_speed_cap=float(self.max_joint_speed_cap or 0.0),
+                loaded_max=_loaded_fb,
+                unloaded_max=_unloaded_fb,
             )
-            base_req = eff_speed if eff_speed > 0.0 else float(self.max_joint_speed_cap)
-            eff_speed = min(base_req, float(self.max_joint_speed_cap), _fb_ceil)
         if eff_speed > 0.0:
             command += ["--max-joint-speed", f"{eff_speed:.4f}"]
             if eff_speed > 0.20 + 1e-6 and _PAYLOAD.get("profile") != "workpiece":
@@ -2537,6 +2576,27 @@ class Runner(Node):
         # 失败仍然立刻返回 False（不缓存失败），所以安全性不变。
         if time.time() - getattr(self, "_control_ready_at", 0.0) < 30.0:
             return True
+        # Fast (<0.35 s) in-process four-gate + mode health check reusing this ROS 2 node
+        try:
+            import control_health as _ch
+            ok_inproc, checks_ip, ctrl_st_ip = _ch.check_control_health_inproc(
+                self, check_modes=True, timeout_sec=2.5
+            )
+            if ok_inproc:
+                self._control_ready_at = time.time()
+                return True
+            if checks_ip.get("safety_mode") is False or checks_ip.get("robot_mode") is False:
+                self.get_logger().error(
+                    f"refusing to move: in-process health gate failed ({checks_ip}, arm_controller={ctrl_st_ip}). "
+                    "Release the E-stop / clear protective stop, then re-check with scripts/control_health.py"
+                )
+                return False
+            self.get_logger().warn(
+                f"[control_health:inproc] 检测到异常 ({checks_ip}, ctrl={ctrl_st_ip})，回退 control_health.py --fix 恢复"
+            )
+        except Exception as _ip_ch_exc:  # noqa: BLE001
+            self.get_logger().warn(f"[control_health:inproc] 降级走子进程: {_ip_ch_exc}")
+
         safety, robot = self.robot_modes()
         if safety != 1 or robot != 7:
             self.get_logger().error(
@@ -4472,6 +4532,20 @@ def main() -> int:
         from scipy.spatial.transform import Rotation as _R
         quat = _R.from_matrix(measured[:3, :3].copy()).as_quat()
         xyz = measured[:3, 3]
+        try:
+            import apply_environment_collision as _aec
+            ok_ip, msg_ip = _aec.apply_environment_collision_inproc(
+                node,
+                workpiece_xyz=[float(v) for v in xyz],
+                workpiece_quat=[float(v) for v in quat],
+            )
+            if ok_ip:
+                node.get_logger().info(f"[collision] 环境/桌面体素碰撞体已发布(进程内): {msg_ip}")
+                collision_applied["done"] = True
+                return True
+            node.get_logger().warn(f"[collision] 进程内发布未成功 ({msg_ip})，回退子进程")
+        except Exception as _aec_exc:  # noqa: BLE001
+            node.get_logger().warn(f"[collision] 进程内发布异常 ({_aec_exc})，回退子进程")
         code, text = run([sys.executable, "-u",
                           str(REPO / "scripts" / "apply_environment_collision.py"),
                           "--workpiece-xyz", *[f"{v:.4f}" for v in xyz],
@@ -5185,8 +5259,8 @@ def main() -> int:
                 if stamp_before > 0:
                     node.wait_camera_frame_after(stamp_before, timeout=12.0)
                 # 窗口 A 并行预规划：工件精测（采集+ICP ~5–8 s）期间机械臂静止于 NBV 位，
-                # 后台并行预规划下一阶段 observe:slot_fine，省 4–7 s
-                if target == "workpiece" and cfg.world == "real" and not plan_only and _has_upcoming("observe:slot_fine", index):
+                # 后台并行预规划下一阶段 observe:slot_fine，省 4–7 s（修复 target=="workpiece_fine" 死代码）
+                if target in ("workpiece", "workpiece_fine") and cfg.world == "real" and not plan_only and _has_upcoming("observe:slot_fine", index):
                     try:
                         _sf_pose = (cfg.observe or {}).get("slot_fine") or {}
                         if _sf_pose.get("xyz") and _sf_pose.get("quat"):
@@ -5223,6 +5297,72 @@ def main() -> int:
                     "attempts": chk["attempts"],
                     "attempt_reasons": chk["attempt_reasons"],
                 }
+                # 复用插槽位姿（跳过 observe:slot_fine）时：工件精测通过后立刻进程内发桌面碰撞体并提前提交窗口 B 预规划
+                if (chk["ok"] and target in ("workpiece", "workpiece_fine")
+                        and cfg.world == "real" and not plan_only):
+                    ensure_environment_collision()
+                    if (not _has_upcoming("observe:slot_fine", index)
+                            and _has_upcoming("pre_grasp", index)
+                            and _has_upcoming("gripper_init", index)
+                            and _has_upcoming("grasp", index)):
+                        try:
+                            _meas_wb = measured_box_pose(
+                                str(getattr(cfg, "workpiece_measurement", "") or ""),
+                                getattr(cfg, "workpiece_frame_offset", None),
+                            )
+                            if _meas_wb is not None:
+                                from pipeline.grasp_and_transit import (
+                                    compute_l_shaped_grasp_waypoints,
+                                    publish_static_workpiece_collision,
+                                )
+                                _g_xyz_wb, _g_q_wb, _pre_wb, _ = grip_targets()
+                                _cfg_awb = cfg.approach_motion or {}
+                                _l_pts_wb = compute_l_shaped_grasp_waypoints(_g_xyz_wb, _g_q_wb, _cfg_awb)
+                                _ha_wb = _l_pts_wb["high_above_xyz"]
+                                _rc_wb = _cfg_awb.get("graded_speed_caps_rad_s") or [0.20, 0.10, 0.045]
+                                _sg_wb = float(node.max_joint_speed_cap or 0.20)
+                                _ch_wb = min(_sg_wb, 0.30) if _sg_wb > 0.20 + 1e-6 else min(float(_rc_wb[0]) if len(_rc_wb) > 0 else 0.20, _sg_wb)
+                                _cm_wb = min(float(_rc_wb[1]) if len(_rc_wb) > 1 else 0.10, _sg_wb)
+                                _cl_wb = min(float(_rc_wb[2]) if len(_rc_wb) > 2 else 0.045, _sg_wb)
+                                _q_now_wb = node.arm_positions()
+                                try:
+                                    _ht_wb, _hq_wb = node.tcp_pose()
+                                except Exception:  # noqa: BLE001
+                                    _ht_wb, _hq_wb = current_tcp(), _g_q_wb
+                                if publish_static_workpiece_collision(node, _meas_wb, remove=False):
+                                    prefetch_static_wp_active[0] = True
+                                _sig_wb = make_target_signature({
+                                    "grasp_xyz": _g_xyz_wb,
+                                    "grasp_quat": [float(v) for v in _g_q_wb],
+                                    "pre_l_xyz": _l_pts_wb["pre_l_xyz"],
+                                    "high_above": _ha_wb,
+                                    "backoff_bottom": _l_pts_wb["backoff_bottom_xyz"],
+                                    "grasp_final": _l_pts_wb["grasp_final_xyz"],
+                                })
+                                prefetcher.submit(
+                                    "pre_grasp_single_shot",
+                                    _q_now_wb,
+                                    _sig_wb,
+                                    lambda pl, gx=_g_xyz_wb.copy(), gq=tuple(float(v) for v in _g_q_wb),
+                                    px=_pre_wb.copy(), ha=_ha_wb.copy(),
+                                    ht=_ht_wb.copy() if _ht_wb is not None else None, hq=_hq_wb,
+                                    q0=list(_q_now_wb), c1=_ch_wb, c2=_cm_wb, c3=_cl_wb, ac=dict(_cfg_awb): build_single_shot_pre_grasp_prefetch_plan(
+                                        pl,
+                                        grasp_xyz=gx,
+                                        grasp_quat=gq,
+                                        pre_xyz=px,
+                                        high_above=ha,
+                                        here_tcp=ht,
+                                        here_quat=hq,
+                                        start_q=q0,
+                                        cap_high=c1,
+                                        cap_mid=c2,
+                                        cap_low=c3,
+                                        approach_cfg=ac,
+                                    ),
+                                )
+                        except Exception as _pfwb_exc:  # noqa: BLE001
+                            node.get_logger().warn(f"[prefetch:pre_grasp(reuse_slot)] 提交跳过: {_pfwb_exc}")
                 Path(args.log).write_text(json.dumps(record, indent=2), encoding="utf-8")
             elif kind == "nbv":
                 # 2026-12-24 进程内 NBV 直连 C++17 平滑执行器（彻底消除 31 s 三层子进程链）：
@@ -5718,6 +5858,7 @@ def main() -> int:
                                 chain=chain,
                                 max_joint_speed=(node.max_joint_speed_cap or 0.10),
                                 max_depth_mm=max_d_mm,
+                                ros_node=node,
                             )
                             seated_by_admittance = bool(ok_adm and seated)
                             step(name, ok_adm, f"admittance({f_ctrl}) {summary}")

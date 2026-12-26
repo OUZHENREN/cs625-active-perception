@@ -301,6 +301,141 @@ def robot_program_running(timeout_sec: float = 3.0) -> bool | None:
     return got.get("v")
 
 
+def check_control_health_inproc(
+    node,
+    *,
+    check_modes: bool = False,
+    timeout_sec: float = 2.0,
+) -> tuple[bool, dict, str | None]:
+    """Sub-second in-process four-gate health check reusing the caller's live ROS 2 node.
+
+    Avoids spawning a cold Python + rclpy subprocess (~5-8 s) while enforcing the exact same
+    real-hardware safety gates:
+      1. Reverse-control TCP sockets 50001/50003/50004 ESTAB;
+      2. `/eli_ros2_control_node/list_controllers` reports `arm_controller == active`;
+      3. `/joint_states` is actively flowing (or already fresh on caller node);
+      4. `/io_and_status_controller/robot_task_running` is not False;
+      5. Optional (`check_modes=True`): `safety_mode == 1 (NORMAL)` and `robot_mode == 7 (RUNNING)`.
+    """
+    import rclpy
+    from controller_manager_msgs.srv import ListControllers
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import JointState
+    from std_msgs.msg import Bool
+
+    sock_ok = sockets_ok()
+
+    # 1. arm_controller active via cached service client
+    ctrl_state: str | None = None
+    try:
+        cli = getattr(node, "_ch_list_ctrl_cli", None)
+        if cli is None:
+            cli = node.create_client(ListControllers, f"{CONTROLLER_MANAGER}/list_controllers")
+            setattr(node, "_ch_list_ctrl_cli", cli)
+        if cli.wait_for_service(timeout_sec=min(1.0, timeout_sec)):
+            fut = cli.call_async(ListControllers.Request())
+            deadline = time.time() + min(2.0, timeout_sec)
+            while not fut.done() and time.time() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.05)
+            resp = fut.result() if fut.done() else None
+            if resp is not None:
+                for c in resp.controller:
+                    if c.name == ARM_CONTROLLER:
+                        ctrl_state = c.state
+                        break
+    except Exception:  # noqa: BLE001
+        ctrl_state = None
+    ctrl_ok = (ctrl_state == "active")
+
+    # 2. /joint_states flowing (reuse caller's cached joint stream if available)
+    js_ok = False
+    if hasattr(node, "joints"):
+        try:
+            jmap = node.joints()
+            if isinstance(jmap, dict) and len(jmap) >= 6:
+                js_ok = True
+        except Exception:  # noqa: BLE001
+            js_ok = False
+    if not js_ok:
+        seen_js = {"n": 0}
+        sub_js = node.create_subscription(
+            JointState, "/joint_states", lambda _m: seen_js.__setitem__("n", seen_js["n"] + 1), 10
+        )
+        try:
+            deadline = time.time() + min(1.5, timeout_sec)
+            while time.time() < deadline and seen_js["n"] < 2:
+                rclpy.spin_once(node, timeout_sec=0.05)
+        finally:
+            node.destroy_subscription(sub_js)
+        js_ok = seen_js["n"] >= 2
+
+    # 3. /io_and_status_controller/robot_task_running (cached persistent latched+volatile sub)
+    task_cache = getattr(node, "_ch_task_running_cache", None)
+    if task_cache is None:
+        task_cache = {}
+        latched = QoSProfile(
+            depth=1,
+            history=HistoryPolicy.KEEP_LAST,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        cb_tr = lambda msg: task_cache.__setitem__("v", bool(msg.data))  # noqa: E731
+        subs_tr = (
+            node.create_subscription(Bool, "/io_and_status_controller/robot_task_running", cb_tr, latched),
+            node.create_subscription(Bool, "/io_and_status_controller/robot_task_running", cb_tr, 10),
+        )
+        setattr(node, "_ch_task_running_cache", task_cache)
+        setattr(node, "_ch_task_running_subs", subs_tr)
+    if "v" not in task_cache:
+        deadline = time.time() + min(0.5, timeout_sec)
+        while "v" not in task_cache and time.time() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+    prog_ok = task_cache.get("v") is not False
+
+    checks: dict[str, bool] = {
+        "sockets": sock_ok,
+        "controller": ctrl_ok,
+        "joint_states": js_ok,
+        "robot_program": prog_ok,
+    }
+
+    if check_modes:
+        if hasattr(node, "robot_modes"):
+            safety, robot = node.robot_modes(timeout=min(2.0, timeout_sec))
+        else:
+            from eli_common_interface.msg import RobotMode, SafetyMode
+
+            mcache: dict[str, int] = {}
+            latched = QoSProfile(
+                depth=1,
+                history=HistoryPolicy.KEEP_LAST,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            )
+            ms = [
+                node.create_subscription(
+                    SafetyMode, "/io_and_status_controller/safety_mode",
+                    lambda m: mcache.__setitem__("s", int(m.mode)), latched,
+                ),
+                node.create_subscription(
+                    RobotMode, "/io_and_status_controller/robot_mode",
+                    lambda m: mcache.__setitem__("r", int(m.mode)), latched,
+                ),
+            ]
+            try:
+                deadline = time.time() + min(2.0, timeout_sec)
+                while len(mcache) < 2 and time.time() < deadline:
+                    rclpy.spin_once(node, timeout_sec=0.05)
+            finally:
+                for s in ms:
+                    node.destroy_subscription(s)
+            safety, robot = mcache.get("s"), mcache.get("r")
+        checks["safety_mode"] = (safety == 1)
+        checks["robot_mode"] = (robot == 7)
+
+    return all(checks.values()), checks, ctrl_state
+
+
 def inspect() -> tuple[dict, str | None]:
     active, state = controller_active()
     running = robot_program_running()

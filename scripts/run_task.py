@@ -540,15 +540,18 @@ def main() -> int:
         print("[resume] 若恢复点在 grasp 之后，先确认夹爪仍夹着工件（resume_task.sh 会检查）。")
 
     recorder_started = False
+    recorder_start_proc: subprocess.Popen | None = None
     if args.confirm and not args.no_record:
         script = pathlib.Path(__file__).resolve().parent / "experiment_recorder.py"
         if script.exists():
-            subprocess.run(
+            # 异步拉起录波守护进程，避免阻塞首帧动作 2-3 s（finally 收尾前会确保启动完成再停止归档）
+            recorder_start_proc = subprocess.Popen(
                 [sys.executable, "-u", str(script), "start", "--world", args.world,
                  "--scope", args.scope, "--mode", args.mode, "--images"],
-                check=False)
+                cwd=str(REPO),
+            )
             recorder_started = True
-            print(f"experiment recorder: started ({args.world}/{args.scope}/{args.mode})")
+            print(f"experiment recorder: starting async ({args.world}/{args.scope}/{args.mode})")
         else:
             print("experiment recorder: script missing, run will not be recorded")
 
@@ -604,14 +607,12 @@ def main() -> int:
             step_path, _ = effective_for_step(args.scope, args.mode, merged, step)
             if (getattr(args, "world", "real") == "real"
                     and not getattr(args, "dry_run", False)
-                    and not getattr(args, "plan_only", False)):
-                # 每次真机运行前重发一次外部控制脚本 + 恢复速度滑条：
-                # 示教器一旦接管过（本地控制），控制器会"接受但不执行"或报 PATH_TOLERANCE，
-                # 2026-11-12 一天之内踩了两次；2026-11-18 又踩了一次（--force 就是为此加的）。
-                force = ["--force"] if args.resume else []
+                    and not getattr(args, "plan_only", False)
+                    and bool(getattr(args, "resume", False))):
+                # 仅在 --resume 续跑时显式前置 --force 重挂与漂移保护；
+                # 正常启动由 run_pick_and_place.py 首帧进程内完成全四项+safety/robot_mode 快检（<0.35 s，省 6-10 s 冷启）。
                 ready = subprocess.run([sys.executable, "-u",
-                                        str(REPO / "scripts" / "ensure_robot_ready.py")]
-                                       + force,
+                                        str(REPO / "scripts" / "ensure_robot_ready.py"), "--force"],
                                        capture_output=True, text=True, timeout=180)
                 print((ready.stdout or "").strip())
                 if ready.returncode != 0:
@@ -666,6 +667,11 @@ def main() -> int:
     finally:
         # 2026-11-19：失败提前 return 时 recorder 会一直跑且不归档，所以收尾放进 finally。
         if recorder_started:
+            if recorder_start_proc is not None and recorder_start_proc.poll() is None:
+                try:
+                    recorder_start_proc.wait(timeout=8.0)
+                except subprocess.TimeoutExpired:
+                    recorder_start_proc.terminate()
             stopped = subprocess.run(
                 [sys.executable, "-u",
                  str(pathlib.Path(__file__).resolve().parent / "experiment_recorder.py"),
