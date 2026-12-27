@@ -1,73 +1,50 @@
-# 仓库结构（2026-11-07）
+# 仓库结构（2026-12-27 更新）
 
-> 取代归档的 `project_layout.md`。本文只描述**现在**的结构。
+> 描述 2026-12-27 现行目录边界与职责划分；历史旧目录均归档于 `docs/archive/`。
 
-## 1. ROS 2 包（src/，12 个）
+## 1. ROS 2 包（`src/`，固定 12 个）
 
-| 包 | 职责 |
+| 包 | 职责与现行状态 |
 |---|---|
-| `cs625_ap_interfaces` | 消息/服务/动作定义 |
-| `cs625_ap_description` | 相机与工具扩展（含 `my_end_effector_link`） |
-| `cs625_sensor_adapter` | 相机输入归一化（品牌话题不出本包） |
-| `cs625_target_perception` | 目标位姿与定位质量接口 |
-| `cs625_view_generation` | 候选视角生成 |
-| `cs625_view_evaluation` | 策略打分与 episode 协调 |
-| `cs625_motion_adapter` | TF / IK / MoveIt 规划与执行适配 |
-| `cs625_task_orchestrator` | 任务级证据与抓取流程 |
-| `cs625_experiment_tools` | episode 汇总与实验指标 |
-| `cs625_simulation` | Gazebo 世界/传感器/真值 |
-| `cs625_bringup` | launch 组合与 profile |
-| `cs625_rviz_panel` | RViz 停靠面板（六模式时代的 UI，已冻结） |
+| `cs625_ap_interfaces` | 自定义消息/服务/动作定义（活跃） |
+| `cs625_ap_description` | CS625 + KWR75 + 2026-12-05 夹爪与相机 URDF/SRDF/网格（活跃，已消除腕部盲区） |
+| `cs625_sensor_adapter` | C++17 `overhead_usb_observer_node`（60 fps 全局相机）与 `kwr75_rt_driver_node`（活跃） |
+| `cs625_target_perception` | C++17 `libfast_cad_icp_capi.so`（`<250 ms` 亚毫米 ICP）与 `libfast_nbv_capi.so`（主动 NBV）（活跃） |
+| `cs625_motion_adapter` | C++17 `cs625_persistent_planner_executor`（平滑执行+465 mm 包络+防坠件）与 `cs625_realtime_admittance_node`（活跃） |
+| `cs625_bringup` | 真机/仿真 launch、MoveIt 场景与 C++ 实时栈配置（活跃） |
+| `cs625_simulation` | 真实工位 CAD 资产（`slot_body_only.stl`、`shielding_module.stl` 等）与历史 Gazebo 兼容层 |
+| `cs625_experiment_tools` | 实验汇总与指标脚本包 |
+| `cs625_view_generation` / `cs625_view_evaluation` / `cs625_task_orchestrator` | 保留 ROS 2 仿真评估包边界（算法主线已下沉至 C++17 库与 `sim_mujoco/`） |
+| `cs625_rviz_panel` | 历史 RViz 面板（已由 `cs625_hmi/` 取代，仅保留包边界） |
 
-## 2. 脚本分层（scripts/）
+## 2. 核心非包代码层
 
 ```text
-入口层
-  cs625_hmi/server.py            统一 Web 工业控制台（:7800，取代原 5 套旧 UI）
-  sim_mujoco/                    统一 MuJoCo 4.1 仿真/力控/NBV/数字孪生栈
-  resume_teaching.sh             历史示教续跑脚本（已停用）
-  recover_driver_stack.sh        重启驱动栈并等待就绪
-  recover_control.sh             轻量恢复（resend + 速度滑条）
+cs625_hmi/                          统一 Web 工业控制台（server.py / sim_runtime.py / ros_bridge.py / task_catalog.py / static/）
+sim_mujoco/                         统一 MuJoCo 4.1 仿真/力控核心/RL 训练/数字孪生栈（cell_env / force_control_core / rl_variable_damping / digital_twin_monitor）
+config/                             权威配置：tasks/{common,load_efficient,full_efficient}.yaml、handeye/、real/、cell_tables.yaml
 
-示教链路（scripts/teaching/）
-  teaching_sequence.py           0–18 步主链
-  teaching_debug.py              效率模式（分阶段/改参/归档）
-  plan_joint_locked.py           IK + 分支锁 + 速度契约的规划器
-  （注：分段执行与插入脚本在 scripts/ 根目录，不在 teaching/ 下）
-scripts/execute_assembly_chunks.py   分段执行 + 力矩看门狗
-scripts/compliant_insert.py          插入段 effort 监督
-  assembly_search.py             绕 TCP Y 的装配搜索
-  straighten_in_slot.py          槽内分步转平 + 自由转动空间测量
-  rvs_pose_client.py / rvs_fitness.py / pose_library.py / pose_math.py
-  adjust_tcp.py / verify_pose.py / set_observation_pose.py / promote_baseline.py
-  record_slot_reference.py       人工对齐后反算槽位姿
+scripts/                            真机与离线工具链
+  ├── run_task.py / run_pick_and_place.py        效率主线入口与阶段执行器
+  ├── pipeline/                                  模块化管线（perception_nbv / moveit_prefetch / grasp_and_transit /
+  │                                              insertion_and_unload / carry_trace / safety_guards / cpp_smooth_client / gripper_bridge）
+  ├── measure_object.py / coarse_pose.py / perception_6dof.py / nbv_from_reference.py   视觉测量、RGB 端板 Y 融合与主动 NBV
+  ├── real_roller_admittance_insert.py / force_admittance_stream.py / ft_sensor_node.py 125 Hz 双滚轮轴导纳与 KWR75 驱动
+  ├── retreat_from_insert_trace.py / return_workpiece_to_table.py / release_on_table_and_exit.py  异常退槽/放回/桌上脱困
+  ├── calibrate_grasp_trim.py / fit_spline_from_seated_trace.py                  STL 抓取对称审计与精确 FK 样条逆解工具
+  ├── safety_limits.py / execute_assembly_chunks.py / plan_pose_ik.py / control_health.py / rehang_after_manual.py
+  ├── experiment_recorder.py / archive_experiment.py / pre_commit_check.sh / check_docs.py / sync_worklog.sh
+  ├── paper_tools/                               大论文/小论文文献矩阵与图表脚本
+  └── teaching/                                  已停用历史示教目录（仅 pose_math.py 供 T_S_TCP 几何换算复用）
 
-环境与自检
-  model_environment.py / build_sim_world.py / apply_environment_collision.py
-  control_health.py / preflight_motion.py / check_docs.py
-
-实验与归档
-  experiment_recorder.py / archive_experiment.py / sync_worklog.sh
+test/                               737+ 离线与真编译 C++17 / MuJoCo / ROS 2 集成回归测试（含 conftest.py）
 ```
 
-## 3. 数据目录（runtime/，不入版本控制）
+## 3. 运行产物与不可改动外部目录
 
 ```text
-environment/latest/model.json     环境模型（门禁要求 <2 h）
-rvs_teaching/*.json               RVS 采集 T1/T2/T3（含 fitness）
-slot_reference_verified.json      已验证槽位姿（插入权威）
-pose_library.json                 位姿库
-teaching_run_state.json           最后成功阶段（供 --resume）
-debug_runs/<stamp>/               效率模式每次运行的完整归档
-logs/                             驱动栈与运行日志
+runtime/                                  运行态缓存/测量/插装录波/日志（不入 Git）
+~/cs625_experiment_archive/               20 Hz 完整实验归档与顶置双流视频
+~/cs625_legacy_underlay_jazzy/            师兄只读栈（不可修改）
+docs/archive/                             只读历史文档与归档方案
 ```
-
-## 4. 不可改动
-
-```text
-~/cs625_legacy_underlay_jazzy/            师兄的只读栈（冻结，参考用）
-~/cs625_legacy_sim_snapshot_20261024/     旧仿真快照
-docs/archive/                             历史文档
-```
-
-> 来源：由归档原件 `project_layout.md` 更新而来（包边界沿用，脚本层与数据目录按现状重写）。

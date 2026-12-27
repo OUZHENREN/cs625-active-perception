@@ -110,7 +110,7 @@ eli_driver_->writeServoj(position_commands_, recv_timeout_ * 1000, false, false)
 ## 6. 与论文结构的关系
 
 ```text
-第 5 章 力控（见 2026-11-29_THESIS_OUTLINE_V2_REVISED.md §5.6）：
+第 5 章 力控（历史稿 2026-11-29_THESIS_OUTLINE_V2_REVISED.md 已归档，现行见 `docs/plans/2026-12-25_PLAN_THESIS_V3.md` 第 5 章）：
   基线 A1 = 固定位姿开环重复性下界；A2 = 逐次视觉引导直插真实基线（可选增设厂商力控对照）
   本文主线 B = KWR75 重力补偿 + 接触状态机 + 分段位置型导纳（变阻尼 RL 降级为仿真/选做扩展）
   对照指标：插入成功率、力/力矩峰值、分段用时、到位/转正残差
