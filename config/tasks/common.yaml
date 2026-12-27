@@ -33,7 +33,7 @@ approach_motion:
   cartesian_dwell_s: 0.05        # 每段之间的停顿
   cartesian_velocity: 0.06       # 速度缩放上限（2026-12-24 效率档）
   pre_grasp_high_offset_m: 0.36  # 动态高空入口高度（grasp_z + 360 mm，避开实测工件静碰体）
-  graded_speed_caps_rad_s: [0.20, 0.10, 0.045]  # C++17 单发三级平滑降速（高空 0.20→预抓 0.10→最终垂直进槽 0.045）
+  graded_speed_caps_rad_s: [0.30, 0.12, 0.045]  # C++17 单发三级平滑降速（高空空载 0.30→预抓 0.12→最终垂直进槽 0.045）
   motor_guard_backoff_tool_x_m: 0.010  # L 型预抓取纯竖直下降段沿工具 +X 退让 +10 mm（真机/仿真单一权威，全程保护座余量 ≥7 mm）
   grasp_final_backoff_tool_x_m: 0.0015  # 水平慢滑入最终抓位保留 +1.5 mm 工具 +X 余量（保护座 0.85→2.35 mm，24 mm 夹爪舌仍吃满扶手孔）
   grasp_slide_velocity: 0.025  # L 型末段纯水平滑入速度 (m/s)
@@ -873,10 +873,11 @@ safety_limits:
   planning_recommended_j4_deg: [-120.0, 120.0]
   planning_max_wrist_delta_deg: 45.0
   max_joint_speed_rad_s: 0.20
-  hard_max_joint_speed_rad_s: 0.20
+  hard_max_joint_speed_rad_s: 0.30
+  unload_max_joint_speed_rad_s: 0.20
   explicit_fast_unloaded_max_rad_s: 0.30
   max_joint_accel_rad_s2: 0.35
-  loaded_max_joint_accel_rad_s2: 0.20
+  loaded_max_joint_accel_rad_s2: 0.12
   max_joint_delta_rad: 0.44
   effort_cap_empty_nm: 25.0
   effort_cap_workpiece_nm: 45.0
@@ -888,7 +889,7 @@ safety_limits:
     via_tcp_xyz_m: [0.76, 0.48, 0.90]  # 跨桌高空安全过道点（465 mm 工件底端 Z>=0.435 m，肘角 <= -46°）
     obs_reroute_max_z_m: 0.98      # 走廊遇障碍绕高上限（防止 1.06 m 撞 elbow=-45° 限位）
     above_pre_insert_mm: 80.0      # 插槽正上方门廊高度（pre_insert + 80 mm），再以 <=0.10 rad/s 纯竖直落入
-    loaded_transit_accel_rad_s2: 0.20  # 16.26 kg 带件平滑加速度上限（杜绝 PATH_TOLERANCE_VIOLATED err=-4）
+    loaded_transit_accel_rad_s2: 0.12  # 16.26 kg 带件柔顺加速度上限（2026-12-27 消除搬运发飘与微振）
   # 底座桌后缘实测银色配重块（带蓝色三角贴纸，实高 ~8 cm + 5 mm 裕度 = 0.085 m）统一碰撞禁区 AABB（base_link 系，m），真机 C++17 与 MuJoCo 共用
   counterweight_aabb_m: [-0.08, 0.14, 0.00, 0.34, 0.41, 0.085]
 
@@ -980,18 +981,18 @@ insert_admittance:
   # 速度前馈连续滞后预算（适配实机 τ=0.22 s 伺服滞后）
   lag_feedforward_tau_s: 0.22
   lag_base_margin_mm: 2.5
-  # 接触感知自适应连续进给（稳态温和档：无阻巡航提速，遇阻平滑降慢）
+  # 接触感知自适应连续进给（2026-12-27 软入槽+快巡航+稳着陆+锁Z转正）
   air_lead_depth_mm: 100.0
-  air_feed_mm_s: 16.0            # 0-100 mm 无接触空程进给 (mm/s)
-  slot_cruise_feed_mm_s: 10.0    # 100-380 mm 槽内零阻力巡航进给 (mm/s)
-  slot_feed_mm_s: 4.0            # 接触区或深段柔顺进给 (mm/s)
+  air_feed_mm_s: 12.0            # 0-100 mm 槽口温和导引（零跳变软起动+避免侧板硬撞滚轮）
+  slot_cruise_feed_mm_s: 16.0    # 100-405 mm 槽内零阻力巡航进给 (mm/s)
+  slot_feed_mm_s: 2.5            # 接触区或 >=412 mm 深段柔顺软着陆进给 (mm/s)
   contact_slow_force_n: 5.0
   contact_slow_moment_nm: 1.5
-  deep_slow_depth_mm: 380.0
-  straighten_duration_s: 10.0    # 槽底绕双滚轮轴纯转正时长 (s)
-  # 真机 6-DOF 延迟稳定导纳参数（B_x=B_y=3000 > 2800 N·s/m 稳定下界；K_z = 0 严格保持无源轴向追踪）
-  B_xyz: [3000.0, 3000.0, 1500.0]
-  K_xyz: [19.5, 19.5, 0.0]       # K_z = 0 严格保持无源轴向追踪
+  deep_slow_depth_mm: 412.0
+  straighten_duration_s: 11.5    # 槽底锁Z/rx/rz纯绕双滚轮轴平稳转正时长 (s)
+  # 真机 6-DOF 延迟稳定导纳参数（B_x=B_y=3000 侧向防乒乓；B_z=1600 触底不弹跳且 STRAIGHTEN 锁死 Z）
+  B_xyz: [3000.0, 3000.0, 1600.0]
+  K_xyz: [19.5, 19.5, 0.0]       # K_x=K_y=19.5 保持12-24稳态回中（防100-150mm扰动后不回中）；K_z=0 无源轴向追踪
   # 槽内与转正离散 Y 拨动默认关闭（仅保留仿真/消融开关，真机严禁叠加未校验延迟裕度的离散横推）
   in_slot_y_center_enabled: false
   in_slot_y_center_step_mm: 0.5
@@ -1003,13 +1004,13 @@ insert_admittance:
   straighten_y_center_enabled: false
   straighten_y_center_max_mm: 2.0
   straighten_y_center_m_trigger_nm: 2.0
-  B_rx: 220.0                    # 独立底部滚轮轴滚转阻尼（适配 τ=0.22 s 滞后相位裕度）
-  K_rx: 1.5                      # 极低回中刚度，防止把已调平滚轮轴往初始抓偏角拉回
+  B_rx: 210.6                    # 12-24 实机验证稳态滚转阻尼（杜绝 0.22s 滞后过冲；STRAIGHTEN 常规锁死 rx、超 4 N·m 才柔顺泄荷）
+  K_rx: 3.0                      # 低回中刚度（配合空程 0.8 N·m 死区防零漂，槽底不与 0.8° 滚转调平对抗）
   max_corr_rx_deg: 2.5           # 覆盖抓持滚转偏斜与多角度误差
   max_corr_y_mm: 26.0
   B_ry: 120.0
   K_ry: 7.2
-  B_rz: 500.0
+  B_rz: 500.0                    # 12-24 稳态偏航阻尼（杜绝 455mm 工件偏航扭转甩偏底端）
   K_rz: 20.4
   # 入口槽口顶面碰触主动避让（RIM_SEARCH 仅覆盖 <=110 mm 槽口区，彻底杜绝 140-185 mm 槽内误触推墙）
   rim_search_enabled: true
@@ -1022,9 +1023,9 @@ insert_admittance:
   rim_search_max_x_mm: 10.0      # 累计 X 找正限幅 ±10 mm
   rim_search_max_y_mm: 8.0       # 累计 Y 找正限幅 ±8 mm
   rim_search_max_attempts: 4     # 最多试探 4 次，仍顶住则安全中止
-  # 槽底防单角提前触底调平门
-  bottom_level_mx_threshold_nm: 3.5
-  bottom_level_mx_release_nm: 3.0
+  # 槽底防单角提前触底调平门（单边滚轮先触底时软滚转压平至 |Mx|<=1.5 N·m 再进 STRAIGHTEN）
+  bottom_level_mx_threshold_nm: 2.0
+  bottom_level_mx_release_nm: 1.5
   deadband_f_n: 2.0
   deadband_m_nm: 0.35
   soft_relief_fx_n: 12.0
@@ -1033,8 +1034,10 @@ insert_admittance:
   hard_m_raw_nm: 17.5
   hard_delta_m_nm: 13.5
   hard_delta_f_n: 55.0
-  in_slot_max_joint_speed_rad_s: 0.05
-  # 12-24 真机 120719/123800 丝滑落座实测标称样条（0-165 mm 对齐 -9.5° 入口线，225 mm 处 -4.2 mm / -11.35°）
+  in_slot_max_joint_speed_rad_s: 0.07
+  # 12-24 真机 120719/123800 及 2026-12-27 215949 实测一次落座（peak_mraw=12.60 N·m）权威标称样条
+  # 注：2026-12-27 实测验证直接叠加 corr 到样条会因三次样条过冲+姿态耦合导致 421 mm 处 tcp_x 偏后 3.3 mm、tilt=-12.17° 撞左壁（Fy=+43.9 N），
+  # 需在离线主对话用真实 TCP/pivot 逆解拟合（严禁直接把 corr_x/corr_y 相加）。
   nominal_spline_knots:
     - [0.0, 0.00, 0.00, -9.50]
     - [165.0, 0.00, 0.00, -9.50]

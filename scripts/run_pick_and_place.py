@@ -144,6 +144,9 @@ def sync_attached_workpiece(profile: str, node=None) -> bool:
                     rclpy.spin_until_future_complete(node, fut, timeout_sec=5.0)
                     res = fut.result()
                     if res is None or not bool(getattr(res, "success", False)):
+                        if lbl in ("world_remove", "world_remove_after_detach") and res is not None:
+                            # 世界场景里本就不存在同名工件时 MoveIt 会返回 success=False，属无害清理，严禁中断 attach/detach 退回慢速子进程
+                            continue
                         all_ok = False
                         print(f"[scene:inproc:{lbl}] {'超时' if res is None else '被拒绝'}")
                         break
@@ -2411,6 +2414,9 @@ class Runner(Node):
                     _carrying_now = (_PAYLOAD.get("profile") == "workpiece")
                     import safety_limits as _sl_spd
                     _loaded_max, _unloaded_max = _sl_spd.load_speed_limits()
+                    if str(getattr(self, "flow", "")).strip() == "unload":
+                        _u_lim = _sl_spd.load_unload_speed_limit()
+                        _loaded_max, _unloaded_max = _u_lim, _u_lim
                     _spd = resolve_real_phase_speed_rad_s(
                         phase,
                         carrying=_carrying_now,
@@ -2421,7 +2427,10 @@ class Runner(Node):
                     )
                     _eff_safety_prof = (
                         "unloaded_observe"
-                        if (not _carrying_now and (phase.startswith(("observe:", "nbv:")) or phase in ("baseline", "standby", "standby_dual_table")))
+                        if (not _carrying_now and (
+                            phase.startswith(("observe:", "nbv:", "pre_grasp"))
+                            or phase in ("baseline", "standby", "standby_dual_table", "goto_park_pose")
+                        ))
                         else "loaded"
                     )
                     used_cpp, ok_cpp, detail_cpp = self._try_cpp_smooth_execute(

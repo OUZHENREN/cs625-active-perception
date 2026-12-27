@@ -537,7 +537,18 @@ def test_abnormal_exit_anti_hang_and_static_workpiece_cleanup():
     2. `retreat_from_insert_trace.should_advance_retreat_waypoint` 在 16.26 kg 重力下垂（0.018 rad）下
        0.35 s 稳定放行、绝不死等，同时对真实卡死（>0.040 rad 持续 3 s）安全中止。
     """
+    import inspect
     import retreat_from_insert_trace as rfit
+    from cs625_hmi.task_catalog import MAINTENANCE_ACTIONS
+
+    # 0. Persisted retreat defaults: 25.0 N·m / 60.0 N in function signature, CLI parser, and HMI hint
+    sig = inspect.signature(rfit.run_real_retreat)
+    assert sig.parameters["max_m_raw_nm"].default == 25.0
+    assert sig.parameters["max_delta_f_n"].default == 60.0
+    src_rfit = (REPO_ROOT / "scripts" / "retreat_from_insert_trace.py").read_text(encoding="utf-8")
+    assert '"--max-m-raw", type=float, default=25.0' in src_rfit
+    assert '"--max-df", type=float, default=60.0' in src_rfit
+    assert "25.0 N·m / 60 N" in MAINTENANCE_ACTIONS["retreat_from_insert_trace"]["hint"]
 
     # 1. Anti-hang waypoint advancement under 16.26 kg gravity droop
     assert rfit.should_advance_retreat_waypoint(0.010, 0.010, 0.0) == (False, False)  # cmd still moving

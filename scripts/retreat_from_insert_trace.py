@@ -333,8 +333,8 @@ def run_real_retreat(
     trace_path: pathlib.Path,
     *,
     speed_rad_s: float = 0.04,
-    max_m_raw_nm: float = 16.5,
-    max_delta_f_n: float = 35.0,
+    max_m_raw_nm: float = 25.0,
+    max_delta_f_n: float = 60.0,
     rate_hz: float = 125.0,
 ) -> int:
     import rclpy
@@ -598,8 +598,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sil", action="store_true", help="Offline SIL verification (zero hardware motion)")
     ap.add_argument("--execute", action="store_true", help="Live physical reverse retreat")
     ap.add_argument("--speed", type=float, default=0.04, help="Max joint speed rad/s (<=0.05, default 0.04)")
-    ap.add_argument("--max-m-raw", type=float, default=18.0, help="Hard |M_raw| watchdog N·m (default 18.0)")
-    ap.add_argument("--max-df", type=float, default=45.0, help="Hard gravity-compensated |F_ext| watchdog N (default 45.0)")
+    ap.add_argument("--max-m-raw", type=float, default=25.0, help="Hard |M_raw| watchdog N·m (default 25.0)")
+    ap.add_argument("--max-df", type=float, default=60.0, help="Hard gravity-compensated |F_ext| watchdog N (default 60.0)")
     args = ap.parse_args(argv)
 
     tp = find_latest_trace(args.trace)

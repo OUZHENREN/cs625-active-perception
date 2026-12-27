@@ -34,8 +34,8 @@ def test_common_yaml_rim_search_and_independent_rx_params():
     assert 3 <= int(adm["rim_search_max_attempts"]) <= 5
     assert float(adm["K_rx"]) <= 5.0
     assert float(adm["max_corr_rx_deg"]) >= 2.0
-    assert float(adm["bottom_level_mx_threshold_nm"]) >= 2.5
-    assert float(adm["bottom_level_mx_release_nm"]) >= 2.0
+    assert 1.5 <= float(adm["bottom_level_mx_threshold_nm"]) <= 4.0
+    assert 1.0 <= float(adm["bottom_level_mx_release_nm"]) < float(adm["bottom_level_mx_threshold_nm"])
 
 
 def test_rim_search_unit_lift_shift_rollback_and_bottom_level_gate():

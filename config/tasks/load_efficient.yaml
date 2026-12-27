@@ -45,7 +45,7 @@ phase_speeds:
     velocity: 0.06
     time_scale: 1.0
     chunks: 1
-    joint_speed: 0.20
+    joint_speed: 0.30
   grasp:
     velocity: 0.045
     time_scale: 1.0
@@ -83,7 +83,7 @@ phase_speeds:
     - 80
 observe_checks:
   workpiece_fine: python3 scripts/measure_object.py --preset workpiece --stage fine
-    --groups 3 --frames 2 --early-stop --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
+    --groups 2 --frames 2 --early-stop --out runtime/measurements/workpiece_latest.json --prior runtime/measurements/workpiece_coarse.json
   # 2026-12-22 所有者定案：默认跳过插槽粗观测、桌面观测与多余 baseline 中转；
   # 工件最多 3 组 / 插槽最多 2 组且高置信早停，插槽位姿改为滚动留存（仅拦截物理野值）。
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
@@ -99,7 +99,7 @@ observe_checks:
   workpiece_coarse_efficient: python3 scripts/measure_object.py --preset workpiece
     --stage coarse --groups 2 --frames 1 --early-stop --cluster-tol-mm 15
     --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release --prior-max-age-min 0
-observe_settle_sec: 1.8
+observe_settle_sec: 1.0
 process_images: false
 environment_gate: measurement
 # 2026-12-19 所有者：效率模式默认跳过"环境模型重建(model:* 重测台面)"——桌子碰撞体固定、不每次重测。

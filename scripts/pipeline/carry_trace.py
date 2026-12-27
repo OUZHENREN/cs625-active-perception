@@ -210,8 +210,8 @@ class ReverseTablePlan:
     grasp_tcp_xyz: list[float] = field(default_factory=list)
     transit_waypoints: list[list[float]] = field(default_factory=list)
     descent_waypoints: list[list[float]] = field(default_factory=list)
-    transit_speed_rad_s: float = 0.05
-    descent_speed_rad_s: float = 0.025
+    transit_speed_rad_s: float = 0.15
+    descent_speed_rad_s: float = 0.03
     est_duration_s: float = 0.0
     phases_covered: list[str] = field(default_factory=list)
 
@@ -235,8 +235,8 @@ def build_reverse_table_plan(
     max_joint_continuity_rad: float = 0.12,
     max_tcp_continuity_mm: float = 25.0,
     descent_height_m: float = 0.15,
-    transit_speed_rad_s: float = 0.05,
-    descent_speed_rad_s: float = 0.025,
+    transit_speed_rad_s: float = 0.15,
+    descent_speed_rad_s: float = 0.03,
     ignore_inactive: bool = False,
 ) -> ReverseTablePlan:
     """Build a speed-graded reversed trajectory from live `q_now_rad` back to tabletop `grasp`."""
@@ -394,8 +394,8 @@ def build_reverse_table_plan(
     else:
         descent_wps = [[round(float(v), 6) for v in qk] for qk in rev_q]
 
-    t_spd = float(np.clip(transit_speed_rad_s, 0.01, 0.08))
-    d_spd = float(np.clip(descent_speed_rad_s, 0.01, 0.04))
+    t_spd = float(np.clip(transit_speed_rad_s, 0.01, 0.20))
+    d_spd = float(np.clip(descent_speed_rad_s, 0.01, 0.05))
     est_s = round(_estimate_path_duration_s(transit_wps, t_spd) + _estimate_path_duration_s(descent_wps, d_spd), 1)
     phases_cov = list(dict.fromkeys(str(w.get("phase", "")) for w in raw_wps_run[: best_seg_k + 1] if w.get("phase")))
 

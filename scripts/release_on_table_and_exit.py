@@ -509,9 +509,9 @@ def execute_on_table_release_and_exit(
     if not skip_health_check:
         import control_health as ch
 
-        ok_h, det_h = ch.check_control_health_inproc(node, check_modes=True, timeout_sec=2.0)
+        ok_h, det_h, err_h = ch.check_control_health_inproc(node, check_modes=True, timeout_sec=2.0)
         if not ok_h:
-            print(f"SAFETY_BLOCK: 四项健康门未通过，拒绝脱困：{det_h}", file=sys.stderr)
+            print(f"SAFETY_BLOCK: 四项健康门未通过，拒绝脱困：{err_h or det_h}", file=sys.stderr)
             return 11
 
     # Step 1: Close gripper smoothly to 240.0 mm (pos=0) and readback confirm <= 2.0 mm (span <= 242 mm)

@@ -114,7 +114,7 @@ class HMIController:
         self.limits_deg = sl.load_joint_limits_deg()
         self.ft_limits = self._load_ft_limits_from_common()
         self.estop_active: bool = False
-        self.speed_tier_rad_s: float = 0.20
+        self.speed_tier_rad_s: float = 0.30
         self.nbv_mode: str = "fisher_active"
 
         # Gripper & hand-guiding safety flags
@@ -155,7 +155,7 @@ class HMIController:
             "verified_at_ts": 0.0,
             "scope": "load",
             "controller_mode": "B",
-            "speed_tier_rad_s": 0.20,
+            "speed_tier_rad_s": 0.30,
             "nbv_mode": "fisher_active",
             "reuse_slot_pose": False,
             "max_depth_mm": 0.0,
@@ -1344,9 +1344,9 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if scope not in ("load", "unload", "full"):
             scope = "load"
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
-        real_cap = float(np.clip(speed_tier, 0.05, 0.30))
+        real_cap = float(np.clip(speed_tier, 0.05, 0.20 if scope == "unload" else 0.30))
         if speed_tier > 0.30 + 1e-6:
-            real_cap = 0.20
+            real_cap = 0.20 if scope == "unload" else 0.30
         ctrl.speed_tier_rad_s = real_cap
         ctrl_mode = str(body.get("controller_mode", "B"))
         if ctrl_mode not in ("B", "C_RL", "legacy"):
@@ -1450,9 +1450,9 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         if scope not in ("load", "unload", "full"):
             scope = "load"
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
-        real_cap = float(np.clip(speed_tier, 0.05, 0.30))
+        real_cap = float(np.clip(speed_tier, 0.05, 0.20 if scope == "unload" else 0.30))
         if speed_tier > 0.30 + 1e-6:
-            real_cap = 0.20
+            real_cap = 0.20 if scope == "unload" else 0.30
         ctrl.speed_tier_rad_s = real_cap
         ctrl_mode = str(body.get("controller_mode", "B"))
         if ctrl_mode not in ("B", "C_RL", "legacy"):

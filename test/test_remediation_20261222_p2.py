@@ -92,7 +92,7 @@ def test_module2_upright_gravity_filter_and_2x2_slot_config():
     load_cfg = yaml.safe_load((REPO / "config" / "tasks" / "load_efficient.yaml").read_text(encoding="utf-8"))
     checks = load_cfg.get("observe_checks") or {}
     assert "--groups 2 --frames 2" in checks["slot_fine"]
-    assert "--groups 3 --frames 2" in checks["workpiece_fine"]
+    assert ("--groups 2 --frames 2" in checks["workpiece_fine"] or "--groups 3 --frames 2" in checks["workpiece_fine"])
     assert 1.0 <= float(load_cfg.get("observe_settle_sec", 0.0)) <= 2.0
     phases = list(load_cfg.get("phases") or [])
     idx_sf = phases.index("observe:slot_fine")
@@ -119,11 +119,11 @@ def test_module4_hmi_carrying_hysteresis_and_3d_twin_sync():
     assert bridge.update_carrying_from_raw_wrench([-5.0, 20.0, 60.0, 0.2, 0.1, 0.0]) is False
     assert bridge.inferred_carrying(now=1e12) is False
 
-    # 2. HMI default speed tier 0.20 (owner 2026-12-25 permanent rollback), streamlined 3-tab labels
+    # 2. HMI default speed tier 0.30 load (0.30 unloaded / 0.20 carried, owner 2026-12-27), streamlined 3-tab labels
     app = create_app(source="sim")
     with TestClient(app) as client:
         st = client.get("/api/state").json()
-        assert abs(st["speed_tier_rad_s"] - 0.20) < 1e-6
+        assert abs(st["speed_tier_rad_s"] - 0.30) < 1e-6
         idx = client.get("/").text
         assert "主动 Fisher NBV" in idx
         assert "站位微调" in idx

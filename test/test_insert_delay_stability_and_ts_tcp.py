@@ -26,32 +26,12 @@ import real_roller_admittance_insert as rrai  # noqa: E402
 from sim_mujoco.force_control_core import ContactState  # noqa: E402
 
 
-def test_t_s_tcp_analytically_preserves_workpiece_pose_in_slot():
-    """改变 grasp_in_workpiece_frame 后，T_S_TCP 必须令物理工件在插槽中的位姿与 2026-11-24 标定严格一致。"""
-    cfg = yaml.safe_load((REPO_ROOT / "config" / "tasks" / "common.yaml").read_text(encoding="utf-8"))
-    g = cfg["grasp_in_workpiece_frame"]
-
-    T_old_wp_tcp = np.eye(4, dtype=float)
-    T_old_wp_tcp[:3, :3] = R.from_quat(pm._T_WP_TCP_20261124_Q).as_matrix()
-    T_old_wp_tcp[:3, 3] = pm._T_WP_TCP_20261124_T
-
-    T_cur_wp_tcp = np.eye(4, dtype=float)
-    T_cur_wp_tcp[:3, :3] = R.from_quat(g["quaternion"]).as_matrix()
-    T_cur_wp_tcp[:3, 3] = g["translation"]
-
-    T_slot_wp_anchor = pm.T_S_TCP_20261124 @ np.linalg.inv(T_old_wp_tcp)
-    T_slot_wp_active = pm.T_S_TCP @ np.linalg.inv(T_cur_wp_tcp)
-
-    pos_err_mm = float(np.linalg.norm(T_slot_wp_active[:3, 3] - T_slot_wp_anchor[:3, 3]) * 1000.0)
-    rot_err_deg = float(
-        np.degrees(np.linalg.norm(R.from_matrix(T_slot_wp_active[:3, :3] @ T_slot_wp_anchor[:3, :3].T).as_rotvec()))
-    )
-    assert pos_err_mm < 1e-6, f"槽内工件原点漂移 {pos_err_mm} mm"
-    assert rot_err_deg < 1e-6, f"槽内工件滚轮倾角漂移 {rot_err_deg}°"
-
-    # Confirm the ~1.76 mm Y shift & ~0.41 deg roll correction were actually applied relative to legacy T_S_TCP_20261124
-    delta_t_mm = (pm.T_S_TCP[:3, 3] - pm.T_S_TCP_20261124[:3, 3]) * 1000.0
-    assert abs(delta_t_mm[1] - (-1.758)) < 0.05, f"未补偿 -1.758 mm 对称抓取 Y 偏移: {delta_t_mm}"
+def test_t_s_tcp_is_pure_level_diag_without_legacy_1124_tilt():
+    """T_S_TCP 保持纯 diag(-1, 1, -1) 零倾角，不注入 2026-11-24 旧快照的 ZX 平面滚转与 Y 偏移。"""
+    expected_R = np.diag([-1.0, 1.0, -1.0])
+    expected_t = np.array([-0.0975, -0.193, -0.1365], dtype=float)
+    assert np.allclose(pm.T_S_TCP[:3, :3], expected_R, atol=1e-9), f"T_S_TCP 旋转含非零倾角: {pm.T_S_TCP[:3, :3]}"
+    assert np.allclose(pm.T_S_TCP[:3, 3], expected_t, atol=1e-9), f"T_S_TCP 平移偏移: {pm.T_S_TCP[:3, 3]}"
 
 
 def _simulate_delayed_stiff_narrow_slot(common_override: dict) -> dict:

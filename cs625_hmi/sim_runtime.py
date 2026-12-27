@@ -1037,7 +1037,10 @@ class MuJoCoSimRuntime:
             if not seg_prof:
                 seg_prof = (
                     "unloaded_observe"
-                    if (not seg_carrying and (phase_name.startswith(("observe:", "nbv:")) or phase_name in ("baseline", "standby", "standby_dual_table")))
+                    if (not seg_carrying and (
+                        phase_name.startswith(("observe:", "nbv:", "pre_grasp"))
+                        or phase_name in ("baseline", "standby", "standby_dual_table", "goto_park_pose")
+                    ))
                     else "loaded"
                 )
             active_lims = joint_lims_obs if seg_prof == "unloaded_observe" else joint_lims_loaded

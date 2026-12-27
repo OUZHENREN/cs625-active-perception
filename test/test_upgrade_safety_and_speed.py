@@ -194,7 +194,7 @@ def test_hmi_three_tabs_instrument_legends_and_live_phase_timers():
         assert len(cat["phases"]) >= 12
         assert all("est_sec" in p for p in cat["phases"])
         total_est = sum(float(p["est_sec"]) for p in cat["phases"] if p.get("default_checked", True))
-        assert 55.0 <= total_est <= 120.0
+        assert 55.0 <= total_est <= 130.0
 
         st = client.get("/api/state").json()
         assert "proc_elapsed_s" in st

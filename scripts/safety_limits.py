@@ -94,8 +94,8 @@ def load_min_self_clearance_mm(path: pathlib.Path = COMMON_YAML) -> float:
 def load_speed_limits(path: pathlib.Path = COMMON_YAML) -> tuple[float, float]:
     """Return authoritative (loaded_max_joint_speed_rad_s, unloaded_default_max_rad_s).
 
-    Owner 2026-12-25 permanent rule: default speed is 0.20 rad/s for BOTH loaded and unloaded;
-    0.30 rad/s requires explicit manual override (`load_explicit_fast_unloaded_max_rad_s`).
+    Owner 2026-12-27 approved load speed tiers: unloaded default 0.30 rad/s, carried default 0.20 rad/s
+    (with smooth loaded accel 0.12 rad/s²). Unload scope stays at 0.20 / 0.20 rad/s (`load_unload_speed_limit`).
     """
     sec = load_safety_limits(path)
     try:
@@ -103,10 +103,19 @@ def load_speed_limits(path: pathlib.Path = COMMON_YAML) -> tuple[float, float]:
     except Exception:
         loaded = 0.20
     try:
-        unloaded = max(loaded, min(0.30, float(sec.get("hard_max_joint_speed_rad_s", 0.20))))
+        unloaded = max(loaded, min(0.30, float(sec.get("hard_max_joint_speed_rad_s", 0.30))))
     except Exception:
-        unloaded = 0.20
+        unloaded = 0.30
     return loaded, unloaded
+
+
+def load_unload_speed_limit(path: pathlib.Path = COMMON_YAML) -> float:
+    """Authoritative speed ceiling for unload scope (one tier below load: 0.20 rad/s)."""
+    sec = load_safety_limits(path)
+    try:
+        return max(0.05, min(0.25, float(sec.get("unload_max_joint_speed_rad_s", 0.20))))
+    except Exception:
+        return 0.20
 
 
 def load_explicit_fast_unloaded_max_rad_s(path: pathlib.Path = COMMON_YAML) -> float:

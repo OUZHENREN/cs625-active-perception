@@ -258,7 +258,7 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "moves_robot": True,
         "confirm_needed": True,
         "cmd": [sys.executable, "scripts/retreat_from_insert_trace.py", "--execute"],
-        "hint": "【严格两段第 1 步·仅限带件在槽内】按增量实录 6 轴关节轨迹精确倒放退回 pre_insert 悬停（含 16.5 N·m / 35 N 保护与带件物理互锁）；脱槽目视确认后再决定重插或放回桌面",
+        "hint": "【严格两段第 1 步·仅限带件在槽内】按增量实录 6 轴关节轨迹精确倒放退回 pre_insert 悬停（含 25.0 N·m / 60 N 保护与带件物理互锁）；脱槽目视确认后再决定重插或放回桌面",
     },
     "return_workpiece_to_table": {
         "label": "② 沿原轨迹放回桌面",
@@ -321,27 +321,26 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
 }
 
 
-# Calibrated per-phase target durations (seconds) for 2026-12-25 fused 60 s pipeline
-# (60fps overhead coarse + 7ms C++17 NBV + single-shot graded pre_grasp + 2-anchor transit + 125Hz C_RL_v5.1)
+# Calibrated per-phase real-hardware measured durations (seconds, anchored to 2026-12-27 runs: ~105 s reuse / ~117 s full)
 PHASE_EST_SEC: dict[str, float] = {
-    "observe:workpiece_coarse_efficient": 1.0,
-    "observe:workpiece_coarse": 1.0,
-    "nbv:workpiece": 4.5,
-    "measure:workpiece_fine": 8.0,
-    "observe:slot_fine": 11.0,
+    "observe:workpiece_coarse_efficient": 0.8,
+    "observe:workpiece_coarse": 0.8,
+    "nbv:workpiece": 6.4,
+    "measure:workpiece_fine": 5.5,
+    "observe:slot_fine": 11.5,
     "observe:slot_coarse": 8.0,
-    "pre_grasp": 7.5,
+    "pre_grasp": 19.0,
     "gripper_init": 0.0,
     "grasp": 0.0,
-    "grip": 2.0,
-    "lift": 9.0,
+    "grip": 4.5,
+    "lift": 18.0,
     "transit": 0.0,
     "staging": 0.0,
     "pre_insert": 0.0,
-    "insert": 26.0,
+    "insert": 45.0,
     "straighten": 0.0,
-    "release": 2.2,
-    "withdraw": 4.5,
+    "release": 3.0,
+    "withdraw": 7.0,
     "baseline": 0.0,
     "d1_staging": 6.0,
     "d2_init_before_slot": 0.5,

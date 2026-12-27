@@ -124,15 +124,16 @@ def test_carry_trace_multi_abort_retry_never_creates_teleport_jump_or_relifts(tm
 
 
 def test_speed_default_020_and_explicit_030_unloaded_honored():
-    """Default is permanently 0.20 rad/s, while explicit owner 0.30 unloaded override is genuinely honored."""
+    """Owner 2026-12-27 tiers: load default 0.20 carried (0.12 rad/s² smooth) / 0.30 unloaded, unload 0.20 / 0.20."""
     loaded_v, unloaded_v = sl.load_speed_limits()
-    assert loaded_v == 0.20 and unloaded_v == 0.20
+    assert loaded_v == 0.20 and unloaded_v == 0.30
+    assert sl.load_unload_speed_limit() == 0.20
     assert sl.load_explicit_fast_unloaded_max_rad_s() == 0.30
-    assert sl.load_loaded_accel_limit_rad_s2() == 0.20
+    assert sl.load_loaded_accel_limit_rad_s2() == 0.12
 
-    # Default execute_assembly_chunks clamps 0.30 -> 0.20
+    # Default execute_assembly_chunks clamps 0.30 -> 0.30 on whitelisted unloaded phases
     cap_def, _ = eac.resolve_speed_cap(0.30, "pre_grasp", allow_fast_unloaded=False)
-    assert math.isclose(cap_def, 0.20)
+    assert math.isclose(cap_def, 0.30)
     # Explicit owner override honors 0.30 on whitelisted unloaded phases
     cap_fast, _ = eac.resolve_speed_cap(0.30, "pre_grasp", allow_fast_unloaded=True)
     assert math.isclose(cap_fast, 0.30)

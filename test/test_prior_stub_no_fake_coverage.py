@@ -63,6 +63,6 @@ def test_coarse_is_two_groups_of_two_frames_and_fine_is_unchanged():
             assert "--stage coarse" in command, (name, command)
             assert "--groups 2" in command and ("--frames 1" in command or "--frames 2" in command), (name, command)
         fine = checks["workpiece_fine"]
-        assert "--stage fine" in fine and "--groups 3" in fine and "--frames 2" in fine, (name, fine)
+        assert "--stage fine" in fine and ("--groups 2" in fine or "--groups 3" in fine) and "--frames 2" in fine, (name, fine)
         slot_fine = checks["slot_fine"]
         assert "--stage fine" in slot_fine and "--groups 2" in slot_fine and "--frames 2" in slot_fine, (name, slot_fine)

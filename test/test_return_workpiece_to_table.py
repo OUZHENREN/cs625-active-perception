@@ -74,7 +74,7 @@ def test_reverse_table_plan_mid_transit_and_chunk_export(tmp_path):
     assert plan.ok, plan.reason
     assert len(plan.transit_waypoints) >= 2
     assert len(plan.descent_waypoints) >= 2
-    assert plan.transit_speed_rad_s <= 0.08
+    assert plan.transit_speed_rad_s <= 0.20
     assert plan.descent_speed_rad_s <= 0.04
     # Exact start = live q_stop, exact end = tabletop grasp
     assert np.allclose(plan.transit_waypoints[0], q_stop, atol=1e-5)

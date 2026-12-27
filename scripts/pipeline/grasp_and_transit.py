@@ -268,14 +268,14 @@ def plan_and_execute_single_shot_pre_grasp(
     grasp_final_xyz = l_pts["grasp_final_xyz"]
     slide_vel = float(l_pts["slide_vel"])
 
-    raw_caps = cfg_a.get("graded_speed_caps_rad_s") or [0.20, 0.10, 0.045]
-    cap_high = float(raw_caps[0]) if len(raw_caps) > 0 else 0.20
-    cap_mid = float(raw_caps[1]) if len(raw_caps) > 1 else 0.10
+    raw_caps = cfg_a.get("graded_speed_caps_rad_s") or [0.30, 0.12, 0.045]
+    cap_high = float(raw_caps[0]) if len(raw_caps) > 0 else 0.30
+    cap_mid = float(raw_caps[1]) if len(raw_caps) > 1 else 0.12
     cap_low = float(raw_caps[2]) if len(raw_caps) > 2 else 0.045
-    spd_global = float(max_joint_speed_cap or 0.20)
-    if spd_global > 0.20 + 1e-6:
-        # 所有者手动切到空载 0.30 档时，高空接近段同步放行至 0.30（近件与入槽仍锁 0.10/0.045）
-        cap_high = min(spd_global, 0.30)
+    spd_global = float(max_joint_speed_cap or 0.30)
+    if spd_global >= 0.25 - 1e-6:
+        # 装入默认档（空载 0.30 / 带件 0.20）或显式 0.30 档：高空空载接近段按 0.30 rad/s 放行
+        cap_high = min(max(cap_high, 0.30), 0.30)
     else:
         cap_high = min(cap_high, spd_global)
     cap_mid = min(cap_mid, spd_global)
@@ -294,7 +294,7 @@ def plan_and_execute_single_shot_pre_grasp(
             static_obstacles=obs_aabbs,
             static_obstacles_until_seg=int(prefetched_plan.get("high_seg_idx", 0)),
             carrying=False,
-            safety_profile="loaded",
+            safety_profile="unloaded_observe",
             contact_guard=False,
             skip_collision_check=False,
             skip_collision_from_seg=int(prefetched_plan.get("high_seg_idx", 0)) + 1,
@@ -364,9 +364,9 @@ def plan_and_execute_single_shot_pre_grasp(
         if plan_only:
             # 同构 3D 预演：按与真机完全一致的高位入口 + L 型纯竖直退让下降 + 水平滑入记录轨迹，不触碰真机
             if len(segs) > 4:
-                node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[0])], phase="pre_grasp", safety_profile="loaded")
-            node.advance_sim(p_high, phase="pre_grasp", safety_profile="loaded")
-            node.advance_sim(p_mid, phase="pre_grasp", safety_profile="loaded")
+                node.advance_sim([{"t": round(k * 0.08, 3), "q": q} for k, q in enumerate(segs[0])], phase="pre_grasp", safety_profile="unloaded_observe")
+            node.advance_sim(p_high, phase="pre_grasp", safety_profile="unloaded_observe")
+            node.advance_sim(p_mid, phase="pre_grasp", safety_profile="unloaded_observe")
             node.record_plan_gripper_transition("gripper_init", getattr(node, "_plan_gripper_span_mm", 240.0), 240.0, carrying_after=False, duration_s=0.4)
             node.advance_sim(p_vert, phase="grasp", safety_profile="loaded")
             node.advance_sim(p_slide, phase="grasp", safety_profile="loaded")
@@ -387,7 +387,7 @@ def plan_and_execute_single_shot_pre_grasp(
             static_obstacles=obs_aabbs,
             static_obstacles_until_seg=high_seg_idx,
             carrying=False,
-            safety_profile="loaded",
+            safety_profile="unloaded_observe",
             contact_guard=False,
             skip_collision_check=False,  # Trap-C 修复：高空段全程由 MoveIt+C++17 校验，仅退让线垂直/水平入把段放行
             skip_collision_from_seg=high_seg_idx + 1,
@@ -626,7 +626,8 @@ def plan_and_execute_two_anchor_transit(
 
     q_init = list(start_q) if start_q is not None else node.arm_positions()
     obs_z = query_corridor_obstacle_z(node)
-    spd_chain = min(float(max_joint_speed_cap or 0.20), 0.20)
+    loaded_cap, _ = _sl.load_speed_limits()
+    spd_chain = min(float(max_joint_speed_cap or loaded_cap), float(loaded_cap))
     loaded_accel = _sl.load_loaded_accel_limit_rad_s2()
 
     # 若走廊实时无障碍且命中 grip 期间后台预规划（已复用同一高走廊构造器），直接进入 C++17 执行省 4–6 s

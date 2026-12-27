@@ -350,16 +350,16 @@ def runner_command(effective: pathlib.Path, step: str, args) -> list[str]:
     if nbv_mode:
         command += ["--nbv-mode", nbv_mode]
     max_js = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
-    allow_fast = bool(getattr(args, "allow_fast_unloaded", False))
-    real_cap_max = 0.30 if allow_fast else 0.20
+    is_unload_step = (step == "unload")
+    real_cap_max = 0.20 if is_unload_step else 0.30
     if max_js > 0.0:
         if getattr(args, "world", "real") == "real":
             max_js = min(max_js, real_cap_max)
         command += ["--max-joint-speed", f"{max_js:.4f}"]
     else:
-        # 2026-12-25 所有者永久回退：未显式指定速度时固定传 0.20 rad/s，绝不静默跑到 0.30
+        # 2026-12-27 所有者定案：装入默认空载 0.30 / 带件 0.20（柔顺加速度 0.12 rad/s²）；取出全段 0.20 / 0.20
         if getattr(args, "world", "real") == "real":
-            command += ["--max-joint-speed", "0.2000"]
+            command += ["--max-joint-speed", f"{real_cap_max:.4f}"]
     force_ctrl = str(getattr(args, "force_controller", "B") or "B")
     if force_ctrl:
         command += ["--force-controller", force_ctrl]
@@ -440,18 +440,19 @@ def main() -> int:
     merged["nbv_mode"] = args.nbv_mode
     merged["reuse_slot_pose"] = bool(getattr(args, "reuse_slot_pose", False))
     user_speed_cap = float(getattr(args, "max_joint_speed", 0.0) or 0.0)
-    allow_fast = bool(getattr(args, "allow_fast_unloaded", False))
-    real_ceiling = 0.30 if allow_fast else 0.20
+    is_unload_only = (args.scope == "unload")
+    real_ceiling = 0.20 if is_unload_only else 0.30
+    carried_default = 0.20
     if user_speed_cap > 0.0:
         if args.world == "real" and user_speed_cap > real_ceiling:
             print(
                 f"[safety] 真机硬上限保护：请求的 --max-joint-speed {user_speed_cap:.3f} 已夹紧至 "
-                f"{real_ceiling:.3f} rad/s（永久默认 0.200 rad/s；空载提至 0.300 须显式加 --allow-fast-unloaded）"
+                f"{real_ceiling:.3f} rad/s（{'取出默认 0.20/0.20' if is_unload_only else '装入默认空载 0.30 / 带件 0.20'}）"
             )
             user_speed_cap = real_ceiling
         merged["max_joint_speed_cap"] = round(user_speed_cap, 4)
     elif args.world == "real":
-        merged["max_joint_speed_cap"] = 0.20
+        merged["max_joint_speed_cap"] = real_ceiling
     effective = write_effective(args.scope, args.mode, merged)
 
     model_path = pathlib.Path(args.model) if args.model else latest_model_path()
@@ -460,9 +461,9 @@ def main() -> int:
     print(f"scope={args.scope} mode={args.mode} world={args.world} nbv_mode={args.nbv_mode} "
           f"force_ctrl={args.force_controller} flow(s)={scope_steps(args.scope)}")
     if user_speed_cap > 0.0:
-        print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，空载≤{user_speed_cap:.2f} / 带件≤min({user_speed_cap:.2f}, 0.20))")
+        print(f"max joint speed  : {user_speed_cap:.3f} rad/s ({math.degrees(user_speed_cap):.1f} °/s，空载≤{user_speed_cap:.2f} / 带件≤min({user_speed_cap:.2f}, {carried_default:.2f}))")
     else:
-        print("max joint speed  : 0.200 rad/s (11.5 °/s，永久默认空载/带件统一上限；空载 0.30 须显式 --allow-fast-unloaded)")
+        print(f"max joint speed  : {real_ceiling:.3f} rad/s ({math.degrees(real_ceiling):.1f} °/s，空载≤{real_ceiling:.2f} / 带件≤{carried_default:.2f})")
     print(f"effective config : {effective}")
     print(f"control action   : {merged.get('action', '/arm_controller/follow_joint_trajectory')}")
     print_model_summary(model, model_path)

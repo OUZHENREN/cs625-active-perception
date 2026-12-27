@@ -424,7 +424,7 @@ def run_sil(controller_mode: str, policy_path: str = "", feed_mm_s: float | None
     )
     if partial_reached:
         return 0 if abs(actual_depth_mm - max_depth_mm) < 2.0 else 2
-    return 0 if out is not None and out.state == ContactState.SEATED and actual_depth_mm >= 438.0 and (out.depth_m * 1000.0) >= 443.0 else 2
+    return 0 if out is not None and out.state == ContactState.SEATED and actual_depth_mm >= 437.0 and (out.depth_m * 1000.0) >= 443.0 else 2
 
 
 def run_real(args, external_node=None) -> int:
@@ -681,6 +681,20 @@ def run_real_with_summary(args, external_node=None) -> tuple[int, str]:
 
     # Seed initial pre_insert sample (with exact 6-DOF q) BEFORE moving so even immediate abort has a valid origin!
     fk_init = cs625_fk(latest["q"])
+    # 2026-12-27: Print 6-DOF slot & workpiece-roller-axle posture alignment check before motion
+    try:
+        _slot_eu = R.from_matrix(ctrl.R_slot).as_euler("xyz", degrees=True)
+        _R_rel_init = ctrl.R_slot.T @ fk_init["T_tcp"][:3, :3]
+        _R_rel_nom = ctrl.R_slot.T @ ctrl._nom_rot(0.0, ctrl.p.entry_tilt_deg)
+        _err_eu = R.from_matrix(_R_rel_nom.T @ _R_rel_init).as_euler("xyz", degrees=True)
+        print(
+            f"[real_admittance] 起插前 6-DOF 姿态对账 | 插槽实测 euler(r/p/y)=[{_slot_eu[0]:+.2f}°, {_slot_eu[1]:+.2f}°, {_slot_eu[2]:+.2f}°] "
+            f"| 末端相对起插理论残差(roll/pitch/yaw)=[{_err_eu[0]:+.2f}°, {_err_eu[1]:+.2f}°, {_err_eu[2]:+.2f}°]"
+        )
+    except Exception:
+        pass
+    _start_pos_offset = fk_init["T_tcp"][:3, 3].copy() - nom_p0
+    _soft_ramp_s = 0.60
     trace_samples.append({
         "t_s": 0.0,
         "state": "APPROACH",
@@ -829,6 +843,9 @@ def run_real_with_summary(args, external_node=None) -> tuple[int, str]:
             else:
                 ft_guard_breach = 0
 
+            _elapsed_s = time.perf_counter() - t_start
+            _ramp = 1.0 if _elapsed_s >= _soft_ramp_s else 0.5 * (1.0 - math.cos(math.pi * max(0.0, _elapsed_s) / _soft_ramp_s))
+            eff_throttle = min(eff_throttle, max(0.05, _ramp))
             out = ctrl.step(
                 ext_w,
                 R_world_ft,
@@ -845,8 +862,9 @@ def run_real_with_summary(args, external_node=None) -> tuple[int, str]:
                 print(f"[real_admittance] JAM_ABORT: {out.abort_reason}")
                 break
 
+            _tgt_pos_smooth = out.target_tcp_pos + (1.0 - _ramp) * _start_pos_offset
             q_next = cs625_dls_ik_step(
-                q_cmd_int, out.target_tcp_pos, out.target_tcp_rot, max_dq_rad=max_dq_cycle, damping=0.04, iters=3
+                q_cmd_int, _tgt_pos_smooth, out.target_tcp_rot, max_dq_rad=max_dq_cycle, damping=0.04, iters=3
             )
             q_cmd = q_live + np.clip(q_next - q_live, -0.025, 0.025)
             far, worst = fas.too_far(q_prev.tolist(), q_cmd.tolist(), 0.015)

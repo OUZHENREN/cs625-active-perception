@@ -968,6 +968,7 @@ int cs625_icp_polish_rgbd_submm(
     // Primary sub-mm path: obs -> front-visible analytical CAD normals (left update on T_cad_cam = T^-1)
     std::vector<cs625::PointNormal> vis_cad;
     cs625::KdTree3D vis_tree;
+    Eigen::Vector3d aniso_axis_w(1.0, 1.0, 1.0);
     Eigen::Matrix4d T_cc = T.inverse();  // transforms camera points -> CAD local frame
     Eigen::Matrix4d T_vis_built = Eigen::Matrix4d::Zero();
     bool vis_built = false;
@@ -982,6 +983,26 @@ int cs625_icp_polish_rgbd_submm(
       }
       if (need_rebuild) {
         if (!build_vis_cad_subcloud(T, vis_cad, vis_tree)) break;
+        // 2026-12-27 Anisotropic Fisher-Balanced Normal-Weighted ICP:
+        // Elongated channels (like the 474 mm slot along Y) have <15% end-plate normals
+        // constraining the weak axis. Inverse-energy axis balancing boosts weak-axis
+        // normals up to 6x without perturbing well-balanced 3D workpieces.
+        Eigen::Vector3d normal_energy = Eigen::Vector3d::Zero();
+        for (const auto& qv : vis_cad) {
+          if (qv.n.squaredNorm() > 0.25) {
+            normal_energy[0] += qv.n.x() * qv.n.x();
+            normal_energy[1] += qv.n.y() * qv.n.y();
+            normal_energy[2] += qv.n.z() * qv.n.z();
+          }
+        }
+        const double e_mean = (normal_energy[0] + normal_energy[1] + normal_energy[2]) / 3.0;
+        aniso_axis_w = Eigen::Vector3d(1.0, 1.0, 1.0);
+        if (e_mean > 1.0) {
+          for (int k = 0; k < 3; ++k) {
+            const double ratio = e_mean / std::max(normal_energy[k], 1.0);
+            aniso_axis_w[k] = (ratio > 2.2) ? std::min(5.0, ratio) : 1.0;
+          }
+        }
         T_vis_built = T;
         vis_built = true;
       }
@@ -1027,7 +1048,11 @@ int cs625_icp_polish_rgbd_submm(
             if (abs_r >= tukey_c) continue;
             const double u = abs_r / tukey_c;
             const double om = 1.0 - u * u;
-            const double w = w_pl * om * om;
+            const double w_aniso =
+                aniso_axis_w[0] * q.n.x() * q.n.x() +
+                aniso_axis_w[1] * q.n.y() * q.n.y() +
+                aniso_axis_w[2] * q.n.z() * q.n.z();
+            const double w = w_pl * om * om * w_aniso;
             if (w <= 1e-6) continue;
 
             Eigen::Matrix<double, 6, 1> J;

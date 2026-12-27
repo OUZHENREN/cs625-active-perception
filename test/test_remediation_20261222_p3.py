@@ -81,7 +81,8 @@ def test_module1_cog_spline_contact_feed_and_crl_v3():
     out_cruise = ctrl.step(np.zeros(6), np.eye(3), dt=0.02)
     d_cruise = out_cruise.depth_m - 0.22
     out_contact = ctrl.step(np.array([8.0, 0.0, 4.0, 0.0, 2.0, 0.0]), np.eye(3), dt=0.02)
-    d_contact = out_contact.depth_m - out_cruise.depth_m
+    out_contact2 = ctrl.step(np.array([8.0, 0.0, 4.0, 0.0, 2.0, 0.0]), np.eye(3), dt=0.02)
+    d_contact = out_contact2.depth_m - out_contact.depth_m
     assert d_air > d_contact and d_cruise > d_contact
 
     # 2. C_RL_v6 18->16->7 (423-param, decoupled alpha_x/alpha_y) passivity bounds + v2/v3/v4 lift compatibility

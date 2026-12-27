@@ -30,7 +30,7 @@ def test_real_no_3x3_recapture_and_speed_limits_from_common():
     assert rpp.MEASURE_ATTEMPTS == 1
     loaded_v, unloaded_v = sl.load_speed_limits()
     assert loaded_v == 0.20
-    assert unloaded_v == 0.20
+    assert unloaded_v == 0.30
     assert sl.load_explicit_fast_unloaded_max_rad_s() == 0.30
 
 
@@ -291,7 +291,7 @@ def test_moveit_prefetcher_hit_fail_closed_guards_and_transit_corridor():
         assert captured["segment_speed_caps"] == [0.12, 0.20, 0.20, 0.10]
         assert captured["junction_blend_radii"] == [0.0, 0.08, 0.03]
         assert captured["contact_guard"] is False
-        assert captured["max_accel_rad_s2"] == 0.20
+        assert captured["max_accel_rad_s2"] == 0.12
         assert len(captured["static_obstacles"]) == 1
     finally:
         pf.shutdown()

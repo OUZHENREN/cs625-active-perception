@@ -348,8 +348,24 @@ def switch_controllers_safe(node, activate, deactivate, timeout_s: float = 20.0)
         return bool(result and result.ok)
 
     before = states()
-    if not do_switch(activate, deactivate):
-        return False, "切换请求被拒（未做任何改动）"
+    if (
+        before
+        and all(before.get(name) == "active" for name in activate)
+        and all(before.get(name) != "active" for name in deactivate)
+    ):
+        return True, f"已在目标状态：{', '.join(activate)} active"
+
+    act_req = [n for n in activate if before.get(n) != "active"] if before else list(activate)
+    deact_req = [n for n in deactivate if before.get(n) == "active"] if before else list(deactivate)
+    switched = False
+    for attempt in range(3):
+        if do_switch(act_req, deact_req):
+            switched = True
+            break
+        if attempt < 2:
+            time.sleep(0.25)
+    if not switched:
+        return False, "切换请求被拒（已重试 3 次，未做任何改动）"
     after = states()
     ok = all(after.get(name) == "active" for name in activate) and \
         all(after.get(name) != "active" for name in deactivate)

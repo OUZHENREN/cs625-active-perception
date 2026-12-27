@@ -649,12 +649,26 @@ class PivotAdmittanceController:
             )
             if top_rim_tip_guard:
                 self.v_rx = 0.0
+            elif self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
+                # Freeze roll (rx) during normal STRAIGHTEN/SEATED (|Mx| <= 4.0 N·m) to eliminate
+                # rigid-floor roll bounce, while permitting heavily-damped safety relief if a crooked
+                # single corner builds excessive torque (|Mx| > 4.0 N·m).
+                mx_relief = self._deadband(float(m_slot[0]), 4.0)
+                if abs(mx_relief) > 1e-6:
+                    B_rx = self.p.B_rx * a_rx * 2.0
+                    m_net_rx = blend * mx_relief - self.p.K_rx * self.e_rx
+                    self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -0.025, 0.025))
+                    max_rx_rad = math.radians(self.p.max_corr_rx_deg)
+                    self.e_rx = float(np.clip(self.e_rx + self.v_rx * dt, -max_rx_rad, max_rx_rad))
+                else:
+                    self.v_rx = 0.0
             else:
-                rx_damp_mult = 1.6 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 1.0
-                rx_v_cap = 0.030 if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED) else 0.045
-                B_rx = self.p.B_rx * a_rx * rx_damp_mult
-                m_net_rx = blend * mx - self.p.K_rx * self.e_rx
-                self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -rx_v_cap, rx_v_cap))
+                B_rx = self.p.B_rx * a_rx
+                # Slightly wider Mx deadband (0.8 N·m) in free-air entry (<150 mm) prevents zero-drift roll creep
+                # while keeping low K_rx free to level roll offsets at the bottom!
+                mx_eff = self._deadband(float(m_slot[0]), 0.8) if self.depth_m < 0.15 else mx
+                m_net_rx = blend * mx_eff - self.p.K_rx * self.e_rx
+                self.v_rx = float(np.clip((self.v_rx + (m_net_rx / self.p.M_rx) * dt) / (1.0 + (B_rx / self.p.M_rx) * dt), -0.045, 0.045))
                 max_rx_rad = math.radians(self.p.max_corr_rx_deg)
                 self.e_rx = float(np.clip(self.e_rx + self.v_rx * dt, -max_rx_rad, max_rx_rad))
 
@@ -677,12 +691,23 @@ class PivotAdmittanceController:
         # Regulates upward floor reaction f_slot[2] smoothly around fz_seat_target_n (~8 N), so rotating -1.5 -> 0 deg
         # NEVER crushes an unknown-height rigid floor (zero overforce spikes!) AND settles flush onto the true floor!
         def _step_axial_floor_relief() -> None:
-            in_str = self.state in (ContactState.STRAIGHTEN, ContactState.SEATED)
-            db_z = 4.0 if in_str else 2.5
+            if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
+                # Freeze Z height during normal STRAIGHTEN/SEATED (f_slot[2] <= 22 N) to eliminate
+                # vertical bobbing on the rigid floor; allow upward-only crush relief if Fz > 22 N.
+                if float(f_slot[2]) > 22.0:
+                    fz_crush = float(f_slot[2]) - 22.0
+                    vz_next = (self.v_xyz[2] + (fz_crush / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
+                    self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.004))
+                    self.e_xyz[2] = float(
+                        np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
+                    )
+                else:
+                    self.v_xyz[2] = 0.0
+                return
+            db_z = 2.5
             fz_err = self._deadband(float(f_slot[2]) - self.p.fz_seat_target_n, db_z)
             vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
-            lo_vz, hi_vz = (-0.002, 0.005) if in_str else (-0.004, 0.010)
-            self.v_xyz[2] = float(np.clip(vz_next, lo_vz, hi_vz))
+            self.v_xyz[2] = float(np.clip(vz_next, -0.004, 0.006))
             self.e_xyz[2] = float(
                 np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
             )

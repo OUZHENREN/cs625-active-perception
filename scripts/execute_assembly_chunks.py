@@ -72,11 +72,9 @@ MAX_JOINT_SPEED_RAD_S = 0.10     # 非白名单近件/默认单关节速度上�
 # 任何示教/装配需求，是原有速度的 2 倍。
 MAX_JOINT_DELTA_RAD = 0.44       # 单个计划文件里任一关节的行程硬上限 = 25°
 
-# 2026-12-25 所有者永久定案：全仓默认速度回退并锁定 0.20 rad/s（11.5°/s）；
-# 仅当所有者显式开启 --allow-fast-unloaded（或控制台手动切到 0.30 空载加速档）时，
-# 空载白名单阶段才放行至 EXPLICIT_FAST_UNLOADED_MAX_RAD_S (0.30 rad/s)，绝不暗中夹死。
-HARD_MAX_JOINT_SPEED_RAD_S = 0.20   # 永久默认安全换位硬上限 ≈ 11.5 °/s（所有者 2026-12-25 回退锁定）
-EXPLICIT_FAST_UNLOADED_MAX_RAD_S = 0.30  # 所有者手动开启空载加速档时的硬上限 ≈ 17.2 °/s
+# 2026-12-27 所有者定案：装入空载安全换位白名单默认 0.30 rad/s（17.2°/s），带件硬锁 0.20 rad/s（加速度 0.12 rad/s²），取出全段 0.20 rad/s。
+HARD_MAX_JOINT_SPEED_RAD_S = 0.30   # 装入空载安全换位硬上限 ≈ 17.2 °/s（所有者 2026-12-27 批准）
+EXPLICIT_FAST_UNLOADED_MAX_RAD_S = 0.30  # 空载安全换位上限 ≈ 17.2 °/s
 SAFE_TRANSIT_PHASES = (
     "observe:workpiece_coarse_efficient",
     "observe:tables",
@@ -313,10 +311,11 @@ LAST_COMMANDED = REPO / "runtime" / "last_commanded_pose.json"
 
 
 def _resolve_limit_profile(phase: str = "", payload_profile: str = "empty") -> str:
-    """分层安全区间解析：空载观测/NBV/常驻位允许 unloaded_observe（J5 ±135°），带件与抓插严守 loaded（J5 ±120°）。"""
+    """分层安全区间解析：空载观测/NBV/常驻位/空载预抓允许 unloaded_observe（J5 ±150°），带件与抓插严守 loaded（J5 ±120°）。"""
     ph = (phase or "").strip()
     if payload_profile != "workpiece" and (
-        ph.startswith(("observe:", "nbv:")) or ph in ("baseline", "standby", "standby_dual_table", "goto_workpiece_coarse")
+        ph.startswith(("observe:", "nbv:", "pre_grasp"))
+        or ph in ("baseline", "standby", "standby_dual_table", "goto_workpiece_coarse", "goto_park_pose")
     ):
         return "unloaded_observe"
     return "loaded"
