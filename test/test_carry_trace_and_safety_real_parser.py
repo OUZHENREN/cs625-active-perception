@@ -284,7 +284,9 @@ def test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542():
     cm = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
     am_cfg = cm["approach_motion"]
     assert float(am_cfg["motor_guard_backoff_tool_x_m"]) == pytest.approx(0.010)
-    assert float(am_cfg["grasp_final_backoff_tool_x_m"]) == pytest.approx(0.0015)
+    assert float(am_cfg["grasp_final_backoff_tool_x_m"]) == pytest.approx(0.0)
+    assert float(am_cfg["grip_soft_center_width_mm"]) == pytest.approx(6.0)
+    assert float(am_cfg["grip_soft_center_speed_mm_s"]) == pytest.approx(10.0)
 
     rep = json.loads((REPO / "docs/evidence/rehearsal_20261225/rehearsal_report.json").read_text(encoding="utf-8"))
     wp_t = np.array(rep["stage1_submm_perception"]["workpiece"]["T_base_obj_t"], dtype=float)
@@ -303,7 +305,7 @@ def test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542():
 
     l_pts = compute_l_shaped_grasp_waypoints(g_xyz, g_quat, am_cfg)
     # Zero lateral diagonal drift in tool Y across all L-shaped points!
-    for key, exp_dx in (("pre_l_xyz", 0.010), ("backoff_bottom_xyz", 0.010), ("grasp_final_xyz", 0.0015)):
+    for key, exp_dx in (("pre_l_xyz", 0.010), ("backoff_bottom_xyz", 0.010), ("grasp_final_xyz", 0.0)):
         local_off = g_rot.T @ (l_pts[key] - g_xyz)
         assert abs(local_off[0] - exp_dx) < 1e-6, f"{key} tool_dx={local_off[0]}"
         assert abs(local_off[1]) < 1e-6, f"{key} has non-zero tool_dy={local_off[1]}"
@@ -336,8 +338,8 @@ def test_l_shaped_grasp_clearance_and_prefetch_parity_on_180542():
             mujoco.mj_geomDistance(cell.model, cell.data, id_fl, id_body, 0.2, None) * 1000.0,
             mujoco.mj_geomDistance(cell.model, cell.data, id_fr, id_body, 0.2, None) * 1000.0,
         )
-    assert min_mg >= 2.2, f"L-shaped motor_guard clearance {min_mg:.2f} mm < 2.2 mm"
-    assert min_flange >= 2.5, f"L-shaped stop_flange clearance {min_flange:.2f} mm < 2.5 mm"
+    assert min_mg >= 0.70, f"L-shaped motor_guard clearance {min_mg:.2f} mm < 0.70 mm"
+    assert min_flange >= 1.40, f"L-shaped stop_flange clearance {min_flange:.2f} mm < 1.40 mm"
 
     # Window B prefetch must emit exact 4-segment L-shaped trajectory with sharp L-corner blend_radii=[0.035, 0.0, 0.0]
     cart_targets = []

@@ -43,10 +43,10 @@ def test_stl_handle_symmetry_orthogonality_and_clearances():
     assert old_min_clr < 0.25, f"应复现 161528 旧配置单侧间隙被吃光/干涉 (<0.25 mm), 实得 {leg}"
     assert min(fc["left"], fc["right"]) > old_min_clr + 1.8
 
-    # L-shaped motor-guard backoff (+10 mm vertical, +1.5 mm final) must keep positive clearance
+    # L-shaped motor-guard backoff (+10 mm vertical, 0.0 mm final) must keep positive clearance (>= +1.0 mm)
     mg = rep["motor_guard_clearance_mm"]
     assert mg["at_backoff_10mm"] > 10.0, f"+10mm 退让护罩净空异常: {mg}"
-    assert mg["at_final_1_5mm"] > 2.0, f"+1.5mm 最终抓位护罩净空异常: {mg}"
+    assert mg["at_final"] > 0.95, f"0.0mm 最终抓位护罩净空异常: {mg}"
 
 
 def test_cpp_admittance_carried_wp_envelope_encloses_stl_symmetrically():
@@ -75,6 +75,50 @@ def test_cpp_admittance_carried_wp_envelope_encloses_stl_symmetrically():
     assert np.all((lo - cpp_lo) <= 0.0025), f"C++ min {cpp_lo} too loose vs STL {lo}"
     assert np.all((cpp_hi - hi) <= 0.0025), f"C++ max {cpp_hi} too loose vs STL {hi}"
     assert abs(cpp_lo[1] + cpp_hi[1]) < 1e-6, f"C++ carried WP Y 包络不对称: [{cpp_lo[1]}, {cpp_hi[1]}]"
+
+
+def test_two_stage_soft_centering_grip_and_fk_spline_inversion():
+    """验证两段慢撑对中时序（6 mm@10 mm/s → 停顿 → 52 mm@35 mm/s；松爪单段 45 mm/s）及精确 FK 样条逆解。"""
+    import run_pick_and_place as rpp
+    import fit_spline_from_seated_trace as fsf
+
+    # 1. Verify Runner.grip_and_wait real method emits 2-stage soft-center on grasp and 1-stage fast on release
+    class _FakeGripNode:
+        def __init__(self, start_pos: float):
+            self.pos = float(start_pos)
+            self.cmds: list[tuple[str, float | None, float | None]] = []
+
+        def gripper(self, cmd, value=None, current=0.1, speed=None, verified_seated_release=False):
+            if cmd == "status":
+                return {"position_mm": self.pos, "state": 0}
+            self.cmds.append((cmd, float(value) if value is not None else None, float(speed) if speed is not None else None))
+            if value is not None:
+                self.pos = float(value)
+            return {"ok": True}
+
+        def get_logger(self):
+            class _L:
+                def warn(self, *_a): pass
+            return _L()
+
+    n_open = _FakeGripNode(start_pos=0.0)
+    assert rpp.Runner.grip_and_wait(n_open, 52.0, 0.1, timeout_sec=5.0) is True
+    assert n_open.cmds == [("grip", 6.0, 10.0), ("grip", 52.0, 35.0)], n_open.cmds
+
+    n_close = _FakeGripNode(start_pos=52.0)
+    assert rpp.Runner.grip_and_wait(n_close, 0.0, 0.2, timeout_sec=5.0, verified_seated_release=True) is True
+    assert n_close.cmds == [("grip", 0.0, 45.0)], n_close.cmds
+
+    # 2. Verify exact FK->pivot inversion on real 2026-12-27 215949 SEATED trace if present
+    t27 = REPO_ROOT / "runtime" / "calibration" / "compliant_insert_B_20261227_215949.json"
+    if t27.is_file():
+        inv = fsf.invert_seated_trace_fk(t27)
+        assert inv["final_state"] == "SEATED"
+        assert inv["n_descent_samples"] >= 500
+        assert inv["max_fk_reconstruction_err_mm"] < 1e-3, inv
+        fit = fsf.fit_wedge_free_spline_knots(inv, blend_weight=0.5, zero_dy=True)
+        assert fit["wedge_free_ok"] is True, fit
+        assert fit["overshoot_x_mm"] < 0.05 and fit["overshoot_t_deg"] < 0.05
 
 
 def test_calibrate_grasp_trim_cli_check_and_guardrails(tmp_path: pathlib.Path):

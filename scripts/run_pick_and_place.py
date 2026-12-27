@@ -1582,21 +1582,50 @@ class Runner(Node):
     def grip_and_wait(self, width_mm: float, current: float = 0.1,
                       timeout_sec: float = 15.0, speed_mm_s: float | None = None,
                       *, verified_seated_release: bool = False) -> bool:
-        """Closed-loop two-stage fast grip / fast release with verified final opening.
+        """Closed-loop soft-centering two-stage grip & fast single-stage release.
 
-        - Opening to grasp (`width_mm >= 20` from closed): fast free travel `0 -> width-8 mm @ 45 mm/s`,
-          then engagement `width-8 -> width @ 25 mm/s` (~2.0 s total).
-        - Closing to release (`width_mm <= 1.0`): fast retract `@ 45 mm/s` and strictly require
-          measured `position_mm <= 1.0` AND `state in (0, 2)`.
+        - Opening to grasp (`width_mm >= 20` from closed):
+          1) Soft-centering pre-engagement `0 -> 6.0 mm (span 246 mm, +2 mm over 244 mm handle inner span)
+             @ 10 mm/s` + `0.20 s` settle dwell (eliminates unilateral high-speed shove/drag);
+          2) Clamping expansion `6.0 -> target (52 mm = 292 mm span) @ 35 mm/s`.
+        - Closing to release (`width_mm <= 1.0`): fast single-stage retract `@ 45 mm/s` and strictly
+          require measured `position_mm <= 1.0` AND `state in (0, 2)`.
         """
         st0 = self.gripper("status")
         start_position = st0.get("position_mm")
         target = float(width_mm)
         tol_mm = 1.0 if target <= 1.0 else 4.0
-
-        # Single-stage direct expansion/retraction (2026-12-26: eliminates 44 mm mid-stroke stall/restart and saves ~7 s)
         final_speed = float(speed_mm_s) if speed_mm_s is not None else (45.0 if target <= 1.0 else 35.0)
 
+        # Read single-source soft-centering parameters from common.yaml:approach_motion
+        soft_w, soft_spd, soft_dwell = 6.0, 10.0, 0.20
+        try:
+            _am = (yaml.safe_load(COMMON_CONFIG.read_text(encoding="utf-8")) or {}).get("approach_motion") or {}
+            soft_w = float(_am.get("grip_soft_center_width_mm", 6.0))
+            soft_spd = float(_am.get("grip_soft_center_speed_mm_s", 10.0))
+            soft_dwell = float(_am.get("grip_soft_center_dwell_s", 0.20))
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Stage 1: soft-centering expansion when opening from closed to grasp
+        if (
+            target >= 20.0
+            and 1.0 < soft_w < target - 5.0
+            and (start_position is None or float(start_position) < soft_w - 1.0)
+        ):
+            self.gripper("grip", soft_w, current, speed=soft_spd, verified_seated_release=False)
+            t_soft_end = time.time() + max(3.5, (soft_w / max(soft_spd, 2.0)) + 2.5)
+            while time.time() < t_soft_end:
+                st_s = self.gripper("status")
+                pos_s = st_s.get("position_mm")
+                state_s = st_s.get("state")
+                if pos_s is not None and abs(float(pos_s) - soft_w) <= 2.5 and state_s in (0, 2, None):
+                    break
+                time.sleep(0.08)
+            if soft_dwell > 0.0:
+                time.sleep(soft_dwell)
+
+        # Stage 2 (or single-stage fast release): move to final target
         for attempt in range(2):
             self.gripper("grip", target, current, speed=final_speed, verified_seated_release=verified_seated_release)
             deadline = time.time() + max(timeout_sec / 2.0, 6.0)

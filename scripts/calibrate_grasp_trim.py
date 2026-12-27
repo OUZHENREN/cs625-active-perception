@@ -153,10 +153,10 @@ def analyze_stl_grasp_symmetry(
     # Orientation error vs exact orthogonal zero-tilt Rz(-90 deg)
     rot_err_deg = float(np.degrees((R.from_quat(CAD_SYMMETRY_QUAT_XYZW).inv() * R.from_quat(q_cfg)).magnitude()))
 
-    # Motor-guard clearance vs workpiece front plate (Y = main_front_y_m) at backoff +10 mm and final +1.5 mm
+    # Motor-guard clearance vs workpiece front plate (Y = main_front_y_m) at backoff +10 mm and final backoff
     am = cfg.get("approach_motion", {})
     backoff_m = float(am.get("motor_guard_backoff_tool_x_m", 0.010))
-    final_backoff_m = float(am.get("grasp_final_backoff_tool_x_m", 0.0015))
+    final_backoff_m = float(am.get("grasp_final_backoff_tool_x_m", 0.0))
     # Under tool +X -> wp -Y, shifting TCP by +dx along tool +X moves motor guard to:
     # p_wp = t_cfg + R_cfg @ (pt_tcp + [dx, 0, 0])
     mg_pts_tcp = t0_tcp[t0_tcp[:, 2] > 0.005]  # body below/around TCP plane facing workpiece
@@ -204,7 +204,9 @@ def analyze_stl_grasp_symmetry(
         },
         "motor_guard_clearance_mm": {
             "mg_x_min_tcp_mm": round(mg_x_min_tcp_m * 1000.0, 3),
+            "final_backoff_mm": round(final_backoff_m * 1000.0, 3),
             "at_backoff_10mm": round(mg_clr_backoff_mm, 3),
+            "at_final": round(mg_clr_final_mm, 3),
             "at_final_1_5mm": round(mg_clr_final_mm, 3),
         },
         "carried_wp_bbox_tcp_m": {
@@ -457,9 +459,10 @@ def _print_stl_report(rep: dict[str, Any]) -> None:
         f"(旧偏移 {leg['old_x_bias']:+.3f} mm + 0.55° 歪斜致 +Y_tcp 左指干涉，引发 Fy=-31 N 刮擦)"
     )
     mg = rep["motor_guard_clearance_mm"]
+    fb_mm = float(mg.get("final_backoff_mm", 0.0))
     print(
         f"电机护罩净空  : L 型 +10.0 mm 竖降净空={mg['at_backoff_10mm']:+.2f} mm "
-        f"| +1.5 mm 最终抓位净空={mg['at_final_1_5mm']:+.2f} mm (相对主壁前凸面 Y={rep['main_front_y_mm']:.1f} mm)"
+        f"| +{fb_mm:.1f} mm 最终抓位净空={mg['at_final']:+.2f} mm (相对主壁前凸面 Y={rep['main_front_y_mm']:.1f} mm)"
     )
 
 

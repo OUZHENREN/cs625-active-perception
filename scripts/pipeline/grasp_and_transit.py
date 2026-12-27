@@ -208,13 +208,13 @@ def compute_l_shaped_grasp_waypoints(
       1. 去掉 `-2.08 mm` 工具系 Y 斜向分量，全程在工具 `Y=0` 对正扶手中心；
       2. 在工具 `+X = +motor_guard_backoff_tool_x_m`（默认 `+10 mm`）退让线上纯竖直下降到抓取高度
          （过扶手上拱全程电机保护座余量 `≥ +7.0 mm`），再以 `blend_r=0.0` 纯水平慢速滑入
-         `+grasp_final_backoff_tool_x_m`（默认 `+1.5 mm`，最终保护座余量由 `0.85 → 2.35 mm`）。
+         `+grasp_final_backoff_tool_x_m`（默认 `0.0 mm`，STL 实测保护座仍留 `+1.07 mm` 净空、双指背面缝隙压至 `2.04 mm`）。
     """
     cfg_a = approach_cfg or {}
     high_offset_m = float(cfg_a.get("pre_grasp_high_offset_m", 0.36) or 0.36)
     min_high_z_m = float(cfg_a.get("pre_grasp_min_high_z_m", 0.625) or 0.625)
     backoff_m = float(cfg_a.get("motor_guard_backoff_tool_x_m", 0.010) or 0.010)
-    final_backoff_m = float(cfg_a.get("grasp_final_backoff_tool_x_m", 0.0015))
+    final_backoff_m = float(cfg_a.get("grasp_final_backoff_tool_x_m", 0.0))
     slide_vel = float(cfg_a.get("grasp_slide_velocity", 0.025) or 0.025)
 
     g_xyz = np.asarray(grasp_xyz, dtype=float).reshape(3)

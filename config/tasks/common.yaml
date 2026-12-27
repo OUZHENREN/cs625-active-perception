@@ -35,8 +35,11 @@ approach_motion:
   pre_grasp_high_offset_m: 0.36  # 动态高空入口高度（grasp_z + 360 mm，避开实测工件静碰体）
   graded_speed_caps_rad_s: [0.30, 0.12, 0.045]  # C++17 单发三级平滑降速（高空空载 0.30→预抓 0.12→最终垂直进槽 0.045）
   motor_guard_backoff_tool_x_m: 0.010  # L 型预抓取纯竖直下降段沿工具 +X 退让 +10 mm（真机/仿真单一权威，全程保护座余量 ≥7 mm）
-  grasp_final_backoff_tool_x_m: 0.0015  # 水平慢滑入最终抓位保留 +1.5 mm 工具 +X 余量（保护座 0.85→2.35 mm，24 mm 夹爪舌仍吃满扶手孔）
+  grasp_final_backoff_tool_x_m: 0.0000  # 2026-12-27 STL 实测归零：电机护罩仍留 +1.07 mm 防撞净空，双指背面缝隙压至 2.04 mm，消除外撑前 3–5 mm 悬空拖拽
   grasp_slide_velocity: 0.025  # L 型末段纯水平滑入速度 (m/s)
+  grip_soft_center_width_mm: 6.0  # 两段慢撑第 1 段指令跨距（240+6=246 mm，超扶手内跨 244 mm 仅 2 mm，温柔对中贴壁）
+  grip_soft_center_speed_mm_s: 10.0  # 第 1 段低速对中速度 (mm/s)，杜绝单边 35 mm/s 猛推滑移
+  grip_soft_center_dwell_s: 0.20  # 第 1 段贴壁稳态停顿 (s)，随后第 2 段涨紧至 292 mm
   clearance_min_mm: 8            # 点云第 20 近邻距离低于此值拒绝（抗噪声）
   clearance_k: 20                # 用第 k 近邻而不是最近点
   gate_until_mm: 120             # 最后这段属于抓取动作，间隙闸让路
