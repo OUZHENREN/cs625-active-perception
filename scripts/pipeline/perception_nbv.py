@@ -125,12 +125,44 @@ def resolve_dynamic_slot_fine_pose(
     fallback_quat: list[float] | tuple[float, ...],
     *,
     T_tcp_cam: np.ndarray | None = None,
+    force_dynamic: bool = False,
 ) -> tuple[np.ndarray, tuple[float, float, float, float], str]:
-    """调用 4 ms C++17 `solve_dynamic_slot_fine_view` 优选与当前关节行程最短且零自碰撞的插槽精观测位。"""
+    """解析插槽精观测位：固定竖直插槽优先使用 12-24 实测验证的近距 common.yaml:slot_fine，
+    仅当插槽发生移位 (>35 mm) 或倾斜 (>5°，如后续 30°/45°/90° 多角度工装) 或显式开启
+    `force_dynamic` / `CS625_DYNAMIC_SLOT_VIEW=1` 时调用 C++17 近距动态 NBV ({0.56,0.62,0.68} m)。
+    """
+    import os
+    import yaml
+
     fb_xyz = np.asarray(fallback_xyz, dtype=float).reshape(3)
     fb_q = tuple(float(v) for v in fallback_quat)
     if q_current is None or len(q_current) < 6 or slot_origin_xyz is None or slot_origin_quat is None:
         return fb_xyz, fb_q, "static_fallback(missing_inputs)"
+
+    env_dyn = str(os.environ.get("CS625_DYNAMIC_SLOT_VIEW", "")).strip().lower() in ("1", "true", "yes")
+    if not force_dynamic and not env_dyn:
+        try:
+            s_xyz = np.asarray(slot_origin_xyz, dtype=float).reshape(3)
+            s_rot = R.from_quat(np.asarray(slot_origin_quat, dtype=float).reshape(4)).as_matrix()
+            # Check whether slot is upright (<= 5 deg tilt) and near fixed bench slot_origin (<= 35 mm)
+            tilt_deg = math.degrees(math.acos(float(np.clip(abs(s_rot[2, 2]), 0.0, 1.0))))
+            common_p = REPO_ROOT / "config" / "tasks" / "common.yaml"
+            ref_xyz = None
+            if common_p.is_file():
+                cm = yaml.safe_load(common_p.read_text(encoding="utf-8")) or {}
+                if isinstance(cm.get("slot_origin"), list) and len(cm["slot_origin"]) == 3:
+                    ref_xyz = np.asarray(cm["slot_origin"], dtype=float).reshape(3)
+            disp_mm = float(np.linalg.norm(s_xyz - ref_xyz) * 1000.0) if ref_xyz is not None else 0.0
+            if tilt_deg <= 5.0 and disp_mm <= 35.0:
+                dist_slot_m = float(np.linalg.norm(fb_xyz - s_xyz))
+                return (
+                    fb_xyz,
+                    fb_q,
+                    f"near_fixed_slot_fine(upright_tilt={tilt_deg:.2f}deg, disp={disp_mm:.1f}mm, tcp_to_slot={dist_slot_m:.2f}m)",
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
         import nbv_from_reference as _nfr
 

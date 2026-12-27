@@ -285,3 +285,78 @@ def test_overhead_three_table_roi_wb_neutralization_and_corridor_box():
     assert "counterweight_poly_uv_" in cpp_src
     assert "corridor_poly_uv_" in cpp_src
     assert "locked_wp_hull" in cpp_src
+
+
+def test_near_fixed_slot_fine_and_rgb_endplate_y_refinement():
+    """Verify Slice 4:
+    1) Fixed upright slot uses verified near common.yaml:slot_fine ([0.888, +0.082, 0.807]),
+       while tilted/moved slot triggers C++17 dynamic slot NBV with tightened near radius (<=0.70 m);
+    2) Slot RGB end-plate edge refinement runs cleanly on real 2026-12-27 capture within budget and
+       corrects far-view +Y bias in the same negative direction confirmed by live insertion force logs.
+    """
+    import time
+    import yaml
+    from scipy.spatial.transform import Rotation as R
+    import pipeline.perception_nbv as pnbv
+
+    cm = yaml.safe_load((REPO / "config/tasks/common.yaml").read_text(encoding="utf-8"))
+    sf = cm["observe"]["slot_fine"]
+    q_standby = np.radians([35.0, -55.0, -115.0, -70.0, 115.0, 75.0])
+
+    # 1a. Fixed upright bench slot -> returns exact near common.yaml:slot_fine (never pulled back to 0.91 m!)
+    xyz_fix, quat_fix, note_fix = pnbv.resolve_dynamic_slot_fine_pose(
+        q_standby, cm["slot_origin"], cm["slot_origin_q"], sf["xyz"], sf["quat"],
+    )
+    assert "near_fixed_slot_fine" in note_fix, note_fix
+    assert np.allclose(xyz_fix, sf["xyz"], atol=1e-6)
+    assert np.allclose(quat_fix, sf["quat"], atol=1e-6)
+
+    # 1b. Tilted 45 deg multi-angle slot -> automatically triggers tightened C++17 dynamic slot NBV (dist <= 0.70 m)
+    q_tilt45 = R.from_euler("y", 45.0, degrees=True).as_quat().tolist()
+    xyz_dyn, quat_dyn, note_dyn = pnbv.resolve_dynamic_slot_fine_pose(
+        q_standby, [0.95, -0.05, 0.38], q_tilt45, sf["xyz"], sf["quat"],
+    )
+    assert "C++17_dynamic_slot_fine" in note_dyn, note_dyn
+    assert len(xyz_dyn) == 3 and len(quat_dyn) == 4
+    # Confirm tightened near radius in note (0.56 / 0.62 / 0.68 m)
+    import re
+    m_dist = re.search(r"dist=([0-9.]+)m", note_dyn)
+    assert m_dist is not None and float(m_dist.group(1)) <= 0.70, note_dyn
+
+    # 2. Real 2026-12-27 slot capture RGB end-plate Y refinement
+    sl_dir = REPO / "runtime/vision_dataset/measure_20261227_215858/g00_m"
+    sl_tpl = REPO / "src/cs625_simulation/assets/cs625_real_cell/slot_fixture/meshes/slot_body_only.stl"
+    if not (sl_dir.is_dir() and (sl_dir / "color.png").is_file() and sl_tpl.is_file()):
+        pytest.skip("20261227_215858 slot dataset missing")
+
+    he = json.loads((REPO / "config/handeye/tcp_to_camera.json").read_text())
+    T_tc = np.array(he["T_tcp_cam"] if "T_tcp_cam" in he else he["matrix"], dtype=float).reshape(4, 4)
+    obj = json.loads((sl_dir / "metadata.jsonl").read_text().splitlines()[0])
+    T_bc = np.array(obj["tcp_matrix"], dtype=float).reshape(4, 4) @ T_tc
+
+    sess = p6.FastPerceptionSession()
+    bbox_s, cad_s, cad_ns = sess.get_cad_with_normals(sl_tpl)
+    # Warm crease cache once, then time warm solve
+    cp.analyse_group(sl_dir, bbox_s, cad_s, cad_normals=cad_ns, depth_window=(0.45, 1.35),
+                     T_base_cam=T_bc, use_feature=False, solver="fast_6dof")
+    t0 = time.perf_counter()
+    rs = cp.analyse_group(sl_dir, bbox_s, cad_s, cad_normals=cad_ns, depth_window=(0.45, 1.35),
+                          T_base_cam=T_bc, use_feature=False, solver="fast_6dof")
+    ms = (time.perf_counter() - t0) * 1000.0
+    assert rs["pose_valid"] is True
+    assert rs["pose_fitness"] >= 0.97
+    assert ms < 250.0, f"Slot RGB+ICP warm solve too slow: {ms:.1f} ms"
+    # Verify refine_slot_y_with_rgb_endplates directly on real color.png
+    import cv2
+    bgr = cv2.imread(str(sl_dir / "color.png"), cv2.IMREAD_GRAYSCALE)
+    intr = json.loads((REPO / "config/real/camera_intrinsics.json").read_text())
+    k_flat = [intr["fx"], 0, intr["cx"], 0, intr["fy"], intr["cy"], 0, 0, 1]
+    T_co = np.eye(4)
+    T_co[:3, :3] = np.asarray(rs["pose"]["rotation"], dtype=float)
+    T_co[:3, 3] = np.asarray(rs["pose"]["translation"], dtype=float)
+    # Perturb +1.2 mm along slot Y -> RGB endplate must pull back toward negative dY!
+    T_pert = T_co.copy()
+    T_pert[:3, 3] = T_co[:3, 3] + T_co[:3, :3] @ np.array([0.0, 0.0012, 0.0])
+    _, info = p6.refine_slot_y_with_rgb_endplates(bgr, k_flat, T_pert, bbox_s[0], bbox_s[1], cad_s)
+    assert info["vis_pts"] >= 80
+    assert info["applied"] is True and info["dy_mm"] < 0.0, info

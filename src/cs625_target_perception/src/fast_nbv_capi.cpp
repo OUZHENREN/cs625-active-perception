@@ -309,12 +309,12 @@ int cs625_nbv_solve_slot(
     j_max[j] = j_max_6[j];
   }
 
-  // Candidate views on the robot-facing side of the slot (-X_slot hemisphere, elev 35..65 deg, d=0.68..0.90 m)
+  // Candidate views on the robot-facing side of the slot (-X_slot hemisphere, elev 36..64 deg, near high-res d=0.56..0.68 m)
   struct SlotCand { double az_slot, el, rad; };
   std::vector<SlotCand> cands;
   for (double az = 125.0; az <= 235.0; az += 10.0) {  // Around -X_slot (180 deg)
     for (double el = 36.0; el <= 64.0; el += 7.0) {
-      for (double rad : {0.72, 0.80, 0.88}) {
+      for (double rad : {0.56, 0.62, 0.68}) {
         cands.push_back({az, el, rad});
       }
     }
@@ -361,7 +361,7 @@ int cs625_nbv_solve_slot(
     // Prefer slight oblique angle (~150..210 deg) so side walls + top rim + front face are all visible
     const double az_dev = std::abs(c.az_slot - 180.0);
     const double oblique_bonus = (az_dev >= 15.0 && az_dev <= 45.0) ? 0.6 : 0.2;
-    const double dist_pen = 1.5 * std::abs(c.rad - 0.78);
+    const double dist_pen = 1.5 * std::abs(c.rad - 0.62);
     const double score = oblique_bonus - dist_pen - 0.55 * travel;
 
     out[static_cast<size_t>(i)] = {true, score, c.rad, c.el, travel, tcp, T_w_tcp.block<3, 3>(0, 0), ik.q};

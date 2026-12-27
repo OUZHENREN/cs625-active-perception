@@ -423,6 +423,215 @@ def generate_6dof_candidates(
     return _dedup_candidates(cands)
 
 
+_SLOT_ENDPLATE_CREASE_CACHE: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _get_slot_endplate_creases(
+    bbox_min: np.ndarray,
+    bbox_max: np.ndarray,
+    cad_points: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Extract & cache visible-candidate sharp crease edges on elongated slot Y end-plates."""
+    b0 = np.asarray(bbox_min, dtype=float)
+    b1 = np.asarray(bbox_max, dtype=float)
+    key = f"{b0[0]:.3f},{b0[1]:.3f},{b0[2]:.3f}|{b1[0]:.3f},{b1[1]:.3f},{b1[2]:.3f}"
+    cached = _SLOT_ENDPLATE_CREASE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    y_min, y_max = float(b0[1]), float(b1[1])
+    # Prefer exact STL mesh creases when matching slot_body_only.stl (~474 mm along Y)
+    stl_path = (
+        REPO / "src" / "cs625_simulation" / "assets" / "cs625_real_cell"
+        / "slot_fixture" / "meshes" / "slot_body_only.stl"
+    )
+    e_pts, e_tan, e_nrm = [], [], []
+    if stl_path.is_file() and abs(y_min - (-0.430)) < 0.020 and abs(y_max - 0.044) < 0.020:
+        try:
+            import open3d as _o3d
+            from collections import defaultdict
+
+            mesh = _o3d.io.read_triangle_mesh(str(stl_path))
+            mesh.compute_triangle_normals()
+            verts = np.asarray(mesh.vertices, dtype=np.float64)
+            tris = np.asarray(mesh.triangles)
+            tn = np.asarray(mesh.triangle_normals, dtype=np.float64)
+            edge_tris: dict[tuple[int, int], list[int]] = defaultdict(list)
+            for ti, (a, b, c) in enumerate(tris):
+                for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                    ek = (u, v) if u < v else (v, u)
+                    edge_tris[ek].append(ti)
+            for (u, v), tlist in edge_tris.items():
+                if len(tlist) == 2 and float(np.dot(tn[tlist[0]], tn[tlist[1]])) > 0.70:
+                    continue
+                p0, p1 = verts[u], verts[v]
+                dv = p1 - p0
+                L = float(np.linalg.norm(dv))
+                if L < 0.006:
+                    continue
+                du = dv / L
+                if abs(du[1]) > 0.25:
+                    continue
+                mid = 0.5 * (p0 + p1)
+                if not (abs(mid[1] - y_min) < 0.012 or abs(mid[1] - y_max) < 0.012):
+                    continue
+                na = np.mean([tn[ti] for ti in tlist], axis=0)
+                na /= max(1e-9, float(np.linalg.norm(na)))
+                ns = max(1, int(L / 0.008))
+                for k in range(ns):
+                    t = (k + 0.5) / ns
+                    e_pts.append(p0 + t * dv)
+                    e_tan.append(du)
+                    e_nrm.append(na)
+        except Exception:  # noqa: BLE001
+            e_pts, e_tan, e_nrm = [], [], []
+
+    # Generic fallback from sampled cad_points XZ convex hull on Y_min / Y_max plates
+    if not e_pts and cad_points is not None and len(cad_points) >= 100:
+        cp = np.asarray(cad_points, dtype=float)
+        for y_tgt, ny_sign in ((y_min, -1.0), (y_max, 1.0)):
+            m = np.abs(cp[:, 1] - y_tgt) < 0.008
+            if int(np.sum(m)) < 12:
+                continue
+            xz = cp[m][:, [0, 2]].astype(np.float32)
+            hull = cv2.convexHull(xz).reshape(-1, 2)
+            for i in range(len(hull)):
+                h0, h1 = hull[i], hull[(i + 1) % len(hull)]
+                p0 = np.array([float(h0[0]), y_tgt, float(h0[1])], dtype=float)
+                p1 = np.array([float(h1[0]), y_tgt, float(h1[1])], dtype=float)
+                dv = p1 - p0
+                L = float(np.linalg.norm(dv))
+                if L < 0.005:
+                    continue
+                du = dv / L
+                na = np.array([0.0, ny_sign, 0.0], dtype=float)
+                ns = max(1, int(L / 0.008))
+                for k in range(ns):
+                    t = (k + 0.5) / ns
+                    e_pts.append(p0 + t * dv)
+                    e_tan.append(du)
+                    e_nrm.append(na)
+
+    if len(e_pts) < 40:
+        return None
+    out = (
+        np.asarray(e_pts, dtype=np.float64),
+        np.asarray(e_tan, dtype=np.float64),
+        np.asarray(e_nrm, dtype=np.float64),
+    )
+    _SLOT_ENDPLATE_CREASE_CACHE[key] = out
+    return out
+
+
+def refine_slot_y_with_rgb_endplates(
+    bgr: np.ndarray | None,
+    k_flat: list[float] | np.ndarray | None,
+    T_cam_obj: np.ndarray,
+    bbox_min: np.ndarray,
+    bbox_max: np.ndarray,
+    cad_points: np.ndarray,
+    *,
+    max_shift_mm: float = 2.5,
+    min_vis_pts: int = 80,
+    min_base_grad: float = 5.0,
+    min_rel_gain: float = 0.03,
+    depth_prior_lambda: float = 0.15,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Refine elongated slot weak-axis Y using Z-buffered visible end-plate RGB oriented gradients.
+
+    Projects camera-visible sharp end-plate crease edges onto Scharr gradients of `color.png`
+    and maximizes `mean(min(|grad · n_2d|, 25)) - depth_prior_lambda * dy_mm^2` over `[-max_shift_mm, +max_shift_mm]`.
+    Strictly fail-safe: falls back unchanged if image SNR is low, gain < 3%, or visible edges < min_vis_pts.
+    """
+    info: dict[str, Any] = {"applied": False, "dy_mm": 0.0, "vis_pts": 0, "grad_before": 0.0, "grad_after": 0.0}
+    if bgr is None or k_flat is None:
+        return T_cam_obj, info
+    creases = _get_slot_endplate_creases(bbox_min, bbox_max, cad_points)
+    if creases is None:
+        return T_cam_obj, info
+    e_pts, e_tan, e_nrm = creases
+
+    K = np.asarray(k_flat, dtype=float).reshape(3, 3)
+    fx, fy, cx, cy = float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])
+    gray_u8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    gray = cv2.GaussianBlur(gray_u8.astype(np.float32), (3, 3), 0.8)
+    gx = cv2.Scharr(gray, cv2.CV_32F, 1, 0) / 16.0
+    gy = cv2.Scharr(gray, cv2.CV_32F, 0, 1) / 16.0
+    H, W = gray.shape
+
+    Rc = np.asarray(T_cam_obj[:3, :3], dtype=float)
+    tc = np.asarray(T_cam_obj[:3, 3], dtype=float)
+
+    # Coarse 6x6 px Z-buffer of full CAD prevents occluded rear edges from pulling pose toward background clutter
+    stride = max(1, len(cad_points) // 4000)
+    cad_c = (Rc @ cad_points[::stride].T).T + tc
+    vc = cad_c[:, 2] > 0.10
+    if int(np.sum(vc)) < 50:
+        return T_cam_obj, info
+    cad_c = cad_c[vc]
+    cell = 6
+    gw, gh = max(1, W // cell), max(1, H // cell)
+    cu = (fx * cad_c[:, 0] / cad_c[:, 2] + cx).astype(np.int32) // cell
+    cv_i = (fy * cad_c[:, 1] / cad_c[:, 2] + cy).astype(np.int32) // cell
+    okc = (cu >= 0) & (cu < gw) & (cv_i >= 0) & (cv_i < gh)
+    zbuf = np.full((gh, gw), 1e9, dtype=np.float32)
+    np.minimum.at(zbuf, (cv_i[okc], cu[okc]), cad_c[okc, 2].astype(np.float32))
+
+    ep_c = (Rc @ e_pts.T).T + tc
+    en_c = (Rc @ e_nrm.T).T
+    facing = np.sum(en_c * (-ep_c), axis=1) > -0.15 * np.linalg.norm(ep_c, axis=1)
+    eu = fx * ep_c[:, 0] / np.maximum(ep_c[:, 2], 0.10) + cx
+    ev = fy * ep_c[:, 1] / np.maximum(ep_c[:, 2], 0.10) + cy
+    eui = np.clip(eu.astype(np.int32) // cell, 0, gw - 1)
+    evi = np.clip(ev.astype(np.int32) // cell, 0, gh - 1)
+    vis = facing & (ep_c[:, 2] <= zbuf[evi, eui] + 0.015) & (eu >= 8) & (eu < W - 8) & (ev >= 8) & (ev < H - 8)
+    n_vis = int(np.sum(vis))
+    info["vis_pts"] = n_vis
+    if n_vis < min_vis_pts:
+        return T_cam_obj, info
+
+    vp = e_pts[vis]
+    vt = e_tan[vis]
+
+    def _score_dy(dy_m: float) -> float:
+        ps = vp.copy()
+        ps[:, 1] += dy_m
+        pc = (Rc @ ps.T).T + tc
+        pc2 = (Rc @ (ps + 0.005 * vt).T).T + tc
+        u1 = fx * pc[:, 0] / pc[:, 2] + cx
+        v1 = fy * pc[:, 1] / pc[:, 2] + cy
+        u2 = fx * pc2[:, 0] / pc2[:, 2] + cx
+        v2 = fy * pc2[:, 1] / pc2[:, 2] + cy
+        du, dv = u2 - u1, v2 - v1
+        ln = np.hypot(du, dv) + 1e-6
+        nu, nv = -dv / ln, du / ln
+        ui = np.clip(np.rint(u1).astype(np.int32), 1, W - 2)
+        vi = np.clip(np.rint(v1).astype(np.int32), 1, H - 2)
+        g_proj = np.abs(gx[vi, ui] * nu + gy[vi, ui] * nv)
+        return float(np.mean(np.minimum(g_proj, 25.0)))
+
+    n_grid = int(round(2.0 * max_shift_mm / 0.1)) + 1
+    grid_mm = np.linspace(-max_shift_mm, max_shift_mm, n_grid)
+    vals = np.array([_score_dy(g / 1000.0) for g in grid_mm], dtype=float)
+    mid_idx = n_grid // 2
+    g0 = float(vals[mid_idx])
+    reg_vals = vals - float(depth_prior_lambda) * (grid_mm ** 2)
+    bi = int(np.argmax(reg_vals))
+    best_dy_mm = float(grid_mm[bi])
+    g1 = float(vals[bi])
+    info["grad_before"] = round(g0, 3)
+    info["grad_after"] = round(g1, 3)
+
+    if g0 < min_base_grad or abs(best_dy_mm) < 0.05 or g1 < g0 * (1.0 + min_rel_gain):
+        return T_cam_obj, info
+
+    T_ref = np.array(T_cam_obj, dtype=float, copy=True)
+    T_ref[:3, 3] = tc + Rc @ np.array([0.0, best_dy_mm / 1000.0, 0.0], dtype=float)
+    info["applied"] = True
+    info["dy_mm"] = round(best_dy_mm, 3)
+    return T_ref, info
+
+
 def evaluate_rgb_edge_alignment(
     bgr: np.ndarray | None,
     k_flat: list[float] | np.ndarray | None,
@@ -932,9 +1141,23 @@ def solve_pose_6dof_fast(
                 # Report true sub-mm 5 mm RMSE (apples-to-apples with legacy fine_pose.coverage!)
                 best["rmse_mm"] = rmse_5mm_mm
                 best["overall"] = max(float(best["overall"]), float(c10.value))
+                # Dedicated elongated-slot RGB end-plate edge refinement (locks weak Y axis against depth bias)
+                if (
+                    not use_feature
+                    and bgr_image is not None
+                    and camera_k is not None
+                    and float(b1[1] - b0[1]) > 0.30
+                    and float(b1[1] - b0[1]) > 2.0 * max(float(b1[0] - b0[0]), 1e-3)
+                ):
+                    Tm_rgb, rgb_y_info = refine_slot_y_with_rgb_endplates(
+                        bgr_image, camera_k, Tm_p, b0, b1, cad_points,
+                    )
+                    if rgb_y_info.get("applied"):
+                        best["matrix"] = Tm_rgb
+                        best["rgb_endplate_dy_mm"] = rgb_y_info["dy_mm"]
                 if dist_map is not None and camera_k is not None:
                     e_ref = evaluate_rgb_edge_alignment(
-                        bgr_image, camera_k, Tm_p, b0, b1, cad_points=cad_points, dist_map=dist_map,
+                        bgr_image, camera_k, best["matrix"], b0, b1, cad_points=cad_points, dist_map=dist_map,
                     )
                     if e_ref.get("available"):
                         best["edge_px"] = e_ref["edge_residual_px"]
@@ -978,6 +1201,7 @@ def solve_pose_6dof_fast(
         "coverage_5mm": cov_5mm,
         "handle_score": round(best["handle"], 3),
         "handle_margin": round(handle_margin, 3),
+        "rgb_endplate_dy_mm": best.get("rgb_endplate_dy_mm", 0.0),
         "penetration_mm": best["pen_mm"],
         "edge_residual_px": best["edge_px"],
         "valid": bool(feat_valid and best["overall"] >= 0.70 and best["pen_mm"] <= 45.0),
