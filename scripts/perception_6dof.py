@@ -754,8 +754,9 @@ def render_pose_overlay(
     cv2.putText(vis, hud, (18, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.60, (248, 224, 56), 2, cv2.LINE_AA)
 
     if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(out_path), vis, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        out_p = pathlib.Path(out_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_p), vis, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
     return vis
 
 

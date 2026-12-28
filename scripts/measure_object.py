@@ -139,15 +139,18 @@ def row_passes_early_stop(row: dict, preset: str, coarse_stage: bool) -> tuple[b
         rmse_ok = (rmse is None) or (float(rmse) <= 4.2)
         if row.get("source") == "fast_6dof":
             pen_mm = float(row.get("penetration_mm") or 0.0)
-            if cov >= 0.95 and h_score >= 0.78 and h_margin >= 0.40 and rmse_ok and pen_mm <= 35.0:
+            edge_px = row.get("edge_residual_px")
+            edge_ok = (edge_px is None) or (float(edge_px) <= 3.0)
+            if cov >= 0.95 and h_score >= 0.78 and h_margin >= 0.40 and rmse_ok and pen_mm <= 35.0 and edge_ok:
                 return (
                     True,
                     f"fast_6dof_high_conf(mode={row.get('placement_mode')},cov={cov:.3f},"
-                    f"rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},edge={row.get('edge_residual_px')}px)",
+                    f"rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},edge={edge_px}px)",
                 )
             return (
                 False,
-                f"fast_6dof(cov={cov:.3f},rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},pen={pen_mm})",
+                f"fast_6dof(cov={cov:.3f},rmse={rmse},handle={h_score:.3f},margin={h_margin:.3f},"
+                f"pen={pen_mm},edge={edge_px}px)",
             )
         raw_planes = row.get("planes")
         planes_ok = True if raw_planes is None else (int(raw_planes) >= 3)
@@ -163,9 +166,11 @@ def row_passes_early_stop(row: dict, preset: str, coarse_stage: bool) -> tuple[b
     # slot fine
     rmse = row.get("pose_rmse_mm")
     rmse_ok = (rmse is None) or (float(rmse) <= 4.2)
-    if cov >= 0.93 and rmse_ok:
-        return True, f"slot_high_conf(cov={cov:.3f},rmse={rmse},mode={row.get('placement_mode')})"
-    return False, f"slot_cov={cov:.3f},rmse={rmse}"
+    edge_px = row.get("edge_residual_px")
+    slot_edge_ok = (edge_px is None) or (float(edge_px) <= 3.5)
+    if cov >= 0.93 and rmse_ok and slot_edge_ok:
+        return True, f"slot_high_conf(cov={cov:.3f},rmse={rmse},edge={edge_px}px,mode={row.get('placement_mode')})"
+    return False, f"slot_cov={cov:.3f},rmse={rmse},edge={edge_px}px"
 
 
 def aggregate_template_pose(credible_rows: list[dict]) -> dict:

@@ -360,3 +360,65 @@ def test_near_fixed_slot_fine_and_rgb_endplate_y_refinement():
     _, info = p6.refine_slot_y_with_rgb_endplates(bgr, k_flat, T_pert, bbox_s[0], bbox_s[1], cad_s)
     assert info["vis_pts"] >= 80
     assert info["applied"] is True and info["dy_mm"] < 0.0, info
+
+
+def test_module3_rgbd_workpiece_125412_and_early_stop_edge_gate():
+    """Verify 2026-12-28 Module 3 C++17 joint RGB-D upgrade + measure_object early-stop edge gate:
+    1) row_passes_early_stop refuses drifted fast_6dof workpiece rows with edge_residual_px > 3.0
+       and drifted slot rows with edge_residual_px > 3.5, while accepting clean sub-3.0 px rows;
+    2) Real 2026-12-28 measure_20261228_125412 (previously 4.44-4.65 px shifted left) now snaps to
+       edge_residual_px <= 3.0 px within 250 ms warm solve while preserving 99%+ coverage.
+    """
+    import measure_object as mo
+
+    base_wp_row = {
+        "source": "fast_6dof",
+        "pose_base": {"translation": [0.13, 0.85, 0.135], "quaternion": [0, 0, 0, 1]},
+        "pose_valid": True,
+        "pose_fitness": 0.997,
+        "pose_rmse_mm": 1.25,
+        "penetration_mm": 2.0,
+        "placement_mode": "upright",
+        "symmetry_check": {"valid": True, "ambiguous": False, "handle_score": 0.89, "handle_margin": 0.72},
+    }
+    ok_clean, _ = mo.row_passes_early_stop({**base_wp_row, "edge_residual_px": 2.74}, "workpiece", False)
+    ok_drift, reason_drift = mo.row_passes_early_stop({**base_wp_row, "edge_residual_px": 4.65}, "workpiece", False)
+    assert ok_clean is True
+    assert ok_drift is False and "edge=4.65px" in reason_drift
+
+    base_slot_row = {
+        "source": "fast_6dof",
+        "pose_base": {"translation": [1.26, 0.156, 0.445], "quaternion": [0, 0, 0, 1]},
+        "pose_valid": True,
+        "pose_fitness": 0.985,
+        "pose_rmse_mm": 0.75,
+        "placement_mode": "upright",
+        "symmetry_check": {"valid": True, "ambiguous": False},
+    }
+    ok_s_clean, _ = mo.row_passes_early_stop({**base_slot_row, "edge_residual_px": 2.74}, "slot", False)
+    ok_s_drift, reason_s = mo.row_passes_early_stop({**base_slot_row, "edge_residual_px": 4.78}, "slot", False)
+    assert ok_s_clean is True
+    assert ok_s_drift is False and "edge=4.78px" in reason_s
+
+    wp_dir = REPO / "runtime/vision_dataset/measure_20261228_125412/g00_m"
+    wp_tpl = pathlib.Path("~/cs625_rvs_archive/models_20261023/弹仓_装配导出.STL").expanduser()
+    if not (wp_dir.is_dir() and wp_tpl.is_file()):
+        pytest.skip("20261228_125412 dataset or STL missing")
+
+    he = json.loads((REPO / "config/handeye/tcp_to_camera.json").read_text())
+    T_tc = np.array(he["T_tcp_cam"], dtype=float).reshape(4, 4)
+    obj = json.loads((wp_dir / "metadata.jsonl").read_text().splitlines()[0])
+    T_bc = np.array(obj["tcp_matrix"], dtype=float).reshape(4, 4) @ T_tc
+    sess = p6.FastPerceptionSession()
+    bbox_w, cad_w, cad_nw = sess.get_cad_with_normals(wp_tpl)
+    focus = (np.array([0.36, 0.79, 0.27], dtype=float), 0.36)
+    # Warm once, then time warm solve
+    cp.analyse_group(wp_dir, bbox_w, cad_w, cad_normals=cad_nw, depth_window=(0.41, 1.40),
+                     T_base_cam=T_bc, table_prior=-0.10472, focus=focus, use_feature=True, solver="fast_6dof")
+    rw = cp.analyse_group(wp_dir, bbox_w, cad_w, cad_normals=cad_nw, depth_window=(0.41, 1.40),
+                          T_base_cam=T_bc, table_prior=-0.10472, focus=focus, use_feature=True, solver="fast_6dof")
+    assert rw["pose_valid"] is True
+    assert rw["pose_fitness"] >= 0.99
+    assert rw["edge_residual_px"] <= 3.0, f"125412 edge residual still too high: {rw['edge_residual_px']}"
+    assert float(rw["solve_ms"]) < 250.0, f"125412 C++17 solver exceeded 250 ms budget: {rw['solve_ms']} ms"
+
