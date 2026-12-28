@@ -24,8 +24,9 @@ def test_passive_variable_damping_policy_bounds_and_rate_limit(tmp_path):
     for _ in range(100):
         obs = rng.normal(0.0, 10.0, size=22)
         a_x, a_y, a_z, a_ry, a_rx, a_rz, beta = pol(obs, dt=dt)
-        for alpha, p_alpha in zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev):
-            assert pol.ALPHA_MIN - 1e-9 <= alpha <= pol.ALPHA_MAX + 1e-9
+        for idx, (alpha, p_alpha) in enumerate(zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev)):
+            lo_i = pol.ALPHA_RX_MIN if idx == 4 else pol.ALPHA_MIN
+            assert lo_i - 1e-9 <= alpha <= pol.ALPHA_MAX + 1e-9
             assert abs(alpha - p_alpha) <= pol.MAX_RATE_PER_S * dt + 1e-9
         assert pol.BETA_MIN - 1e-9 <= beta <= pol.BETA_MAX + 1e-9
         prev = (a_x, a_y, a_z, a_ry, a_rx, a_rz)

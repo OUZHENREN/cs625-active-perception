@@ -367,7 +367,8 @@ int main(int argc, char** argv) {
     obs[2] = 1.5;
     auto next = pol.step(obs, 0.008);
     for (int i = 0; i < 6; ++i) {
-      CS625_REQUIRE(next[static_cast<size_t>(i)] >= PassiveMlpPolicy::kAlphaMin - 1e-9);
+      const double lo_i = (i == 4) ? PassiveMlpPolicy::kAlphaRxMin : PassiveMlpPolicy::kAlphaMin;
+      CS625_REQUIRE(next[static_cast<size_t>(i)] >= lo_i - 1e-9);
       CS625_REQUIRE(next[static_cast<size_t>(i)] <= PassiveMlpPolicy::kAlphaMax + 1e-9);
       const double rate = std::abs(next[static_cast<size_t>(i)] - prev[static_cast<size_t>(i)]) / 0.008;
       CS625_REQUIRE(rate <= PassiveMlpPolicy::kMaxRatePerS + 1e-6);

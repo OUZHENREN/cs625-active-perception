@@ -30,6 +30,6 @@
 ## 九、本周已扫清
 
 - [x] **`C_RL` 离线权重与定版 `B` 基线不匹配及 3 处 `0 ms` 无滞后训练/评估链路缺口（2026-12-28 已清零并完成 24 核重训）**
-  证据：提交 `5023bf8` 与 `3c78bfa` 已清零 `rl_variable_damping.py`、`run_insertion_suite.py`、`run_full_pipeline_demo.py` 中全部 `0 ms` 无滞后路径，对齐 12-28 实机 4/4 `SEATED` 定版 `B`（`from_common_yaml`）并同步收紧 Python/C++17 `ALPHA ∈ [0.85, 2.50]`；24 核 3-seed 重训产物归档至 `docs/evidence/thesis_mujoco_benchmarks_20261228/`（6 组配对 `173/180 = 96.1%` vs `B` `167/180`，C++17 逐比特误差 `4.92e-11`），各执行脚本已切为第一优先加载源，并交付 `docs/reference/force_control_and_rl_training_guide.md`。
+  证据：提交 `5023bf8`、`3c78bfa` 及后续定版复训已清零 `rl_variable_damping.py`、`run_insertion_suite.py`、`run_full_pipeline_demo.py` 中全部 `0 ms` 无滞后路径并修复 `74.4 mm` 出生点错位，对齐 12-28 实机 4/4 `SEATED` 定版 `B`（`from_common_yaml`），同步设置 Python/C++17 阻尼下限（平移/俯仰/偏航 `0.85`、滚转 `0.70`）与触底 `β_v ≤ 1.0`；24 核 3-seed 重训产物归档至 `docs/evidence/thesis_mujoco_benchmarks_20261228/`（6 组配对 **`178/180 = 98.9%`** vs `B` `177/180`，0 套件退化，C++17 逐比特误差 `4.80e-11`），各执行脚本已切为第一优先加载源，并交付 `docs/reference/force_control_and_rl_training_guide.md`。
   影响：彻底消除旧软阻尼权重拉低延迟稳定裕度的隐患，现行 `C_RL` 可安全用于周三第 5 章 P2 真机配对对照。
   处置：已扫清闭环。

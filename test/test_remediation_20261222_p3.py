@@ -92,8 +92,9 @@ def test_module1_cog_spline_contact_feed_and_crl_v3():
     obs_22 = np.zeros(22, dtype=float)
     act0 = pol(obs_22, dt=0.02)
     assert len(act0) == 7
-    for a in act0[:6]:
-        assert PassiveMLPAdmittancePolicy.ALPHA_MIN <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
+    for idx, a in enumerate(act0[:6]):
+        lo_i = PassiveMLPAdmittancePolicy.ALPHA_RX_MIN if idx == 4 else PassiveMLPAdmittancePolicy.ALPHA_MIN
+        assert lo_i <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
     assert PassiveMLPAdmittancePolicy.BETA_MIN <= act0[6] <= PassiveMLPAdmittancePolicy.BETA_MAX
     # Legacy 308-param (v2), 373-param (v3), and 406-param (v4/v5.1) vectors lift cleanly to 423-param v6
     pol_lifted2 = PassiveMLPAdmittancePolicy(np.zeros(308, dtype=float))

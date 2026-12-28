@@ -613,14 +613,14 @@ class PivotAdmittanceController:
                 a_y = float(np.clip(raw_act[1], 0.85, 2.50))
                 a_z = float(np.clip(raw_act[2], 0.85, 2.50))
                 a_ry = float(np.clip(raw_act[3], 0.85, 2.50))
-                a_rx = float(np.clip(raw_act[4], 0.85, 2.50))
+                a_rx = float(np.clip(raw_act[4], 0.70, 2.50))
                 a_rz = float(np.clip(raw_act[5], 0.85, 2.50))
                 beta_feed = float(np.clip(raw_act[6], 0.35, 1.35))
             elif len(raw_act) == 6:
                 a_x = a_y = float(np.clip(raw_act[0], 0.85, 2.50))
                 a_z = float(np.clip(raw_act[1], 0.85, 2.50))
                 a_ry = float(np.clip(raw_act[2], 0.85, 2.50))
-                a_rx = float(np.clip(raw_act[3], 0.85, 2.50))
+                a_rx = float(np.clip(raw_act[3], 0.70, 2.50))
                 a_rz = float(np.clip(raw_act[4], 0.85, 2.50))
                 beta_feed = float(np.clip(raw_act[5], 0.35, 1.35))
             elif len(raw_act) == 5:
@@ -969,7 +969,10 @@ class PivotAdmittanceController:
                     f_blend = float(np.clip(1.0 - max(0.0, f_mag - 2.0) / 3.0, 0.0, 1.0))
                     m_blend = float(np.clip(1.0 - max(0.0, ext_m_mag - 0.5) / 1.0, 0.0, 1.0))
                     free_blend = f_blend * m_blend
-                    nom_f = self.p.nominal_feed_m_s * beta_feed
+                    # Never allow RL beta_feed > 1.0 in the bottom soft-landing zone (>= deep_slow_depth_m = 412 mm)
+                    # so a raised aluminum floor (+3 mm) can never be struck faster than nominal baseline B!
+                    beta_eff_nom = min(beta_feed, 1.0) if self.depth_m >= self.p.deep_slow_depth_m else beta_feed
+                    nom_f = self.p.nominal_feed_m_s * beta_eff_nom
                     if self.p.air_feed_m_s > 0.0 and self.depth_m < self.p.air_lead_depth_m:
                         hi_air = self.p.air_feed_m_s * min(beta_feed, 1.0)
                         target_base_feed = nom_f + free_blend * max(0.0, hi_air - nom_f)
@@ -991,9 +994,9 @@ class PivotAdmittanceController:
                     if self.depth_m < self._rim_slow_until_depth:
                         base_feed = min(base_feed, 0.004)
                     if self.depth_m >= self.p.bottom_depth_min_m - 0.012:
-                        base_feed = min(base_feed, float(self.p.bottom_search_feed_m_s) * min(beta_feed, 1.15))
+                        base_feed = min(base_feed, float(self.p.bottom_search_feed_m_s) * min(beta_feed, 1.0))
                     elif self.depth_m >= self.p.bottom_depth_min_m - 0.028:
-                        base_feed = min(base_feed, max(0.010, 2.0 * float(self.p.bottom_search_feed_m_s)) * min(beta_feed, 1.15))
+                        base_feed = min(base_feed, max(0.010, 2.0 * float(self.p.bottom_search_feed_m_s)) * min(beta_feed, 1.0))
                     denom = max(12.0, 22.0 / max(a_z, 0.5))
                     eff_throttle = 0.0 if pause_feed else float(np.clip(feed_throttle, 0.0, 1.0))
                     feed = eff_throttle * base_feed * max(0.05, 1.0 - f_res / denom)

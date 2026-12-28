@@ -717,10 +717,10 @@ def run_full_thesis_pipeline(
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
         T_base = np.eye(4); T_base[:3, :3] = str_rot
-        dx_incl = (
+        dx_incl = -0.4446 * math.tan(math.radians(abs(adm_params.entry_tilt_deg))) + (
             float(adm_params.nominal_spline_knots[0][1]) / 1000.0
             if adm_params.nominal_spline_knots
-            else -0.4446 * math.tan(math.radians(abs(adm_params.entry_tilt_deg)))
+            else 0.0
         )
         T_base[:3, 3] = str_pos + s_rot_est @ np.array([dx_incl, 0.0, 0.4446])
         R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", adm_params.entry_tilt_deg, degrees=True).as_matrix()

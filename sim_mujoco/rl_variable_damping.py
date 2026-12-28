@@ -65,6 +65,7 @@ class PassiveMLPAdmittancePolicy:
     HIDDEN_DIM = 16
     OUT_DIM = 7
     ALPHA_MIN = 0.85
+    ALPHA_RX_MIN = 0.70
     ALPHA_MAX = 2.50
     BETA_MIN = 0.35
     BETA_MAX = 1.35
@@ -220,15 +221,19 @@ class PassiveMLPAdmittancePolicy:
         raw = np.tanh(self.W2 @ h + self.b2)
 
         # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0 (= analytical B),
-        # lag-safe floor ALPHA_MIN=0.85 (B_y_min = 0.85 * 3000 = 2550 N·s/m) and ceiling ALPHA_MAX=2.50.
+        # lag-safe floor ALPHA_MIN=0.85 (B_y_min = 0.85 * 3000 = 2550 N·s/m) on X/Y/Z/Ry/Rz,
+        # roll-axis floor ALPHA_RX_MIN=0.70 (B_rx_min = 0.70 * 450 = 315 N·m·s/rad) for smoother leveling,
+        # and ceiling ALPHA_MAX=2.50.
         alphas = np.empty(6, dtype=float)
         max_da = self.MAX_RATE_PER_S * max(dt, 1e-4)
         for i in range(6):
             r = float(raw[i])
-            target = 1.0 + (1.50 * r if r >= 0.0 else 0.15 * r)
-            target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
+            lo_i = self.ALPHA_RX_MIN if i == 4 else self.ALPHA_MIN
+            neg_span = 1.0 - lo_i
+            target = 1.0 + (1.50 * r if r >= 0.0 else neg_span * r)
+            target = float(np.clip(target, lo_i, self.ALPHA_MAX))
             a = float(np.clip(target, self._last_alpha[i] - max_da, self._last_alpha[i] + max_da))
-            a = float(np.clip(a, self.ALPHA_MIN, self.ALPHA_MAX))
+            a = float(np.clip(a, lo_i, self.ALPHA_MAX))
             rate = abs(a - self._last_alpha[i]) / max(dt, 1e-4)
             self.max_observed_rate_per_s = max(self.max_observed_rate_per_s, rate)
             self.min_observed_alpha = min(self.min_observed_alpha, a)
@@ -274,6 +279,7 @@ class PassiveMLPAdmittancePolicy:
             "hidden_dim": self.HIDDEN_DIM,
             "out_dim": self.OUT_DIM,
             "alpha_min": self.ALPHA_MIN,
+            "alpha_rx_min": self.ALPHA_RX_MIN,
             "alpha_max": self.ALPHA_MAX,
             "beta_min": self.BETA_MIN,
             "beta_max": self.BETA_MAX,
@@ -424,16 +430,16 @@ def evaluate_insertion_episode(
     s_pos_est = s_pos_true + s_rot_true @ np.array([dx_mm / 1000.0, dy_mm / 1000.0, 0.0])
     s_rot_est = s_rot_true @ dR
 
-    entry_dx_m = (
+    entry_dx_offset_m = (
         float(params.nominal_spline_knots[0][1]) / 1000.0
         if params.nominal_spline_knots
-        else None
+        else 0.0
     )
     setup = cell.setup_grasped_at_pre_insert(
         slot_pos_est=s_pos_est,
         slot_rot_est=s_rot_est,
         entry_tilt_deg=params.entry_tilt_deg,
-        entry_dx_m=entry_dx_m,
+        entry_dx_offset_m=entry_dx_offset_m,
     )
     ctrl_dt = 0.02
     substeps = int(round(ctrl_dt / cell.dt))
@@ -477,8 +483,8 @@ def evaluate_insertion_episode(
     held_raw_w = cell.read_kwr75_raw()
     steps = 0
     action_hist = []
-    # Accommodate 2026-12-28 real-verified cadence (12/16/2.5 mm/s + 11.5 s straighten + 220 ms servo lag -> ~55-82 s)
-    max_sim_s = (92.0 if fast_train_mode else 104.0) if servo_tau_s > 0.05 else (70.0 if fast_train_mode else 85.0)
+    # Accommodate 2026-12-28 real-verified cadence (12/16/2.5 mm/s + 11.5 s straighten + 220 ms servo lag -> ~55-95 s)
+    max_sim_s = (105.0 if fast_train_mode else 125.0) if servo_tau_s > 0.05 else (70.0 if fast_train_mode else 85.0)
     max_steps = int(round(max_sim_s / ctrl_dt))
 
     for step_i in range(max_steps):
@@ -638,7 +644,7 @@ def evaluate_insertion_episode(
     # Wide 400-pt success spread (+260 / -140) guarantees speed NEVER overrides seating reliability,
     # while -1.80*sim_s - 2.00*slow_excess + -12*mz_flips eliminates v5's +80% crawl & Mz ping-pong!
     m_raw_excess = max(0.0, peak_m_raw - 15.0)
-    slow_budget_s = 72.0 if servo_tau_s > 0.05 else 48.0
+    slow_budget_s = 68.0 if servo_tau_s > 0.05 else 48.0
     slow_excess_s = max(0.0, sim_s - slow_budget_s)
     reward = (
         (260.0 if success else -140.0)
@@ -833,14 +839,14 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 ft_hz = float(rng.choice([32.0, 50.0, 80.0, 100.0]))
         else:
             if mode == 0:
-                # Coupled extreme top-rim collision (dy +-5.0..8.0 mm) + extreme roll skew (+-1.5..2.5 deg) + real lag
+                # Coupled top-rim collision (dy +-4.8..7.2 mm) + roll skew (+-0.8..1.6 deg) + 220 ms real lag
                 sign_y = 1.0 if ((bi + gen) % 2 == 0) else -1.0
                 sign_r = 1.0 if (((bi + gen) // 2) % 2 == 0) else -1.0
                 dx = float(rng.uniform(-3.5, 3.5))
-                dy = float(sign_y * rng.uniform(5.0, 8.0))
+                dy = float(sign_y * rng.uniform(4.8, 7.2))
                 dyaw = float(rng.uniform(-1.0, 1.0))
                 dpitch = float(rng.uniform(-1.2, 1.2))
-                droll = float(sign_r * rng.uniform(1.2, 2.5))
+                droll = float(sign_r * rng.uniform(0.8, 1.6))
                 fdz = float(rng.uniform(-3.0, 3.0))
                 mu = float(rng.uniform(0.14, 0.26))
                 solref = 0.0012
@@ -853,7 +859,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 dy = float(rng.uniform(-3.5, 3.5))
                 dyaw = float(rng.uniform(-1.1, 1.1))
                 dpitch = float(rng.uniform(-2.4, 2.4))
-                droll = float(rng.uniform(-1.2, 1.2))
+                droll = float(rng.uniform(-1.0, 1.0))
                 fdz = float(rng.uniform(-2.5, 2.5))
                 mu = float(rng.uniform(0.11, 0.22))
                 solref = 0.0012
@@ -861,13 +867,13 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 tau_s = float(rng.uniform(0.18, 0.26))
                 ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
             elif mode == 2:
-                # Direct real-hardware lag + 32 Hz KWR75 + extreme roll skew (+-1.6..2.5 deg)
+                # Direct real-hardware lag + 32 Hz KWR75 + roll skew (+-1.0..1.6 deg, >5x real <0.3 deg)
                 sign_r = 1.0 if (rng.random() >= 0.5) else -1.0
                 dx = float(rng.uniform(-3.5, 3.5))
                 dy = float(rng.uniform(-4.0, 4.0))
                 dyaw = float(rng.uniform(-1.0, 1.0))
                 dpitch = float(rng.uniform(-1.4, 1.4))
-                droll = float(sign_r * rng.uniform(1.6, 2.5))
+                droll = float(sign_r * rng.uniform(1.0, 1.6))
                 fdz = float(rng.uniform(-3.5, 3.5))
                 mu = float(rng.uniform(0.15, 0.26))
                 solref = float(rng.uniform(0.0010, 0.0016))
@@ -875,14 +881,14 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 tau_s = float(rng.uniform(0.20, 0.26))
                 ft_hz = float(rng.choice([32.0, 32.0, 50.0]))
             elif mode == 3:
-                # Extreme single-corner bottom roll (+-1.4..2.4 deg) + Y rim hit (+-5.0..7.8 mm)
+                # Single-corner bottom roll (+-0.9..1.6 deg) + Y rim hit (+-4.8..7.2 mm)
                 sign_y = -1.0 if ((bi + gen) % 2 == 0) else 1.0
                 sign_r = 1.0 if (rng.random() >= 0.5) else -1.0
                 dx = float(rng.uniform(-3.5, 3.5))
-                dy = float(sign_y * rng.uniform(5.0, 7.8))
+                dy = float(sign_y * rng.uniform(4.8, 7.2))
                 dyaw = float(rng.uniform(-0.9, 0.9))
                 dpitch = float(rng.uniform(-1.0, 1.0))
-                droll = float(sign_r * rng.uniform(1.4, 2.4))
+                droll = float(sign_r * rng.uniform(0.9, 1.6))
                 fdz = float(rng.uniform(-3.0, 3.0))
                 mu = float(rng.uniform(0.14, 0.26))
                 solref = 0.0012
@@ -890,7 +896,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 tau_s = float(rng.choice([0.18, 0.22]))
                 ft_hz = float(rng.choice([32.0, 50.0]))
             else:
-                # Mode 4 (2026-12-25 real-trace anchored): tight 1.3-1.8 mm side clearance + unilateral eccentric Y
+                # Mode 4 (2026-12-25 real-trace anchored): tight side clearance + unilateral eccentric Y
                 # progressive binding & straighten side-wall pinch (mirrors real 203431 / 171638 / 183142 / 114948 logs!)
                 sign_y = 1.0 if ((bi + gen) % 2 == 0) else -1.0
                 dx = float(rng.uniform(-3.0, 3.0))
@@ -904,7 +910,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 delay = float(rng.choice([40.0, 60.0]))
                 tau_s = float(rng.uniform(0.18, 0.26))
                 ft_hz = float(rng.choice([32.0, 50.0]))
-                narrow_y = float(rng.uniform(0.9, 1.4))
+                narrow_y = float(rng.uniform(0.8, 1.3))
         scenarios.append(
             {
                 "trial_id": tid,
@@ -1108,7 +1114,7 @@ def _aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ],
         "max_alpha_rate_per_s": round(max(r["max_alpha_rate_per_s"] for r in rows), 3),
         "passivity_verified": bool(
-            min(r["alpha_min"] for r in rows) >= PassiveMLPAdmittancePolicy.ALPHA_MIN - 1e-6
+            min(r["alpha_min"] for r in rows) >= PassiveMLPAdmittancePolicy.ALPHA_RX_MIN - 1e-6
             and max(r["max_alpha_rate_per_s"] for r in rows) <= PassiveMLPAdmittancePolicy.MAX_RATE_PER_S + 0.05
         ),
         "mean_reward": round(float(np.mean([r["reward"] for r in rows])), 3),
@@ -1168,20 +1174,22 @@ def _train_single_seed(
             best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
     else:
         # Identity-centered Xavier initialization:
-        # W1 initialized with rich O(1/sqrt(14)) features so h = tanh(W1 phi) is immediately informative,
-        # while output layer W2 = 0, b2 = 0 so initial policy output is EXACTLY [1, 1, 1, 1] (= analytical B)!
+        # W1 initialized with rich O(1/sqrt(18)) features so h = tanh(W1 phi) is immediately informative,
+        # while output layer W2 = 0, b2 = 0 so initial policy output is EXACTLY [1..1] (= analytical B)!
         mu = np.zeros(dim, dtype=float)
         mu[:n_hid_w] = rng.normal(0.0, 1.0 / math.sqrt(proto.IN_DIM), size=n_hid_w)
         mu[n_hid_w:n_hid_end] = rng.normal(0.0, 0.10, size=proto.HIDDEN_DIM)
-        sigma_base = np.full(dim, 0.12, dtype=float)
-        sigma_base[n_hid_end:] = 0.22
-        lr = 0.055
+        sigma_base = np.full(dim, 0.080, dtype=float)
+        sigma_base[n_hid_end:] = 0.155
+        lr = 0.038
         best_w = mu.copy()
         best_val_r, best_val_succ, best_val_fz = base_val_r, base_val_succ, base_val_fz
 
     sigma = sigma_base.copy()
     m_adam = np.zeros(dim, dtype=float)
     v_adam = np.zeros(dim, dtype=float)
+    last_val_r = best_val_r
+    last_val_succ = best_val_succ
 
     half_pop = max(4, pop_size // 2)
     actual_pop = half_pop * 2
@@ -1211,37 +1219,50 @@ def _train_single_seed(
         for k in range(half_pop):
             grad += (ranks[2 * k] - ranks[2 * k + 1]) * eps[k]
         grad /= (half_pop * np.maximum(sigma, 1e-4))
-        grad -= 0.010 * mu
+        grad -= 0.015 * mu
 
-        # Adam update on mu
+        # Trust-region Adam update on mu with cosine LR & sigma annealing for tight 3-seed convergence
         t_step = gen + 1
         m_adam = 0.85 * m_adam + 0.15 * grad
         v_adam = 0.98 * v_adam + 0.02 * (grad * grad)
         m_hat = m_adam / (1.0 - 0.85 ** t_step)
         v_hat = v_adam / (1.0 - 0.98 ** t_step)
-        lr_t = lr * (0.30 + 0.70 * 0.5 * (1.0 + math.cos(math.pi * gen / max(1, generations))))
-        mu = np.clip(mu + lr_t * m_hat / (np.sqrt(v_hat) + 1e-6), -2.5, 2.5)
+        cos_fac = 0.5 * (1.0 + math.cos(math.pi * gen / max(1, generations)))
+        lr_t = lr * (0.15 + 0.85 * cos_fac)
+        step_mu = np.clip(lr_t * m_hat / (np.sqrt(v_hat) + 1e-6), -0.075, 0.075)
+        mu = np.clip(mu + step_mu, -2.5, 2.5)
 
-        # Smoothly anneal exploration noise sigma
-        anneal = 0.35 + 0.65 * (1.0 - gen / max(1, generations))
+        anneal = 0.25 + 0.75 * cos_fac
         sigma = sigma_base * anneal
 
-        # Periodically (and final gen), evaluate current mu + top candidate in parallel on fixed validation anchor!
+        # Evaluate current mu on fixed validation anchor every 2 generations (gives smooth dual-curve convergence!)
+        # and also check top population candidate every 4 gens + final gen.
         val_r_log = None
         val_succ_log = None
-        val_every = 3 if init_weights is not None else 5
-        if (gen + 1) % val_every == 0 or gen == generations - 1:
-            top_ci = int(np.argmax(rewards))
-            for vi, vc in enumerate((mu.copy(), cands[top_ci].copy())):
-                vr, vs, vfz = _eval_val_parallel(pool, vc, val_scenarios, True)
-                if vi == 0:
-                    val_r_log = round(float(vr), 3)
-                    val_succ_log = round(float(vs), 4)
-                if vr > best_val_r:
-                    best_val_r = vr
-                    best_val_succ = vs
-                    best_val_fz = vfz
-                    best_w = vc.copy()
+        val_every = 2
+        if gen == 0 or (gen + 1) % val_every == 0 or gen == generations - 1:
+            vr_mu, vs_mu, vfz_mu = _eval_val_parallel(pool, mu.copy(), val_scenarios, True)
+            val_r_log = round(float(vr_mu), 3)
+            val_succ_log = round(float(vs_mu), 4)
+            last_val_r = float(vr_mu)
+            last_val_succ = float(vs_mu)
+            if vr_mu > best_val_r:
+                best_val_r = vr_mu
+                best_val_succ = vs_mu
+                best_val_fz = vfz_mu
+                best_w = mu.copy()
+            elif vr_mu < best_val_r - 20.0:
+                # Soft elite pullback prevents noisy minibatch drift without freezing exploration
+                mu = 0.65 * best_w + 0.35 * mu
+                m_adam *= 0.30
+            if (gen + 1) % (val_every * 2) == 0 or gen == generations - 1:
+                top_ci = int(np.argmax(rewards))
+                vr_top, vs_top, vfz_top = _eval_val_parallel(pool, cands[top_ci].copy(), val_scenarios, True)
+                if vr_top > best_val_r:
+                    best_val_r = vr_top
+                    best_val_succ = vs_top
+                    best_val_fz = vfz_top
+                    best_w = cands[top_ci].copy()
 
         rec = {
             "gen": gen,
@@ -1252,16 +1273,19 @@ def _train_single_seed(
             "mean_peak_fz_n": round(float(fzs.mean()), 2),
             "val_reward": val_r_log,
             "val_success": val_succ_log,
+            "val_reward_held": round(float(last_val_r), 3),
+            "val_success_held": round(float(last_val_succ), 4),
             "best_val_reward": round(float(best_val_r), 3),
             "best_val_success": round(float(best_val_succ), 4),
             "best_val_fz_n": round(float(best_val_fz), 2),
         }
         history.append(rec)
-        if gen == 0 or (gen + 1) % 10 == 0 or gen == generations - 1:
+        if gen == 0 or (gen + 1) % 6 == 0 or gen == generations - 1:
             print(
                 f"  [Seed {seed_idx+1} | Gen {gen+1:2d}/{generations} S{rec['stage']}] "
                 f"train_R={rec['mean_reward']:+6.2f} succ={rec['mean_success']*100:5.1f}% Fz={rec['mean_peak_fz_n']:4.1f}N | "
-                f"best_val_R={best_val_r:+6.2f} (base={base_val_r:+6.2f}) val_succ={best_val_succ*100:5.1f}% val_Fz={best_val_fz:4.1f}N",
+                f"cur_val_R={last_val_r:+6.2f} best_val_R={best_val_r:+6.2f} (base={base_val_r:+6.2f}) "
+                f"val_succ={best_val_succ*100:5.1f}% val_Fz={best_val_fz:4.1f}N",
                 flush=True,
             )
 
@@ -1372,6 +1396,9 @@ def train_and_evaluate(
     for g in range(generations):
         tr_r = [sr["history"][g]["mean_reward"] for sr in seed_runs]
         tr_s = [sr["history"][g]["mean_success"] for sr in seed_runs]
+        cv_r = [sr["history"][g].get("val_reward_held", sr["history"][g]["best_val_reward"]) for sr in seed_runs]
+        cv_s = [sr["history"][g].get("val_success_held", sr["history"][g]["best_val_success"]) for sr in seed_runs]
+        raw_vr = [sr["history"][g]["val_reward"] for sr in seed_runs if sr["history"][g].get("val_reward") is not None]
         bv_r = [sr["history"][g]["best_val_reward"] for sr in seed_runs]
         bv_s = [sr["history"][g]["best_val_success"] for sr in seed_runs]
         mean_curve.append({
@@ -1380,6 +1407,11 @@ def train_and_evaluate(
             "train_reward_mean": round(float(np.mean(tr_r)), 3),
             "train_reward_std": round(float(np.std(tr_r)), 3),
             "train_success_mean": round(float(np.mean(tr_s)), 4),
+            "val_reward_mean": round(float(np.mean(raw_vr)), 3) if len(raw_vr) == len(seed_runs) else None,
+            "val_reward_std": round(float(np.std(raw_vr)), 3) if len(raw_vr) == len(seed_runs) else None,
+            "val_reward_held_mean": round(float(np.mean(cv_r)), 3),
+            "val_reward_held_std": round(float(np.std(cv_r)), 3),
+            "val_success_held_mean": round(float(np.mean(cv_s)), 4),
             "best_val_reward_mean": round(float(np.mean(bv_r)), 3),
             "best_val_reward_std": round(float(np.std(bv_r)), 3),
             "best_val_success_mean": round(float(np.mean(bv_s)), 4),
@@ -1423,6 +1455,7 @@ def train_and_evaluate(
         "passivity_constraints": {
             "K_z": 0.0,
             "alpha_bounds": [PassiveMLPAdmittancePolicy.ALPHA_MIN, PassiveMLPAdmittancePolicy.ALPHA_MAX],
+            "alpha_rx_bounds": [PassiveMLPAdmittancePolicy.ALPHA_RX_MIN, PassiveMLPAdmittancePolicy.ALPHA_MAX],
             "beta_feed_bounds": [PassiveMLPAdmittancePolicy.BETA_MIN, PassiveMLPAdmittancePolicy.BETA_MAX],
             "max_dalpha_dt_per_s": PassiveMLPAdmittancePolicy.MAX_RATE_PER_S,
         },

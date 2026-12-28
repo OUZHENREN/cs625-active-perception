@@ -153,8 +153,9 @@ def test_passive_mlp_policy_identity_bounds_and_rate_limit():
     for k in range(50):
         obs = rng.normal(0.0, 3.0, size=22)
         a_x, a_y, a_z, a_ry, a_rx, a_rz, beta = p_rand(obs, dt=0.02)
-        for a, pa in zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev):
-            assert PassiveMLPAdmittancePolicy.ALPHA_MIN <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
+        for idx, (a, pa) in enumerate(zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev)):
+            lo_i = PassiveMLPAdmittancePolicy.ALPHA_RX_MIN if idx == 4 else PassiveMLPAdmittancePolicy.ALPHA_MIN
+            assert lo_i <= a <= PassiveMLPAdmittancePolicy.ALPHA_MAX
             assert abs(a - pa) / 0.02 <= PassiveMLPAdmittancePolicy.MAX_RATE_PER_S + 1e-6
         assert PassiveMLPAdmittancePolicy.BETA_MIN <= beta <= PassiveMLPAdmittancePolicy.BETA_MAX
         prev = (a_x, a_y, a_z, a_ry, a_rx, a_rz)

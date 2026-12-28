@@ -122,16 +122,16 @@ def run_insertion_trial(
         if k_lat_zero or arm == "B_klat0":
             params.k_lat_zero = True
             params.K_xyz = (0.0, 0.0, 0.0)
-        entry_dx_m = (
+        entry_dx_offset_m = (
             float(params.nominal_spline_knots[0][1]) / 1000.0
             if params.nominal_spline_knots
-            else None
+            else 0.0
         )
         setup = cell.setup_grasped_at_pre_insert(
             slot_pos_est=s_pos_est,
             slot_rot_est=s_rot_est,
             entry_tilt_deg=params.entry_tilt_deg,
-            entry_dx_m=entry_dx_m,
+            entry_dx_offset_m=entry_dx_offset_m,
         )
         ctrl_dt = 1.0 / control_hz
         substeps = max(1, int(round(ctrl_dt / cell.dt)))
@@ -463,10 +463,10 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
-        dx_incl = (
+        dx_incl = -0.4446 * math.tan(math.radians(abs(e2e_params.entry_tilt_deg))) + (
             float(e2e_params.nominal_spline_knots[0][1]) / 1000.0
             if e2e_params.nominal_spline_knots
-            else -0.4446 * math.tan(math.radians(abs(e2e_params.entry_tilt_deg)))
+            else 0.0
         )
         T_base = np.eye(4); T_base[:3, :3] = str_rot; T_base[:3, 3] = str_pos + s_rot @ np.array([dx_incl, 0.0, 0.4446])
         R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", e2e_params.entry_tilt_deg, degrees=True).as_matrix()

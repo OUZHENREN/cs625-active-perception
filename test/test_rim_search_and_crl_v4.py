@@ -112,8 +112,9 @@ def test_crl_v4_406_params_independent_rx_rz_and_legacy_lifts():
     diffs_xy = []
     for _ in range(40):
         a_x, a_y, a_z, a_ry, a_rx, a_rz, beta = p_rand(rng.normal(0.0, 2.0, size=22), dt=0.02)
-        for a, pa in zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev):
-            assert p_rand.ALPHA_MIN <= a <= p_rand.ALPHA_MAX
+        for idx, (a, pa) in enumerate(zip((a_x, a_y, a_z, a_ry, a_rx, a_rz), prev)):
+            lo_i = p_rand.ALPHA_RX_MIN if idx == 4 else p_rand.ALPHA_MIN
+            assert lo_i <= a <= p_rand.ALPHA_MAX
             assert abs(a - pa) / 0.02 <= p_rand.MAX_RATE_PER_S + 1e-6
         assert p_rand.BETA_MIN <= beta <= p_rand.BETA_MAX
         diffs_xy.append(abs(a_x - a_y))
@@ -122,18 +123,18 @@ def test_crl_v4_406_params_independent_rx_rz_and_legacy_lifts():
     assert max(diffs_xy) > 0.01, "alpha_x and alpha_y must be independently modulated in C_RL_v6"
     assert max(diffs_rxz) > 0.01, "alpha_rx and alpha_rz must be independently modulated in C_RL_v6"
 
-    # Backward-compatible lifts from legacy v2 (308), v3 (373), and v4/v5.1 (406) checkpoints preserve exact behavior
+    # Backward-compatible lifts from legacy v2 (308), v3 (373), and v4/v5.1 (406) checkpoints preserve structure
     w_v2 = rng.normal(0.0, 0.3, size=308)
     p_l2 = PassiveMLPAdmittancePolicy(w_v2)
     assert p_l2.weights.shape == (423,)
     act2 = p_l2(obs, dt=0.02)
-    assert len(act2) == 7 and abs(act2[0] - act2[1]) < 1e-12 and abs(act2[4] - act2[5]) < 1e-12
+    assert len(act2) == 7 and abs(act2[0] - act2[1]) < 1e-12 and np.allclose(p_l2.W2[4], p_l2.W2[5])
 
     w_v3 = rng.normal(0.0, 0.3, size=373)
     p_l3 = PassiveMLPAdmittancePolicy(w_v3)
     assert p_l3.weights.shape == (423,)
     act3 = p_l3(obs, dt=0.02)
-    assert len(act3) == 7 and abs(act3[0] - act3[1]) < 1e-12 and abs(act3[4] - act3[5]) < 1e-12
+    assert len(act3) == 7 and abs(act3[0] - act3[1]) < 1e-12 and np.allclose(p_l3.W2[4], p_l3.W2[5])
 
     w_v4 = rng.normal(0.0, 0.3, size=406)
     p_l4 = PassiveMLPAdmittancePolicy(w_v4)

@@ -116,7 +116,7 @@ def test_zero_mock_cpp17_vs_python_crl_v6_json_parity():
 
     py_pol = PassiveMLPAdmittancePolicy.load(npz_path)
     py_pol.reset()
-    assert py_pol.ALPHA_MIN == 0.85 and py_pol.ALPHA_MAX == 2.50
+    assert py_pol.ALPHA_MIN == 0.85 and py_pol.ALPHA_RX_MIN == 0.70 and py_pol.ALPHA_MAX == 2.50
     assert py_pol.param_dim == 423 and py_pol.weights.shape == (423,)
     for step in range(3):
         obs = np.array(
@@ -153,7 +153,7 @@ def test_mujoco_eccentric_y_binding_and_real_insert_sil():
     )
     assert res["success"], f"2026-12-28 C_RL_v6 failed tight eccentric-Y MuJoCo stress test: {res}"
     assert res["depth_mm"] >= 449.0 and res["tilt_deg"] <= 1.0
-    assert res["alpha_min"] >= 0.85 - 1e-6 and res["alpha_max"] <= 2.50 + 1e-6
+    assert res["alpha_min"] >= PassiveMLPAdmittancePolicy.ALPHA_RX_MIN - 1e-6 and res["alpha_max"] <= 2.50 + 1e-6
 
     for ctrl_mode in ("B", "C_RL"):
         p = subprocess.run(

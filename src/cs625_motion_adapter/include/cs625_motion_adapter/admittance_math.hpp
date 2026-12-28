@@ -1313,7 +1313,7 @@ class PivotAdmittanceCore {
     const double a_y = std::clamp(alpha_y, 0.85, 2.50);
     const double a_z = std::clamp(alpha_z, 0.85, 2.50);
     const double a_ry = std::clamp(alpha_ry, 0.85, 2.50);
-    const double a_rx = std::clamp(alpha_rx, 0.85, 2.50);
+    const double a_rx = std::clamp(alpha_rx, 0.70, 2.50);
     const double a_rz = std::clamp(alpha_rz, 0.85, 2.50);
     const double b_feed = std::clamp(beta_feed, 0.35, 1.35);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
@@ -1560,7 +1560,8 @@ class PivotAdmittanceCore {
           const double f_blend = std::clamp(1.0 - std::max(0.0, f_mag - 2.0) / 3.0, 0.0, 1.0);
           const double m_blend = std::clamp(1.0 - std::max(0.0, ext_m_mag - 0.5) / 1.0, 0.0, 1.0);
           const double free_blend = f_blend * m_blend;
-          const double nom_f = cfg_.nominal_feed_m_s * b_feed;
+          const double b_feed_nom = (depth_m_ >= cfg_.deep_slow_depth_m) ? std::min(b_feed, 1.0) : b_feed;
+          const double nom_f = cfg_.nominal_feed_m_s * b_feed_nom;
           double target_base_feed = nom_f;
           if (cfg_.air_feed_m_s > 0.0 && depth_m_ < cfg_.air_lead_depth_m) {
             const double hi_air = cfg_.air_feed_m_s * std::min(b_feed, 1.0);
@@ -1582,9 +1583,9 @@ class PivotAdmittanceCore {
           }
           if (depth_m_ < rim_slow_until_depth_) base_feed = std::min(base_feed, 0.004);
           if (depth_m_ >= cfg_.bottom_depth_min_m - 0.012) {
-            base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.15));
+            base_feed = std::min(base_feed, cfg_.bottom_search_feed_m_s * std::min(b_feed, 1.0));
           } else if (depth_m_ >= cfg_.bottom_depth_min_m - 0.028) {
-            base_feed = std::min(base_feed, std::max(0.010, 2.0 * cfg_.bottom_search_feed_m_s) * std::min(b_feed, 1.15));
+            base_feed = std::min(base_feed, std::max(0.010, 2.0 * cfg_.bottom_search_feed_m_s) * std::min(b_feed, 1.0));
           }
           const double denom = std::max(12.0, 22.0 / std::max(a_z, 0.5));
           double feed = std::clamp(feed_throttle, 0.0, 1.0) * base_feed * std::max(0.05, 1.0 - f_res / denom);
@@ -1977,6 +1978,7 @@ class PassiveMlpPolicy {
   static constexpr int kLegacyV4ParamDim = kHidDim * kInDim + kHidDim + 6 * kHidDim + 6;  // 406
   static constexpr int kParamDim = kHidDim * kInDim + kHidDim + kOutDim * kHidDim + kOutDim;  // 423
   static constexpr double kAlphaMin = 0.85;
+  static constexpr double kAlphaRxMin = 0.70;
   static constexpr double kAlphaMax = 2.50;
   static constexpr double kBetaMin = 0.35;
   static constexpr double kBetaMax = 1.35;
@@ -2104,11 +2106,13 @@ class PassiveMlpPolicy {
     const double max_da = kMaxRatePerS * dt_s;
     for (int i = 0; i < 6; ++i) {
       const double r = raw[static_cast<size_t>(i)];
-      double tgt = 1.0 + (r >= 0.0 ? 1.50 * r : 0.15 * r);
-      tgt = std::clamp(tgt, kAlphaMin, kAlphaMax);
+      const double lo_i = (i == 4) ? kAlphaRxMin : kAlphaMin;
+      const double neg_span = 1.0 - lo_i;
+      double tgt = 1.0 + (r >= 0.0 ? 1.50 * r : neg_span * r);
+      tgt = std::clamp(tgt, lo_i, kAlphaMax);
       const double a = std::clamp(
           std::clamp(tgt, last_alpha_[static_cast<size_t>(i)] - max_da, last_alpha_[static_cast<size_t>(i)] + max_da),
-          kAlphaMin, kAlphaMax);
+          lo_i, kAlphaMax);
       last_alpha_[static_cast<size_t>(i)] = a;
       out[static_cast<size_t>(i)] = a;
     }
