@@ -1,6 +1,6 @@
 # CS625 视触融合精密装配 — 文档导航
 
-> 更新：**2026-12-27**（全仓整理与 12-20～27 阶段里程碑收口）。本页是**唯一入口**，其余文档按「现行有效 / 历史只读归档」分区，旧文档一律保留在 `docs/archive/` 不再维护。
+> 更新：**2026-12-28**（真机 4/4 连续落座基线入库、顶置/腕部双视觉升级、全 220 ms 伺服滞后 `C_RL` 重训与力控 RL 说明文档收口）。本页是**唯一入口**，其余文档按「现行有效 / 历史只读归档」分区，旧文档一律保留在 `docs/archive/` 不再维护。
 
 ---
 
@@ -9,7 +9,7 @@
 ```text
 硬件：Elite CS625 真机（J4 抱闸已修复）+ 图漾 PS800-E1 + KWR75D 六维力（12-26 零漂重校 0.947 N RMS）+ 2026-12-05 外撑夹爪 + 顶置 60 fps USB 全局相机（系统任务免 UAC 断电）
 主线：效率模式（run_task.py --mode efficient + run_pick_and_place.py + load_efficient.yaml）+ MuJoCo 4.1 统一仿真（sim_mujoco/）+ C++17 实时执行/感知核 + 统一 Web 控制台（cs625_hmi/ :7800）
-里程碑：已完成 444.6 mm 真机平稳落座（12-24 / 12-27 215949，peak_m=12.60 N·m）、腕部 <250 ms 各向异性法向加权+RGB 端板 ICP、固定插槽近距观测回归、0.0 mm 贴壁+两段慢撑与全链 105–117 s 提速（详述见 reference/milestones.md M2）
+里程碑：已完成真机跨 52 cm 摆位 4/4 连续平稳 `SEATED`（12-28，`peak_mraw=12.59–13.18 N·m`，123.8 s）、C++17 联合 RGB-D 6-DOF 精定与顶置抗红布粘连加固、全 220 ms 伺服滞后 24 核 `C_RL` 重训（173/180 = 96.1%，6 组全降 8.6%–12.8%，详述见 reference/milestones.md M2 与 reference/force_control_and_rl_training_guide.md）
 停用归档：示教模式（scripts/teaching/*）、历史旧 UI（docs/archive/2026-12-20-legacy-uis/）、7 份旧计划/V2 大纲（docs/archive/2026-12-27-superseded-plans/）
 ```
 
@@ -38,14 +38,15 @@
 | 4 | [`reference/milestones.md`](reference/milestones.md) | **里程碑总览**：M1 首次真机装入（10-22）与 M2 架构重构/视触力控/效率跃升（12-20～27） |
 | 5 | [`reference/safety_zones_and_gates.md`](reference/safety_zones_and_gates.md) | **安全区间与闸门总表**：分层关节限位、速度/加速度档、物理防掉件与力矩看门狗 |
 | 6 | [`reference/real_transfer_and_speedup_guide.md`](reference/real_transfer_and_speedup_guide.md) | **真机迁移、C++17 实时节点、数字孪生与提速操作手册** |
-| 7 | [`reference/architecture_current.md`](reference/architecture_current.md) | **现行架构与 12 包分工**（文档分工细则见 [`reference/doc_governance.md`](reference/doc_governance.md)） |
-| 8 | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **硬件几何与质量口径**：TCP `(-30.5,0,99.5)`、旋转枢轴 `(-46,0,375.5)`、9.85/16.26 kg |
-| 9 | [`reference/pose_conventions.md`](reference/pose_conventions.md) | **坐标系与手眼口径**：彩色光学系 `0.50 mm` 手眼标定与对象系约定 |
-| 10 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前必查**：108 条实机经验与事故预防手册（速查命令见 [`manuals/debug/README.md`](manuals/debug/README.md)） |
-| 11 | [`reference/robot_status_codes.md`](reference/robot_status_codes.md) | **机器人不动时**：`safety_mode / robot_mode` 状态码与恢复顺序 |
-| 12 | [`reference/real_cell.md`](reference/real_cell.md) | 真机工位、就绪检查与网络排障 |
-| 13 | [`reference/data_map.md`](reference/data_map.md) | 测量/实验归档路径（`python3 scripts/data_report.py`） |
-| 14 | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | 文献空白与论文创新增量 |
+| 7 | [`reference/force_control_and_rl_training_guide.md`](reference/force_control_and_rl_training_guide.md) | **力控算法与强化学习训练原理及 18 维特征说明文档（入门与论文第 5 章对照）** |
+| 8 | [`reference/architecture_current.md`](reference/architecture_current.md) | **现行架构与 12 包分工**（文档分工细则见 [`reference/doc_governance.md`](reference/doc_governance.md)） |
+| 9 | [`reference/post_upgrade_inputs.md`](reference/post_upgrade_inputs.md) | **硬件几何与质量口径**：TCP `(-30.5,0,99.5)`、旋转枢轴 `(-46,0,375.5)`、9.85/16.26 kg |
+| 10 | [`reference/pose_conventions.md`](reference/pose_conventions.md) | **坐标系与手眼口径**：彩色光学系 `0.50 mm` 手眼标定与对象系约定 |
+| 11 | [`manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md`](manuals/2026-11-03_MANUAL_REAL_MACHINE_EXPERIENCE.md) | **上真机前必查**：108 条实机经验与事故预防手册（速查命令见 [`manuals/debug/README.md`](manuals/debug/README.md)） |
+| 12 | [`reference/robot_status_codes.md`](reference/robot_status_codes.md) | **机器人不动时**：`safety_mode / robot_mode` 状态码与恢复顺序 |
+| 13 | [`reference/real_cell.md`](reference/real_cell.md) | 真机工位、就绪检查与网络排障 |
+| 14 | [`reference/data_map.md`](reference/data_map.md) | 测量/实验归档路径（`python3 scripts/data_report.py`） |
+| 15 | [`literature/RESEARCH_GAPS.md`](literature/RESEARCH_GAPS.md) | 文献空白与论文创新增量 |
 
 ---
 

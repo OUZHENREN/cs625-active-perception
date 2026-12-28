@@ -1,6 +1,6 @@
 # Agent Memory（精简权威版：每次开工必读的现行唯一口径 + 硬规则）
 
-> 最后更新：**2026-12-27**（全仓文档瘦身整理；2026-10-21 ～ 2026-12-26 全部历史条目与演进快照已逐字归档至 `docs/agent_memory_history.md`，两文件冲突时一律以本文及代码单一真相源为准）。
+> 最后更新：**2026-12-28**（12-28 真机 4/4 `SEATED` 定版基线入库、顶置抗红布粘连与假锁加固、C++17 联合 RGB-D 6-DOF 升级及 24 核全 220 ms 伺服滞后 `C_RL` 重训收口；2026-10-21 ～ 2026-12-26 历史条目存档于 `docs/agent_memory_history.md`）。
 
 ---
 
@@ -40,7 +40,7 @@
 
 ---
 
-## 三、物理真值与算法权威口径（2026-12-27 现行）
+## 三、物理真值与算法权威口径（2026-12-28 现行）
 
 | 项目 | 现行唯一权威值 | 权威源 |
 |---|---|---|
@@ -49,8 +49,8 @@
 | **质量与形锁夹持** | 工件 **9.85 kg** / 下游工具 **5.897 kg** / 空载 **6.409 kg** / 带件 **16.259 kg**；扶手内跨 **244.0 mm**，闭合 **240.0 mm**（单侧间隙 `2.00 mm`），撑紧指令 `52.0 mm` = 外跨 **292.0 mm**（行程 `0–30 mm/侧`） | `config/tasks/common.yaml` |
 | **对称抓取与防拖拽** | `grasp_in_workpiece_frame` = `[-208.500, +12.464, -96.751] mm`、零倾角 `[0, 0, -0.707107, 0.707107]`（同步 C++17 `kCarriedWpPtsTcp`）；L 型防擦碰入把：`+10 mm` 纯竖直下降 → 水平滑入至 **`grasp_final_backoff_tool_x_m = 0.0 mm`**（STL 实测保护座净空 `+1.04 mm`、双指背面缝隙 `2.04 mm`）→ 两段慢撑对中（先 `10 mm/s` 轻撑至 `6.0 mm` = `246 mm` 停 `0.20 s`，再 `35 mm/s` 涨紧至 `292 mm`） | `config/tasks/common.yaml`、`scripts/calibrate_grasp_trim.py`、`scripts/run_pick_and_place.py` |
 | **手眼与 KWR75 标定** | 手眼 `T_tcp_cam = [125.74, 43.01, 18.44] mm`（彩色光学系，留出 **0.50 mm / 0.043°**）；KWR75 重力质心空载 `6.353 kg` / 带件 `15.747 kg @ [-50, -6, 83] mm`，12-26 重校零偏 `[-5.01, -39.81, +2.41] N`（7 姿态 RMS `0.947 N`），每次力控实验前仍静止 tare | `config/handeye/tcp_to_camera.json`、`config/real/ft_sensor_calibration.json` |
-| **异构双视觉感知** | **眼在手外**：60 fps 顶置 USB（`VID_0C45&PID_6370`，三桌 3D ROI + 8.5 cm 配重屏蔽 + `BG_TINT` 禁障 + `ARM_OCCL` 保持 + `IN-HAND FK` + `carrying` 下降沿清零，收工由 `CS625_OverheadCam_Off` 免 UAC 断电）。**眼在手内**：C++17 `< 250 ms` 亚毫米各向异性法向加权 `obs→vis_CAD` ICP + 6-DOF 主动 Fisher NBV；固定竖直插槽恢复近距 `common.yaml:slot_fine`（`[0.888, +0.082, 0.807]`，移位 `>35 mm` 或倾斜 `>5°` 时自动切 C++17 `{0.56, 0.62, 0.68} m` 近距动态 NBV）+ 端板定向梯度 RGB Y 轴联合精化（`< 4 ms`） | `overhead_usb_observer_node.cpp`、`fast_cad_icp_capi.cpp`、`fast_nbv_capi.cpp`、`scripts/perception_6dof.py`、`scripts/pipeline/perception_nbv.py` |
-| **插装位姿与 125 Hz 力控** | 实时实测 `slot_origin` 为 `pre_insert / insert / straighten` 唯一推导权威（静态仅兜底）；`T_S_TCP = diag(-1, 1, -1)` 零倾角、`INSERT_TOOL_X_BACKOFF_M = 0.0`、行程 `450 mm / ΔZ = 444.6 mm`。现行解析导纳 `B`：`B_xyz = [3000, 3000, 1600]`（高于 `0.22 s` 滞后稳定下界 `2800`）、`K_xyz = [19.5, 19.5, 0]`、`B_rx = 210.6 / K_rx = 3.0`（空程 `0.8 N·m` 死区）、`entry_tilt = -9.5°`、进给 `12 / 16 / 2.5 mm/s`（`≥ 412 mm` 软着陆）、`STRAIGHTEN` 常规锁 `Z/rx/rz`（超 `> 22 N` / `> 4 N·m` 才柔顺泄荷，11.5 s）、`RIM_SEARCH ≤ 110 mm`、禁用槽内离散 Y 拨动、12-24/12-27 实证 10 节点样条（`215949` 实机一次 `SEATED`，`peak_m = 12.60 N·m`）；**所有力控 RL 训练、基线寻优与仿真对照必须全程贯彻真机 `220 ms` 伺服滞后（围绕 `0.22 s` 域随机化，禁止 `0 ms` 理想无滞后训练）**，`C_RL` 待真机稳定插装后基于定版 `B` 重训，训练全部收口后输出力控算法与 RL 特征/原理学习文档 | `config/tasks/common.yaml:insert_admittance`、`scripts/teaching/pose_math.py`、`sim_mujoco/force_control_core.py`、`sim_mujoco/rl_variable_damping.py`、`scripts/real_roller_admittance_insert.py` |
+| **异构双视觉感知** | **眼在手外**：60 fps 顶置 USB（`VID_0C45&PID_6370`，三桌 3D ROI + 金属低饱和度 `S≤95`/红边 `S≤65` 防红布粘连 + 木桌 `Y∈[0.46,1.22]` 硬边界 + `ARM_OCCL` 禁发位姿与 `8 s` 超时 + 卸件无条件清零 + `run_pick_and_place.py` 联合接管校验）。**眼在手内**：C++17 `< 250 ms` 联合 RGB-D 6-DOF（42 mm 深跳变 Z-buffer 轮廓 + 迹归一化 2D/3D `SE(3)` Gauss-Newton + 早停 `edge≤3.0/3.5 px` 闸门）+ 固定插槽近距 `slot_fine` + RGB 端板定向梯度 Y 融合（`< 4 ms`） | `overhead_usb_observer_node.cpp`、`fast_cad_icp_capi.cpp`、`scripts/measure_object.py`、`scripts/perception_6dof.py`、`scripts/pipeline/perception_nbv.py` |
+| **插装位姿与 125 Hz 力控** | 实时实测 `slot_origin` 为 `pre_insert / insert / straighten` 唯一推导权威；`T_S_TCP = diag(-1, 1, -1)`、`INSERT_TOOL_X_BACKOFF_M = 0.0`、行程 `450 mm / ΔZ = 444.6 mm`。**12-28 真机 4/4 `SEATED` 定版解析导纳 `B`**：`B_xyz = [4000, 3000, 1600]`、`K_xyz = [19.5, 19.5, 0]`、`B_rx/ry/rz = 450/380/500`、`K_rx = 3.0`、`deadband = 2.0 N / 0.85 N·m`、`entry_tilt = -9.5°`、进给 `12 / 16 / 2.5 mm/s`、11 节点 PCHIP 样条、`BOTTOM_CONTACT` 锁侧向与 `≤0.15 mm` 上抬、`STRAIGHTEN` 常规锁 `Z/rx/rz` + 软上限双向泄荷（`11.5 s`）、`RIM_SEARCH ≤ 110 mm`、单源 `PivotAdmittanceParams.from_common_yaml()`。**2026-12-28 全 220 ms 滞后 `C_RL`**：全链路清除 0 ms 无滞后路径，阻尼范围收紧 `[0.85, 2.50]`（`B_y,eff ≥ 2550`），24 核 3-seed 重训 6 组配对 `173/180 (96.1%)`（vs `B` `167/180`），C++17 逐比特误差 `4.92e-11`，归档于 `docs/evidence/thesis_mujoco_benchmarks_20261228/`（原理解读见 `docs/reference/force_control_and_rl_training_guide.md`） | `config/tasks/common.yaml:insert_admittance`、`sim_mujoco/force_control_core.py`、`sim_mujoco/rl_variable_damping.py`、`admittance_math.hpp`、`scripts/real_roller_admittance_insert.py` |
 | **异常恢复与停机位** | 插槽内退槽 `retreat_from_insert_trace.py` 默认 **`25.0 N·m / 60.0 N`** + 重力下垂防死等放行；放回桌面 `return_workpiece_to_table.py` 单节点直连 `release_on_table_and_exit.py`（移除 `shielding_module` + `real_cell_workpiece_static`，保留避碰）。常驻位 `standby_dual_table = [35, -55, -115, -70, 115, 75]°`；15 cm 白色海绵托盘长期停机位 `[78, -116, -117, -37, 90, 78]°`；免垫块悬空 `[35, -80, -135, -75, 90, 35]°` | `scripts/retreat_from_insert_trace.py`、`scripts/return_workpiece_to_table.py`、`scripts/release_on_table_and_exit.py`、`scripts/goto_park_pose.py` |
 | **三张实测桌台与换视角** | `config/cell_tables.yaml` 单一源（`workpiece -0.10472 / slot -0.03981 / base 0.00000 m`）；换视角优先前三轴平移、禁止无谓大转腕（J5/J6 变化 `> 30°` 须停查） | `config/cell_tables.yaml`、`scripts/nbv_from_reference.py` |
 
