@@ -19,8 +19,9 @@ from __future__ import annotations
 import collections
 import enum
 import math
-from dataclasses import dataclass, field
-from typing import Callable
+import pathlib
+from dataclasses import dataclass
+from typing import Any, Callable
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
@@ -235,6 +236,106 @@ class PivotAdmittanceParams:
     abort_hold_steps: int = 8
     # Vision->force handoff depth (owner spec: 0-80 mm)
     vision_blend_end_m: float = 0.080
+
+    @classmethod
+    def from_common_yaml(
+        cls,
+        common_path: pathlib.Path | None = None,
+        *,
+        include_bench_y_bias: bool = False,
+        use_spline: bool = True,
+        adm_override: dict[str, Any] | None = None,
+    ) -> "PivotAdmittanceParams":
+        """Single-source factory loading the authoritative 2026-12-28 real baseline from common.yaml:insert_admittance.
+
+        Parameters
+        ----------
+        include_bench_y_bias:
+            Keep the real-cell -0.75 mm systemic Y bias compensation in `nominal_spline_knots` when True
+            (for real hardware); zero out the constant Y bias in MuJoCo simulation/RL when False while
+            preserving the exact 11-point `(depth, dx, tilt)` physical roller-groove geometry so domain
+            randomization injects symmetric +-Y errors without baking a single bench bias into policies.
+        """
+        if adm_override is not None:
+            adm = dict(adm_override)
+        else:
+            import yaml
+            cfg_p = common_path or (pathlib.Path(__file__).resolve().parents[1] / "config" / "tasks" / "common.yaml")
+            raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+            adm = dict(raw.get("insert_admittance") or {})
+
+        b_xyz_raw = adm.get("B_xyz") or [4000.0, 3000.0, 1600.0]
+        k_xyz_raw = adm.get("K_xyz") or [19.5, 19.5, 0.0]
+        knots_raw = adm.get("nominal_spline_knots") or []
+        spline_knots: tuple[tuple[float, float, float, float], ...] = ()
+        if use_spline and isinstance(knots_raw, list) and len(knots_raw) >= 2:
+            spline_knots = tuple(
+                (
+                    float(row[0]),
+                    float(row[1]),
+                    float(row[2]) if include_bench_y_bias else 0.0,
+                    float(row[3]),
+                )
+                for row in knots_raw
+                if isinstance(row, (list, tuple)) and len(row) >= 4
+            )
+
+        eff_tilt = float(np.clip(float(adm.get("entry_tilt_deg", -9.5)), -14.0, -6.0))
+        eff_slot_feed = float(np.clip(float(adm.get("slot_feed_mm_s", 2.5)) / 1000.0, 0.001, 0.025))
+        eff_air_feed_raw = float(adm.get("air_feed_mm_s", 12.0)) / 1000.0
+        eff_cruise_feed_raw = float(adm.get("slot_cruise_feed_mm_s", 16.0)) / 1000.0
+        eff_str_dur = float(np.clip(float(adm.get("straighten_duration_s", 11.5)), 5.0, 30.0))
+
+        return cls(
+            entry_tilt_deg=eff_tilt,
+            nominal_feed_m_s=eff_slot_feed,
+            air_lead_depth_m=float(adm.get("air_lead_depth_mm", 100.0)) / 1000.0,
+            air_feed_m_s=float(np.clip(eff_air_feed_raw, 0.0, 0.035)) if eff_air_feed_raw > 0.0 else 0.0,
+            slot_cruise_feed_m_s=float(np.clip(eff_cruise_feed_raw, 0.0, 0.025)) if eff_cruise_feed_raw > 0.0 else 0.0,
+            contact_slow_force_n=float(adm.get("contact_slow_force_n", 5.0)),
+            contact_slow_moment_nm=float(adm.get("contact_slow_moment_nm", 1.5)),
+            deep_slow_depth_m=float(adm.get("deep_slow_depth_mm", 412.0)) / 1000.0,
+            nominal_spline_knots=spline_knots,
+            straighten_duration_s=eff_str_dur,
+            B_xyz=(float(b_xyz_raw[0]), float(b_xyz_raw[1]), float(b_xyz_raw[2])),
+            K_xyz=(float(k_xyz_raw[0]), float(k_xyz_raw[1]), 0.0),  # K_z = 0 strictly preserved!
+            k_lat_zero=False,
+            B_rx=float(adm.get("B_rx", 450.0)),
+            K_rx=float(adm.get("K_rx", 3.0)),
+            max_corr_rx_deg=float(adm.get("max_corr_rx_deg", 2.5)),
+            max_corr_y_m=float(adm.get("max_corr_y_mm", 26.0)) / 1000.0,
+            B_ry=float(adm.get("B_ry", 380.0)),
+            K_ry=float(adm.get("K_ry", 7.2)),
+            B_rz=float(adm.get("B_rz", 500.0)),
+            K_rz=float(adm.get("K_rz", 20.4)),
+            deadband_f_n=float(adm.get("deadband_f_n", 2.0)),
+            deadband_m_nm=float(adm.get("deadband_m_nm", 0.85)),
+            soft_relief_fx_n=float(adm.get("soft_relief_fx_n", 12.0)),
+            soft_relief_dm_nm=float(adm.get("soft_relief_dm_nm", 3.5)),
+            soft_relief_m_raw_nm=float(adm.get("soft_relief_m_raw_nm", 16.0)),
+            rim_search_enabled=bool(adm.get("rim_search_enabled", True)),
+            rim_search_max_depth_m=float(adm.get("rim_search_max_depth_mm", 110.0)) / 1000.0,
+            rim_search_fz_trigger_n=float(adm.get("rim_search_fz_trigger_n", 10.0)),
+            rim_search_fy_trigger_n=float(adm.get("rim_search_fy_trigger_n", 14.0)),
+            rim_search_mx_trigger_nm=float(adm.get("rim_search_mx_trigger_nm", 3.0)),
+            rim_search_lift_m=float(adm.get("rim_search_lift_mm", 4.0)) / 1000.0,
+            rim_search_step_m=float(adm.get("rim_search_step_mm", 2.0)) / 1000.0,
+            rim_search_max_x_m=float(adm.get("rim_search_max_x_mm", 10.0)) / 1000.0,
+            rim_search_max_y_m=float(adm.get("rim_search_max_y_mm", 8.0)) / 1000.0,
+            rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 4)),
+            bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 2.0)),
+            bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 1.5)),
+            in_slot_y_center_enabled=bool(adm.get("in_slot_y_center_enabled", False)),
+            in_slot_y_center_step_m=float(adm.get("in_slot_y_center_step_mm", 0.5)) / 1000.0,
+            in_slot_y_center_max_m=float(adm.get("in_slot_y_center_max_mm", 2.0)) / 1000.0,
+            in_slot_y_center_min_depth_m=float(adm.get("in_slot_y_center_min_depth_mm", 140.0)) / 1000.0,
+            in_slot_y_center_fy_trigger_n=float(adm.get("in_slot_y_center_fy_trigger_n", 3.5)),
+            in_slot_y_center_fz_trigger_n=float(adm.get("in_slot_y_center_fz_trigger_n", 8.5)),
+            in_slot_y_center_m_trigger_nm=float(adm.get("in_slot_y_center_m_trigger_nm", 2.2)),
+            straighten_y_center_enabled=bool(adm.get("straighten_y_center_enabled", False)),
+            straighten_y_center_max_m=float(adm.get("straighten_y_center_max_mm", 2.0)) / 1000.0,
+            straighten_y_center_m_trigger_nm=float(adm.get("straighten_y_center_m_trigger_nm", 2.0)),
+        )
 
 
 @dataclass
@@ -571,7 +672,6 @@ class PivotAdmittanceController:
         # which loads the sensor with upward +Z force in slot frame -> f_slot[2] > 0 resists descent!
         fx = self._deadband(float(f_slot[0]), self.p.deadband_f_n)
         fy = self._deadband(float(f_slot[1]), self.p.deadband_f_n)
-        fz = self._deadband(float(f_slot[2]), self.p.deadband_f_n)
         mx = self._deadband(float(m_slot[0]), self.p.deadband_m_nm)
         my = self._deadband(float(m_slot[1]), self.p.deadband_m_nm)
         mz = self._deadband(float(m_slot[2]), self.p.deadband_m_nm)
@@ -594,7 +694,9 @@ class PivotAdmittanceController:
             self.v_ry = 0.0
             self.v_rz = 0.0
             self.e_rx = self._pre_rim_e_rx
-        elif self.state == ContactState.SEATED:
+        elif self.state in (ContactState.SEATED, ContactState.BOTTOM_CONTACT):
+            # Hold lateral c_x/c_y steady during BOTTOM_CONTACT floor-impact transient so rollers stay
+            # centered in the bottom pocket instead of drifting sideways into the wall (2026-12-28 122834 fix).
             self.v_xyz[0] = 0.0
             self.v_xyz[1] = 0.0
         elif self.state == ContactState.STRAIGHTEN:
@@ -691,25 +793,47 @@ class PivotAdmittanceController:
         # Regulates upward floor reaction f_slot[2] smoothly around fz_seat_target_n (~8 N), so rotating -1.5 -> 0 deg
         # NEVER crushes an unknown-height rigid floor (zero overforce spikes!) AND settles flush onto the true floor!
         def _step_axial_floor_relief() -> None:
+            fz_now = float(f_slot[2])
             if self.state in (ContactState.STRAIGHTEN, ContactState.SEATED):
-                # Freeze Z height during normal STRAIGHTEN/SEATED (f_slot[2] <= 22 N) to eliminate
-                # vertical bobbing on the rigid floor; allow upward-only crush relief if Fz > 22 N.
-                if float(f_slot[2]) > 22.0:
-                    fz_crush = float(f_slot[2]) - 22.0
+                # Freeze Z height during normal STRAIGHTEN/SEATED (|f_slot[2]| <= 26 N) so bottom rollers
+                # stay seated in the pocket without bobbing; allow bidirectional emergency relief if |Fz| > 26 N
+                # while capping upward lift <= 0.20 mm unless severe floor crush (> 36 N).
+                if fz_now > 26.0:
+                    fz_crush = fz_now - 26.0
                     vz_next = (self.v_xyz[2] + (fz_crush / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
-                    self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.004))
+                    self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.002))
+                    # Never step-clamp an already-lifted e_xyz[2] downward when fz_now drops across 36 N!
+                    soft_cap = max(float(self.e_xyz[2]), min(self.p.max_corr_z_up_m, 0.00020))
+                    z_up_cap = self.p.max_corr_z_up_m if fz_now > 36.0 else soft_cap
+                    self.e_xyz[2] = float(
+                        np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, z_up_cap)
+                    )
+                elif fz_now < -26.0:
+                    fz_pull = fz_now + 26.0
+                    vz_next = (self.v_xyz[2] + (fz_pull / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
+                    self.v_xyz[2] = float(np.clip(vz_next, -0.004, 0.0))
                     self.e_xyz[2] = float(
                         np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
                     )
                 else:
                     self.v_xyz[2] = 0.0
                 return
-            db_z = 2.5
-            fz_err = self._deadband(float(f_slot[2]) - self.p.fz_seat_target_n, db_z)
-            vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
-            self.v_xyz[2] = float(np.clip(vz_next, -0.004, 0.006))
+            # During BOTTOM_CONTACT / Y_RELIEF: keep rollers seated flush in the bottom pocket!
+            # Normal contact (Fz <= 32 N) does ZERO upward lift; even heavy impact (> 32 N) is capped
+            # strictly at <= 0.15 mm (0.00015 m) so STRAIGHTEN never catches on the pocket lip.
+            if fz_now > 32.0:
+                fz_err = fz_now - 32.0
+                vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
+                self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.0015))
+            elif fz_now < self.p.fz_seat_target_n - 2.5 and self.e_xyz[2] > 0.0:
+                fz_err = fz_now - self.p.fz_seat_target_n
+                vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
+                self.v_xyz[2] = float(np.clip(vz_next, -0.003, 0.0))
+            else:
+                self.v_xyz[2] = 0.0
+            z_bot_cap = min(self.p.max_corr_z_up_m, 0.00015)
             self.e_xyz[2] = float(
-                np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, self.p.max_corr_z_up_m)
+                np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, z_bot_cap)
             )
 
         # 6. Contact state machine & K_z = 0 axial force-regulated advancement + RIM_SEARCH + autonomous bottom discovery

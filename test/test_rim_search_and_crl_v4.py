@@ -4,7 +4,6 @@ anti-single-corner bottom leveling gate, and C_RL_v4 (18->16->6, 406-param) pass
 
 from __future__ import annotations
 
-import math
 import pathlib
 import sys
 
@@ -168,3 +167,54 @@ def test_mujoco_rim_collision_and_roll_leveling_end_to_end():
     assert res["rim_search_attempts"] >= 1
     assert res["depth_mm"] >= 447.0
     assert res["end_roll_err_deg"] <= 0.45
+
+
+def test_20261228_audit_from_common_yaml_and_no_straighten_z_step_clamp():
+    """Verify 2026-12-28 Module 1 audit fixes:
+    1) PivotAdmittanceParams.from_common_yaml() matches common.yaml:insert_admittance 1:1
+       (preserving -0.75 mm Y bias for real, zeroing bench Y bias for MuJoCo sim while keeping 11-pt dx/tilt);
+    2) STRAIGHTEN Z relief under 38 N -> 35 N has zero downward step-clamp slam;
+    3) BOTTOM_CONTACT holds lateral c_x/c_y steady and caps normal upward Z lift <= 0.15 mm.
+    """
+    from sim_mujoco.force_control_core import ContactState, PivotAdmittanceController, PivotAdmittanceParams
+
+    p_real = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=True)
+    p_sim = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=False)
+    assert p_real.B_xyz == (4000.0, 3000.0, 1600.0)
+    assert p_real.B_rx == 450.0 and p_real.B_ry == 380.0 and p_real.B_rz == 500.0
+    assert p_real.deadband_m_nm == 0.85 and p_real.entry_tilt_deg == -9.5
+    assert p_real.rim_search_max_depth_m == 0.110
+    assert p_real.in_slot_y_center_enabled is False and p_real.straighten_y_center_enabled is False
+    assert len(p_real.nominal_spline_knots) == 11 and len(p_sim.nominal_spline_knots) == 11
+    assert abs(p_real.nominal_spline_knots[1][2] - (-0.75)) < 1e-6
+    assert all(abs(k[2]) < 1e-9 for k in p_sim.nominal_spline_knots)
+    assert [k[1] for k in p_real.nominal_spline_knots] == [k[1] for k in p_sim.nominal_spline_knots]
+    assert [k[3] for k in p_real.nominal_spline_knots] == [k[3] for k in p_sim.nominal_spline_knots]
+
+    ctrl = PivotAdmittanceController(
+        np.array([1.257, 0.150, 0.445]),
+        np.eye(3),
+        np.array([1.08, -0.044, 0.755]),
+        np.array([1.159, -0.044, 0.310]),
+        np.diag([-1.0, 1.0, -1.0]),
+        np.array([-0.0155, 0.0, 0.2760]),
+        params=p_real,
+    )
+    # BOTTOM_CONTACT holds c_x/c_y steady and caps upward Z lift <= 0.15 mm even at 38 N
+    ctrl.depth_m = 0.442
+    ctrl.state = ContactState.BOTTOM_CONTACT
+    ctrl.e_xyz[:] = 0.0
+    for _ in range(20):
+        ctrl.step(np.array([12.0, -12.0, 38.0, 0.0, 0.0, 0.0]), np.eye(3), dt=0.02)
+    assert abs(ctrl.e_xyz[0]) < 1e-9 and abs(ctrl.e_xyz[1]) < 1e-9
+    assert ctrl.e_xyz[2] <= 0.00015 + 1e-9
+
+    # STRAIGHTEN: 38 N lifts > 0.20 mm; dropping to 35 N must NEVER step-clamp downward!
+    ctrl.state = ContactState.STRAIGHTEN
+    ctrl._straighten_progress = 0.25
+    for _ in range(30):
+        ctrl.step(np.array([0.0, 0.0, 38.0, 0.0, 0.0, 0.0]), np.eye(3), dt=0.02)
+    z_lifted = float(ctrl.e_xyz[2])
+    assert z_lifted > 0.00025, f"expected lift > 0.25 mm under 38 N crush, got {z_lifted*1000:.3f} mm"
+    ctrl.step(np.array([0.0, 0.0, 35.0, 0.0, 0.0, 0.0]), np.eye(3), dt=0.02)
+    assert float(ctrl.e_xyz[2]) >= z_lifted - 1e-9, "STRAIGHTEN 38N->35N caused downward step-clamp slam!"

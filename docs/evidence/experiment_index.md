@@ -130,3 +130,14 @@
 | 20261227_213546_real_load_efficient | 2026-12-27 | real | load | efficient | 114.87 | failed | /home/oy/cs625_experiment_archive/20261227_213546_real_load_efficient |
 | 20261227_214027_real_load_efficient | 2026-12-27 | real | load | efficient | 79.84 | failed | /home/oy/cs625_experiment_archive/20261227_214027_real_load_efficient |
 | 20261227_215824_real_load_efficient | 2026-12-27 | real | load | efficient | 145.49 | failed | /home/oy/cs625_experiment_archive/20261227_215824_real_load_efficient |
+| 20261228_120216_real_load_efficient | 2026-12-28 | real | load | efficient | 128.46 | failed | /home/oy/cs625_experiment_archive/20261228_120216_real_load_efficient |
+| 20261228_121617_real_load_efficient | 2026-12-28 | real | load | efficient | 60.16 | failed | /home/oy/cs625_experiment_archive/20261228_121617_real_load_efficient |
+| 20261228_122050_real_load_efficient | 2026-12-28 | real | load | efficient | 2.90 | failed | /home/oy/cs625_experiment_archive/20261228_122050_real_load_efficient |
+| 20261228_122231_real_load_efficient | 2026-12-28 | real | load | efficient | 24.42 | failed | /home/oy/cs625_experiment_archive/20261228_122231_real_load_efficient |
+| 20261228_122405_real_load_efficient | 2026-12-28 | real | load | efficient | 79.91 | failed | /home/oy/cs625_experiment_archive/20261228_122405_real_load_efficient |
+| 20261228_122827_real_load_efficient | 2026-12-28 | real | load | efficient | 61.31 | failed | /home/oy/cs625_experiment_archive/20261228_122827_real_load_efficient |
+| 20261228_123211_real_load_efficient | 2026-12-28 | real | load | efficient | 74.61 | ok | /home/oy/cs625_experiment_archive/20261228_123211_real_load_efficient |
+| 20261228_124251_real_load_efficient | 2026-12-28 | real | load | efficient | 137.86 | failed | /home/oy/cs625_experiment_archive/20261228_124251_real_load_efficient |
+| 20261228_124756_real_load_efficient | 2026-12-28 | real | load | efficient | 17.61 | failed | /home/oy/cs625_experiment_archive/20261228_124756_real_load_efficient |
+| 20261228_125359_real_load_efficient | 2026-12-28 | real | load | efficient | 126.51 | failed | /home/oy/cs625_experiment_archive/20261228_125359_real_load_efficient |
+| 20261228_130119_real_load_efficient | 2026-12-28 | real | load | efficient | 136.91 | failed | /home/oy/cs625_experiment_archive/20261228_130119_real_load_efficient |

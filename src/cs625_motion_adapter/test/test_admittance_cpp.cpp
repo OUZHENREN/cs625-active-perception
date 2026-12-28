@@ -258,13 +258,13 @@ int main(int argc, char** argv) {
   CS625_REQUIRE(!hg.step(push, Mat3::Identity(), 5.0, 0.008, p_out, r_out, clamped));
   (void)clamped;
 
-  // 6. Pivot admittance: true -10 deg inclined baseline + locked-pivot pure +10 deg straighten + 1 kHz benchmark
+  // 6. Pivot admittance: true -9.5 deg inclined baseline (2026-12-28) + locked-pivot straighten + 1 kHz benchmark
   Mat3 str_rot;
   str_rot << -1, 0, 0, 0, 1, 0, 0, 0, -1;
   PivotAdmittanceCore ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
                            Vec3(1.159, -0.044, 0.310), str_rot);
-  CS625_REQUIRE(std::abs(ctrl.nominal_tilt_deg(0.0) - (-10.0)) < 1e-9);
-  CS625_REQUIRE(std::abs(ctrl.nominal_tilt_deg(0.4446) - (-10.0)) < 1e-9);
+  CS625_REQUIRE(std::abs(ctrl.nominal_tilt_deg(0.0) - (-9.5)) < 1e-9);
+  CS625_REQUIRE(std::abs(ctrl.nominal_tilt_deg(0.4446) - (-9.5)) < 1e-9);
   CS625_REQUIRE(ctrl.max_rotational_play_deg(0.0) > ctrl.max_rotational_play_deg(0.4446));
   CS625_REQUIRE(std::abs(ctrl.max_rotational_play_deg(0.4446) - 1.5) < 1e-6);
 
@@ -277,9 +277,9 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 60; ++i) {
       gout = guard_ctrl.step(torque_up, Mat3::Identity(), 0.02, 1.0);
     }
-    // Before depth >= 0.432 m, tilt must remain <= -6.5 deg so middle lugs clear slot upper rollers
-    CS625_REQUIRE(gout.depth_m < 0.432);
-    CS625_REQUIRE(gout.tilt_deg <= -6.49);
+    // Before depth >= 0.438 m, tilt must remain <= -6.0 deg so middle lugs clear slot upper rollers
+    CS625_REQUIRE(gout.depth_m < 0.438);
+    CS625_REQUIRE(gout.tilt_deg <= -5.99);
 
     // Positive Mx and Mz must rotate target_tcp_rot positively around slot +X and +Z (no TCP diag(-1,+1,-1) sign flip!)
     PivotAdmittanceCore rx_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
@@ -374,10 +374,15 @@ int main(int argc, char** argv) {
     }
     CS625_REQUIRE(next[6] >= PassiveMlpPolicy::kBetaMin - 1e-9 && next[6] <= PassiveMlpPolicy::kBetaMax + 1e-9);
 
-    // 6f. Mechanism 1 & 2: In-slot Y micro-centering + unfrozen STRAIGHTEN Y (203431 pinch fix)
+    // 6f. Mechanism 1 & 2: In-slot Y micro-centering + unfrozen STRAIGHTEN Y (optional ablation switches)
     {
       PivotAdmittanceConfig ycfg;
       ycfg.nominal_feed_m_s = 0.030;
+      ycfg.air_feed_m_s = 0.030;
+      ycfg.slot_cruise_feed_m_s = 0.030;
+      ycfg.B_xyz = Vec3(820.0, 1250.0, 726.9);
+      ycfg.in_slot_y_center_enabled = true;
+      ycfg.straighten_y_center_enabled = true;
       PivotAdmittanceCore yctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
                                 Vec3(1.159, -0.044, 0.310), str_rot, ycfg);
       // Advance into mid-slot (~200 mm)
@@ -391,11 +396,11 @@ int main(int argc, char** argv) {
 
       // Advance to bottom & enter STRAIGHTEN, then inject 203431-like +Fy=5N + My=-2.8 Nm pinch:
       // STRAIGHTEN must NOT freeze Y and must NOT falsely trigger back_wall_flush when Fx=0!
-      for (int i = 0; i < 500; ++i) {
+      for (int i = 0; i < 900; ++i) {
         auto o = yctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
-        if (o.depth_m >= 0.436) break;
+        if (o.depth_m >= 0.440) break;
       }
-      Vec6 floor_w; floor_w << 0.0, 0.0, 16.0, 0.0, 0.0, 0.0;
+      Vec6 floor_w; floor_w << 0.0, 0.0, 18.0, 0.0, 0.0, 0.0;
       PivotAdmittanceOutput so;
       for (int i = 0; i < 25; ++i) {
         so = yctrl.step(floor_w, Mat3::Identity(), 0.02, 1.0);
@@ -407,6 +412,49 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 12; ++i) so = yctrl.step(pinch_w, Mat3::Identity(), 0.02, 1.0);
       CS625_REQUIRE(so.state == ContactState::STRAIGHTEN);
       CS625_REQUIRE(so.corr_xyz_m.y() > y_at_str + 0.00025);
+    }
+
+    // 6g. 2026-12-28 audit fixes: (1) STRAIGHTEN Z relief 38N -> 35N has ZERO downward step-clamp jump;
+    //     (2) v_rx roll leveling is active at 150 mm (>= rim_search_max_depth_m=110 mm) even when Fz > 6.5 N.
+    {
+      PivotAdmittanceConfig zcfg;
+      zcfg.nominal_feed_m_s = 0.030;
+      zcfg.air_feed_m_s = 0.030;
+      zcfg.slot_cruise_feed_m_s = 0.030;
+      PivotAdmittanceCore zctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                                Vec3(1.159, -0.044, 0.310), str_rot, zcfg);
+      for (int i = 0; i < 280; ++i) {
+        auto o = zctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+        if (o.depth_m >= 0.150) break;
+      }
+      CS625_REQUIRE(zctrl.depth_m() >= 0.150 && zctrl.depth_m() < 0.250);
+      // Apply Mx=+4.0 Nm with Fz=+10 N at 150 mm -> roll must NOT be frozen!
+      Vec6 roll_w; roll_w << 0.0, 0.0, 10.0, 4.0, 0.0, 0.0;
+      auto r_before = zctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+      auto r_after = r_before;
+      for (int i = 0; i < 25; ++i) r_after = zctrl.step(roll_w, Mat3::Identity(), 0.02, 1.0);
+      Eigen::AngleAxisd aa_r(r_after.target_tcp_rot * r_before.target_tcp_rot.transpose());
+      CS625_REQUIRE(std::abs(aa_r.angle()) > 0.0005);
+
+      // Drive to bottom & enter STRAIGHTEN, lift above 0.20 mm via Fz=38 N, then drop to Fz=35 N: zero step jump!
+      for (int i = 0; i < 1000; ++i) {
+        auto o = zctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+        if (o.depth_m >= 0.442) break;
+      }
+      Vec6 floor_w; floor_w << 0.0, 0.0, 18.0, 0.0, 0.0, 0.0;
+      PivotAdmittanceOutput so;
+      for (int i = 0; i < 30; ++i) {
+        so = zctrl.step(floor_w, Mat3::Identity(), 0.02, 1.0);
+        if (so.state == ContactState::STRAIGHTEN) break;
+      }
+      CS625_REQUIRE(so.state == ContactState::STRAIGHTEN);
+      Vec6 crush_hi; crush_hi << 0.0, 0.0, 38.0, 0.0, 0.0, 0.0;
+      for (int i = 0; i < 30; ++i) so = zctrl.step(crush_hi, Mat3::Identity(), 0.02, 1.0);
+      const double z_hi = so.corr_xyz_m.z();
+      CS625_REQUIRE(z_hi > 0.00025);  // Lifted above 0.20 mm under severe 38 N crush
+      Vec6 crush_mid; crush_mid << 0.0, 0.0, 35.0, 0.0, 0.0, 0.0;
+      auto so_next = zctrl.step(crush_mid, Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(so_next.corr_xyz_m.z() >= z_hi - 1e-6);  // Zero downward step-clamp slam!
     }
 
     PivotAdmittanceCore th_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),

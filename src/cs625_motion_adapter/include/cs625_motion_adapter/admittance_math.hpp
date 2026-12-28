@@ -1099,67 +1099,67 @@ class Pchip1D {
 
 struct PivotAdmittanceConfig {
   double stroke_m = 0.4446;
-  double entry_tilt_deg = -10.0;
+  double entry_tilt_deg = -9.5;
   double bottom_play_tilt_deg = -1.5;
-  double nominal_feed_m_s = 0.005;   // real-safe 5 mm/s default
+  double nominal_feed_m_s = 0.0025;  // 2026-12-28 real-verified 2.5 mm/s deep/contact feed
   double air_lead_depth_m = 0.100;   // free-air lead-in above slot mouth (0..100 mm)
-  double air_feed_m_s = 0.0;         // optional faster free-air feed (0.0 = use nominal_feed_m_s)
-  double slot_cruise_feed_m_s = 0.0; // optional zero-resistance in-slot cruise feed (0.0 = disabled)
+  double air_feed_m_s = 0.012;       // 2026-12-28 12 mm/s gentle mouth lead-in
+  double slot_cruise_feed_m_s = 0.016; // 2026-12-28 16 mm/s zero-resistance in-slot cruise
   double contact_slow_force_n = 5.0;
   double contact_slow_moment_nm = 1.5;
-  double deep_slow_depth_m = 0.370;
+  double deep_slow_depth_m = 0.412;
   double max_feed_accel_m_s2 = 0.025;
   double bottom_search_feed_m_s = 0.0055;
   std::vector<NominalSplineKnot> nominal_spline_knots;
   Vec3 M_xyz{8.0, 8.0, 10.0};
-  Vec3 B_xyz{663.9, 494.5, 726.9};
-  Vec3 K_xyz{19.5, 19.5, 0.0};       // 24-core real-lag optimized B; K_z = 0 strictly!
+  Vec3 B_xyz{4000.0, 3000.0, 1600.0}; // 2026-12-28 4/4 real SEATED lag-stable damping
+  Vec3 K_xyz{19.5, 19.5, 0.0};        // K_z = 0 strictly preserved!
   double M_rx = 3.0;
-  double B_rx = 165.0;
+  double B_rx = 450.0;
   double K_rx = 3.0;
-  double max_corr_rx_deg = 2.0;
+  double max_corr_rx_deg = 2.5;
   double M_ry = 0.45;
-  double B_ry = 34.9;
+  double B_ry = 380.0;
   double K_ry = 7.2;
   double M_rz = 2.0;
-  double B_rz = 242.9;
+  double B_rz = 500.0;
   double K_rz = 20.4;
   double max_corr_rz_deg = 1.8;
   double desired_fz_n = 6.0;
-  double deadband_f_n = 1.8;
-  double deadband_m_nm = 0.25;
+  double deadband_f_n = 2.0;
+  double deadband_m_nm = 0.85;
   double max_corr_x_m = 0.014;       // +14 mm max +X compliance (absorbs slot pitch bottom shift)
   double max_corr_x_neg_m = 0.018;   // -18 mm max -X away from vertical back wall
-  double max_corr_y_m = 0.014;       // +-14 mm passive Y compliance (absorbs +-7 mm rim + +-1.5 deg roll shift)
+  double max_corr_y_m = 0.026;       // +-26 mm passive Y compliance
   double max_corr_ry_deg = 5.0;
   bool rim_search_enabled = true;
-  double rim_search_max_depth_m = 0.145;
+  double rim_search_max_depth_m = 0.110;
   double rim_search_fz_trigger_n = 10.0;
   double rim_search_lift_m = 0.004;
   double rim_search_step_m = 0.002;
   double rim_search_max_x_m = 0.010;
   double rim_search_max_y_m = 0.008;
   int rim_search_max_attempts = 4;
-  double bottom_level_mx_threshold_nm = 2.5;
-  double bottom_level_mx_release_nm = 2.0;
+  double bottom_level_mx_threshold_nm = 2.0;
+  double bottom_level_mx_release_nm = 1.5;
   double bottom_level_max_s = 2.0;
-  bool in_slot_y_center_enabled = true;
+  bool in_slot_y_center_enabled = false;
   double in_slot_y_center_step_m = 0.0005;
   double in_slot_y_center_max_m = 0.0020;
   double in_slot_y_center_min_depth_m = 0.140;
   double in_slot_y_center_fy_trigger_n = 3.5;
   double in_slot_y_center_fz_trigger_n = 8.5;
   double in_slot_y_center_m_trigger_nm = 2.2;
-  bool straighten_y_center_enabled = true;
+  bool straighten_y_center_enabled = false;
   double straighten_y_center_max_m = 0.0020;
   double straighten_y_center_m_trigger_nm = 2.0;
-  double straighten_duration_s = 2.20;
-  double bottom_fz_trigger_n = 13.0;
-  double bottom_depth_min_m = 0.432;
+  double straighten_duration_s = 11.5;
+  double bottom_fz_trigger_n = 15.5;
+  double bottom_depth_min_m = 0.438;
   double max_search_depth_m = 0.4536;
   double fz_seat_target_n = 8.0;
   double max_corr_z_up_m = 0.008;
-  double max_corr_z_down_m = 0.004;
+  double max_corr_z_down_m = 0.008;
   double abort_force_n = 42.0;
   double abort_torque_nm = 18.0;
   int abort_hold_steps = 8;
@@ -1329,7 +1329,8 @@ class PivotAdmittanceCore {
       v_ry_ = 0.0;
       v_rz_ = 0.0;
       e_rx_ = pre_rim_e_rx_;
-    } else if (state_ == ContactState::SEATED) {
+    } else if (state_ == ContactState::SEATED || state_ == ContactState::BOTTOM_CONTACT) {
+      // Hold lateral c_x/c_y steady during BOTTOM_CONTACT floor-impact transient (matches force_control_core.py)
       v_xyz_.x() = 0.0;
       v_xyz_.y() = 0.0;
     } else if (state_ == ContactState::STRAIGHTEN) {
@@ -1369,16 +1370,29 @@ class PivotAdmittanceCore {
     }
 
     if (state_ != ContactState::RIM_SEARCH) {
-      const bool above_floor_shelf_guard =
-          (cfg_.rim_search_enabled && depth_m_ < cfg_.bottom_depth_min_m && f_slot.z() > 6.5);
-      if (above_floor_shelf_guard) {
+      // Match force_control_core.py: freeze roll ONLY during top-rim entry impacts (< rim_search_max_depth_m),
+      // never locking roll inside the deep slot channel up to 438 mm!
+      const bool top_rim_tip_guard =
+          (cfg_.rim_search_enabled && depth_m_ < cfg_.rim_search_max_depth_m && f_slot.z() > 6.5);
+      if (top_rim_tip_guard) {
         v_rx_ = 0.0;
+      } else if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+        // Freeze roll (rx) during normal STRAIGHTEN/SEATED (|Mx| <= 4.0 N·m); heavy-damped relief if > 4.0 N·m
+        const double mx_relief = deadband(m_slot.x(), 4.0);
+        if (std::abs(mx_relief) > 1e-6) {
+          const double brx_e = cfg_.B_rx * a_rx * 2.0;
+          const double mn_rx = blend * mx_relief - cfg_.K_rx * e_rx_;
+          v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -0.025, 0.025);
+          const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
+          e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
+        } else {
+          v_rx_ = 0.0;
+        }
       } else {
-        const bool in_str = (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED);
-        const double mn_rx = blend * mx - cfg_.K_rx * e_rx_;
-        const double brx_e = cfg_.B_rx * a_rx * (in_str ? 1.6 : 1.0);
-        const double rx_v_cap = in_str ? 0.035 : 0.06;
-        v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -rx_v_cap, rx_v_cap);
+        const double mx_eff = (depth_m_ < 0.15) ? deadband(m_slot.x(), 0.8) : mx;
+        const double mn_rx = blend * mx_eff - cfg_.K_rx * e_rx_;
+        const double brx_e = cfg_.B_rx * a_rx;
+        v_rx_ = std::clamp((v_rx_ + (mn_rx / cfg_.M_rx) * dt) / (1.0 + (brx_e / cfg_.M_rx) * dt), -0.045, 0.045);
         const double max_rx_rad = cfg_.max_corr_rx_deg * RealSafetyLimits::kDegToRad;
         e_rx_ = std::clamp(e_rx_ + v_rx_ * dt, -max_rx_rad, max_rx_rad);
       }
@@ -1400,13 +1414,43 @@ class PivotAdmittanceCore {
       }
     }
 
-    // K_z = 0 axial force-regulated relief on rigid aluminum floor during BOTTOM_CONTACT/STRAIGHTEN
+    // K_z = 0 axial force-regulated relief (mirrors force_control_core.py: zero normal bottom lift, <=0.15mm cap,
+    // and bidirectional emergency Z relief during STRAIGHTEN/SEATED when |Fz| > 26 N)
     auto step_axial_relief = [&]() {
-      const double fz_err = deadband(f_slot.z() - cfg_.fz_seat_target_n, 2.5);
+      const double fz_now = f_slot.z();
       const double bz_e = cfg_.B_xyz.z() * a_z;
-      const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
-      v_xyz_.z() = std::clamp(vz_next, -0.008, 0.018);
-      e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
+      if (state_ == ContactState::STRAIGHTEN || state_ == ContactState::SEATED) {
+        if (fz_now > 26.0) {
+          const double fz_crush = fz_now - 26.0;
+          const double vz_next = (v_xyz_.z() + (fz_crush / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
+          v_xyz_.z() = std::clamp(vz_next, 0.0, 0.002);
+          // Never step-clamp an already-lifted e_xyz_.z() downward when fz_now drops across 36 N!
+          const double soft_cap = std::max(e_xyz_.z(), std::min(cfg_.max_corr_z_up_m, 0.00020));
+          const double z_up_cap = (fz_now > 36.0) ? cfg_.max_corr_z_up_m : soft_cap;
+          e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, z_up_cap);
+        } else if (fz_now < -26.0) {
+          const double fz_pull = fz_now + 26.0;
+          const double vz_next = (v_xyz_.z() + (fz_pull / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
+          v_xyz_.z() = std::clamp(vz_next, -0.004, 0.0);
+          e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, cfg_.max_corr_z_up_m);
+        } else {
+          v_xyz_.z() = 0.0;
+        }
+        return;
+      }
+      if (fz_now > 32.0) {
+        const double fz_err = fz_now - 32.0;
+        const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
+        v_xyz_.z() = std::clamp(vz_next, 0.0, 0.0015);
+      } else if (fz_now < cfg_.fz_seat_target_n - 2.5 && e_xyz_.z() > 0.0) {
+        const double fz_err = fz_now - cfg_.fz_seat_target_n;
+        const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
+        v_xyz_.z() = std::clamp(vz_next, -0.003, 0.0);
+      } else {
+        v_xyz_.z() = 0.0;
+      }
+      const double z_bot_cap = std::min(cfg_.max_corr_z_up_m, 0.00015);
+      e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, z_bot_cap);
     };
 
     const double fz_up = f_slot.z();

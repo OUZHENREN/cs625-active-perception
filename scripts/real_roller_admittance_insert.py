@@ -203,73 +203,22 @@ def build_controller(
     adm = dict(common_cfg) if common_cfg is not None else load_insert_admittance_config()
     mode = "C_RL" if str(controller_mode).upper() in ("C", "C_RL", "RL") else "B"
 
-    eff_tilt = float(adm.get("entry_tilt_deg", -9.5)) if entry_tilt_deg is None else float(entry_tilt_deg)
-    eff_slot_feed = float(adm.get("slot_feed_mm_s", 2.8)) / 1000.0 if nominal_feed_m_s is None else float(nominal_feed_m_s)
-    eff_air_feed = float(adm.get("air_feed_mm_s", 12.0)) / 1000.0 if air_feed_m_s is None else float(air_feed_m_s)
-    eff_cruise_feed = float(adm.get("slot_cruise_feed_mm_s", 8.0)) / 1000.0 if slot_cruise_feed_m_s is None else float(slot_cruise_feed_m_s)
-    eff_str_dur = float(adm.get("straighten_duration_s", 12.0)) if straighten_duration_s is None else float(straighten_duration_s)
-
-    b_xyz_raw = adm.get("B_xyz") or [2200.0, 2200.0, 600.0]
-    k_xyz_raw = adm.get("K_xyz") or [20.0, 20.0, 0.0]
-    knots_raw = adm.get("nominal_spline_knots") or []
-    spline_knots: tuple[tuple[float, float, float, float], ...] = ()
-    if use_spline and isinstance(knots_raw, list) and len(knots_raw) >= 2:
-        spline_knots = tuple(
-            (float(row[0]), float(row[1]), float(row[2]), float(row[3]))
-            for row in knots_raw
-            if isinstance(row, (list, tuple)) and len(row) >= 4
-        )
-
-    params = PivotAdmittanceParams(
-        entry_tilt_deg=float(np.clip(eff_tilt, -14.0, -6.0)),
-        nominal_feed_m_s=float(np.clip(eff_slot_feed, 0.001, 0.025)),
-        air_lead_depth_m=float(adm.get("air_lead_depth_mm", 100.0)) / 1000.0,
-        air_feed_m_s=float(np.clip(eff_air_feed, 0.0, 0.035)) if eff_air_feed > 0.0 else 0.0,
-        slot_cruise_feed_m_s=float(np.clip(eff_cruise_feed, 0.0, 0.025)) if eff_cruise_feed > 0.0 else 0.0,
-        contact_slow_force_n=float(adm.get("contact_slow_force_n", 5.0)),
-        contact_slow_moment_nm=float(adm.get("contact_slow_moment_nm", 1.5)),
-        deep_slow_depth_m=float(adm.get("deep_slow_depth_mm", 405.0)) / 1000.0,
-        nominal_spline_knots=spline_knots,
-        straighten_duration_s=float(np.clip(eff_str_dur, 5.0, 30.0)),
-        B_xyz=(float(b_xyz_raw[0]), float(b_xyz_raw[1]), float(b_xyz_raw[2])),
-        K_xyz=(float(k_xyz_raw[0]), float(k_xyz_raw[1]), 0.0),  # K_z = 0 strictly preserved!
-        k_lat_zero=False,
-        B_rx=float(adm.get("B_rx", 200.0)),
-        K_rx=float(adm.get("K_rx", 1.5)),
-        max_corr_rx_deg=float(adm.get("max_corr_rx_deg", 3.5)),
-        max_corr_y_m=float(adm.get("max_corr_y_mm", 26.0)) / 1000.0,
-        B_ry=float(adm.get("B_ry", 160.0)),
-        K_ry=float(adm.get("K_ry", 7.2)),
-        B_rz=float(adm.get("B_rz", 900.0)),
-        K_rz=float(adm.get("K_rz", 20.4)),
-        deadband_f_n=float(adm.get("deadband_f_n", 2.0)),
-        deadband_m_nm=float(adm.get("deadband_m_nm", 0.35)),
-        soft_relief_fx_n=float(adm.get("soft_relief_fx_n", 12.0)),
-        soft_relief_dm_nm=float(adm.get("soft_relief_dm_nm", 3.5)),
-        soft_relief_m_raw_nm=float(adm.get("soft_relief_m_raw_nm", 16.0)),
-        rim_search_enabled=bool(adm.get("rim_search_enabled", True)),
-        rim_search_max_depth_m=float(adm.get("rim_search_max_depth_mm", 185.0)) / 1000.0,
-        rim_search_fz_trigger_n=float(adm.get("rim_search_fz_trigger_n", 8.5)),
-        rim_search_fy_trigger_n=float(adm.get("rim_search_fy_trigger_n", 9.0)),
-        rim_search_mx_trigger_nm=float(adm.get("rim_search_mx_trigger_nm", 2.2)),
-        rim_search_lift_m=float(adm.get("rim_search_lift_mm", 5.0)) / 1000.0,
-        rim_search_step_m=float(adm.get("rim_search_step_mm", 2.5)) / 1000.0,
-        rim_search_max_x_m=float(adm.get("rim_search_max_x_mm", 10.0)) / 1000.0,
-        rim_search_max_y_m=float(adm.get("rim_search_max_y_mm", 10.0)) / 1000.0,
-        rim_search_max_attempts=int(adm.get("rim_search_max_attempts", 5)),
-        bottom_level_mx_threshold_nm=float(adm.get("bottom_level_mx_threshold_nm", 2.5)),
-        bottom_level_mx_release_nm=float(adm.get("bottom_level_mx_release_nm", 2.0)),
-        in_slot_y_center_enabled=bool(adm.get("in_slot_y_center_enabled", True)),
-        in_slot_y_center_step_m=float(adm.get("in_slot_y_center_step_mm", 0.5)) / 1000.0,
-        in_slot_y_center_max_m=float(adm.get("in_slot_y_center_max_mm", 2.0)) / 1000.0,
-        in_slot_y_center_min_depth_m=float(adm.get("in_slot_y_center_min_depth_mm", 140.0)) / 1000.0,
-        in_slot_y_center_fy_trigger_n=float(adm.get("in_slot_y_center_fy_trigger_n", 3.5)),
-        in_slot_y_center_fz_trigger_n=float(adm.get("in_slot_y_center_fz_trigger_n", 8.5)),
-        in_slot_y_center_m_trigger_nm=float(adm.get("in_slot_y_center_m_trigger_nm", 2.2)),
-        straighten_y_center_enabled=bool(adm.get("straighten_y_center_enabled", True)),
-        straighten_y_center_max_m=float(adm.get("straighten_y_center_max_mm", 2.0)) / 1000.0,
-        straighten_y_center_m_trigger_nm=float(adm.get("straighten_y_center_m_trigger_nm", 2.0)),
+    params = PivotAdmittanceParams.from_common_yaml(
+        include_bench_y_bias=True,
+        use_spline=use_spline,
+        adm_override=adm,
     )
+    if entry_tilt_deg is not None:
+        params.entry_tilt_deg = float(np.clip(float(entry_tilt_deg), -14.0, -6.0))
+    if nominal_feed_m_s is not None:
+        params.nominal_feed_m_s = float(np.clip(float(nominal_feed_m_s), 0.001, 0.025))
+    if air_feed_m_s is not None:
+        params.air_feed_m_s = float(np.clip(float(air_feed_m_s), 0.0, 0.035)) if float(air_feed_m_s) > 0.0 else 0.0
+    if slot_cruise_feed_m_s is not None:
+        params.slot_cruise_feed_m_s = float(np.clip(float(slot_cruise_feed_m_s), 0.0, 0.025)) if float(slot_cruise_feed_m_s) > 0.0 else 0.0
+    if straighten_duration_s is not None:
+        params.straighten_duration_s = float(np.clip(float(straighten_duration_s), 5.0, 30.0))
+    spline_knots = params.nominal_spline_knots
     policy_fn = None
     spline_tag = f"spline={len(spline_knots)}pts" if spline_knots else "linear"
     label = f"B (6-DOF Dual-Roller Analytical Admittance, {spline_tag})"
