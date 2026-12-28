@@ -50,8 +50,9 @@ from sim_mujoco.rl_variable_damping import (  # noqa: E402
 )
 
 ARCHIVED_POLICY_PATHS = (
-    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261228" / "rl_passive_mlp_policy.npz",
     DEFAULT_POLICY_PATH,
+    REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
     REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",

@@ -457,7 +457,9 @@ def stage4_closed_loop_mujoco_load_and_eccentric_y(wp_pose: dict[str, Any], out_
 
     # 4b. Tight eccentric-Y pinch comparison (1.3-1.8 mm clearance, mu=0.34, real 0.22 s lag, 50 Hz KWR75)
     pol_v6 = PassiveMLPAdmittancePolicy.load(
-        REPO / "docs/evidence/thesis_mujoco_benchmarks_20261225/rl_passive_mlp_policy.npz"
+        REPO / "docs/evidence/thesis_mujoco_benchmarks_20261228/rl_passive_mlp_policy.npz"
+        if (REPO / "docs/evidence/thesis_mujoco_benchmarks_20261228/rl_passive_mlp_policy.npz").is_file()
+        else REPO / "docs/evidence/thesis_mujoco_benchmarks_20261225/rl_passive_mlp_policy.npz"
     )
     ecc_b = evaluate_insertion_episode(
         weights=None, use_policy=False, trial_id=6201,
@@ -498,8 +500,13 @@ def stage4_closed_loop_mujoco_load_and_eccentric_y(wp_pose: dict[str, Any], out_
 
 def stage5_cpp_parity_and_carry_trace_real_parser() -> dict[str, Any]:
     # 5a. Zero-mock C++17 vs Python C_RL_v6 parity
-    json_path = REPO / "docs/evidence/thesis_mujoco_benchmarks_20261225/rl_passive_mlp_policy.json"
-    npz_path = REPO / "docs/evidence/thesis_mujoco_benchmarks_20261225/rl_passive_mlp_policy.npz"
+    ev_dir = (
+        REPO / "docs/evidence/thesis_mujoco_benchmarks_20261228"
+        if (REPO / "docs/evidence/thesis_mujoco_benchmarks_20261228/rl_passive_mlp_policy.json").is_file()
+        else REPO / "docs/evidence/thesis_mujoco_benchmarks_20261225"
+    )
+    json_path = ev_dir / "rl_passive_mlp_policy.json"
+    npz_path = ev_dir / "rl_passive_mlp_policy.npz"
     cpp_bin = REPO / "build/cs625_motion_adapter/test_admittance_cpp"
     proc = subprocess.run([str(cpp_bin), "--eval-json", str(json_path)], capture_output=True, text=True, check=True, timeout=10)
     cpp_rows = [[float(x) for x in ln.split(",")] for ln in proc.stdout.strip().splitlines() if ln.strip()]

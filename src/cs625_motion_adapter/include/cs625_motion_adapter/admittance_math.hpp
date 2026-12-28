@@ -1309,12 +1309,12 @@ class PivotAdmittanceCore {
       return out;
     }
 
-    const double a_x = std::clamp(alpha_x, 0.35, 3.00);
-    const double a_y = std::clamp(alpha_y, 0.35, 3.00);
-    const double a_z = std::clamp(alpha_z, 0.35, 3.00);
-    const double a_ry = std::clamp(alpha_ry, 0.35, 3.00);
-    const double a_rx = std::clamp(alpha_rx, 0.35, 3.00);
-    const double a_rz = std::clamp(alpha_rz, 0.35, 3.00);
+    const double a_x = std::clamp(alpha_x, 0.85, 2.50);
+    const double a_y = std::clamp(alpha_y, 0.85, 2.50);
+    const double a_z = std::clamp(alpha_z, 0.85, 2.50);
+    const double a_ry = std::clamp(alpha_ry, 0.85, 2.50);
+    const double a_rx = std::clamp(alpha_rx, 0.85, 2.50);
+    const double a_rz = std::clamp(alpha_rz, 0.85, 2.50);
     const double b_feed = std::clamp(beta_feed, 0.35, 1.35);
     const double fx = deadband(f_slot.x(), cfg_.deadband_f_n);
     const double fy = deadband(f_slot.y(), cfg_.deadband_f_n);
@@ -1966,7 +1966,8 @@ class PivotAdmittanceCore {
 // Passive 423-param MLP Variable-Damping Policy v6 (18 -> 16 tanh -> 7 tanh)
 // Decouples alpha_x and alpha_y! Auto-lifts legacy 406-param v4/v5.1 JSONs.
 // Bit-identical to sim_mujoco/rl_variable_damping.py:PassiveMLPAdmittancePolicy
-// Enforces Kronander & Billard (2016) passivity: alpha in [0.35, 3.00], |da/dt| <= 4.0/s
+// Enforces Kronander & Billard (2016) passivity + 220 ms lag stability floor:
+// alpha in [0.85, 2.50] (so B_y_min = 0.85 * 3000 = 2550 N·s/m), |da/dt| <= 4.0/s
 // ---------------------------------------------------------------------------
 class PassiveMlpPolicy {
  public:
@@ -1975,8 +1976,8 @@ class PassiveMlpPolicy {
   static constexpr int kOutDim = 7;
   static constexpr int kLegacyV4ParamDim = kHidDim * kInDim + kHidDim + 6 * kHidDim + 6;  // 406
   static constexpr int kParamDim = kHidDim * kInDim + kHidDim + kOutDim * kHidDim + kOutDim;  // 423
-  static constexpr double kAlphaMin = 0.35;
-  static constexpr double kAlphaMax = 3.00;
+  static constexpr double kAlphaMin = 0.85;
+  static constexpr double kAlphaMax = 2.50;
   static constexpr double kBetaMin = 0.35;
   static constexpr double kBetaMax = 1.35;
   static constexpr double kMaxRatePerS = 4.0;
@@ -2103,7 +2104,7 @@ class PassiveMlpPolicy {
     const double max_da = kMaxRatePerS * dt_s;
     for (int i = 0; i < 6; ++i) {
       const double r = raw[static_cast<size_t>(i)];
-      double tgt = 1.0 + (r >= 0.0 ? 2.0 * r : 0.65 * r);
+      double tgt = 1.0 + (r >= 0.0 ? 1.50 * r : 0.15 * r);
       tgt = std::clamp(tgt, kAlphaMin, kAlphaMax);
       const double a = std::clamp(
           std::clamp(tgt, last_alpha_[static_cast<size_t>(i)] - max_da, last_alpha_[static_cast<size_t>(i)] + max_da),

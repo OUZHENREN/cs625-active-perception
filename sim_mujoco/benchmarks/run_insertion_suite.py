@@ -97,8 +97,10 @@ def run_insertion_trial(
     control_hz: float = 50.0,
     floor_dz_mm: float = 0.0,
     slot_friction_mu: float = 0.12,
+    servo_tau_s: float = 0.22,
+    ft_rate_hz: float = 50.0,
 ) -> InsertionTrialResult:
-    """Execute one 444.6 mm rigid-aluminum insertion trial for arm in {A1, A2, B, B_klat0, C_RL}."""
+    """Execute one 444.6 mm rigid-aluminum insertion trial under 220 ms servo lag for arm in {A1, A2, B, B_klat0, C_RL}."""
     cell = CS625MuJoCoCell(slot_friction_mu=slot_friction_mu, floor_dz_mm=floor_dz_mm)
     try:
         # True slot pose sits at cell.slot_origin; vision estimate has perturbation (dx, dy, dyaw, dpitch)
@@ -116,7 +118,21 @@ def run_insertion_trial(
             s_pos_est = s_pos_true + s_rot_true @ np.array([dx_mm / 1000.0, dy_mm / 1000.0, 0.0])
             s_rot_est = s_rot_true @ dR
 
-        setup = cell.setup_grasped_at_pre_insert(slot_pos_est=s_pos_est, slot_rot_est=s_rot_est, entry_tilt_deg=-10.0)
+        params = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=False, use_spline=True)
+        if k_lat_zero or arm == "B_klat0":
+            params.k_lat_zero = True
+            params.K_xyz = (0.0, 0.0, 0.0)
+        entry_dx_m = (
+            float(params.nominal_spline_knots[0][1]) / 1000.0
+            if params.nominal_spline_knots
+            else None
+        )
+        setup = cell.setup_grasped_at_pre_insert(
+            slot_pos_est=s_pos_est,
+            slot_rot_est=s_rot_est,
+            entry_tilt_deg=params.entry_tilt_deg,
+            entry_dx_m=entry_dx_m,
+        )
         ctrl_dt = 1.0 / control_hz
         substeps = max(1, int(round(ctrl_dt / cell.dt)))
         latency_steps = int(round((latency_ms / 1000.0) / ctrl_dt))
@@ -132,7 +148,6 @@ def run_insertion_trial(
         # Free-space tare at entry pose
         ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
 
-        params = PivotAdmittanceParams(k_lat_zero=k_lat_zero or (arm in ("B_klat0", "C_RL")))
         rl_policy = None
         if arm == "C_RL":
             from sim_mujoco.rl_variable_damping import load_trained_rl_policy
@@ -157,12 +172,23 @@ def run_insertion_trial(
         abort_reason = ""
         fsm_counts: dict[str, int] = {}
         confusion: dict[str, int] = {}
-        max_steps = int(round(36.0 / ctrl_dt))  # 36 s sim cap (covers -10 deg inclined descent + full +10 deg pivot straighten)
+        max_steps = int(round(115.0 / ctrl_dt))
         q_cur = cell.get_arm_joints()
+        q_act = q_cur.copy()
+        zoh_period_s = (1.0 / float(ft_rate_hz)) if float(ft_rate_hz) > 0.0 else 0.0
+        zoh_accum_s = zoh_period_s
+        held_raw_w = cell.read_kwr75_raw()
         overforce_open = 0
 
         for step_i in range(max_steps):
-            raw_w = cell.read_kwr75_raw()
+            if zoh_period_s > 0.0:
+                zoh_accum_s += ctrl_dt
+                if zoh_accum_s >= zoh_period_s - 1e-9:
+                    zoh_accum_s = zoh_accum_s % zoh_period_s
+                    held_raw_w = cell.read_kwr75_raw()
+                raw_w = held_raw_w
+            else:
+                raw_w = cell.read_kwr75_raw()
             R_ft = cell.get_ft_site_rot()
             ext_w = ft_proc.process(raw_w, R_ft)
 
@@ -216,7 +242,35 @@ def run_insertion_trial(
                         break
                 fsm_counts[state_label.value] = fsm_counts.get(state_label.value, 0) + 1
             else:
-                out = ctrl.step(ext_w, R_ft, ctrl_dt)
+                pause_feed_now = False
+                feed_throttle_now = 1.0
+                if servo_tau_s > 0.05:
+                    q_lag_now = float(np.max(np.abs(q_cur - q_act)))
+                    cmd_pos_now = ctrl._compose_tcp_from_pivot(
+                        ctrl.depth_m, ctrl.tilt_deg, ctrl.e_xyz,
+                        math.degrees(ctrl.e_rz), math.degrees(ctrl.e_rx),
+                    )[0]
+                    lag_mm_now = float(np.linalg.norm(cell.get_tcp_pose()[0] - cmd_pos_now) * 1000.0)
+                    in_contact_now = (
+                        (ctrl.depth_m < 0.095) or (ctrl.depth_m >= 0.390)
+                        or float(np.linalg.norm(ext_w[:3])) >= 3.0
+                        or float(np.linalg.norm(ext_w[3:])) >= 0.9
+                        or ctrl.state == ContactState.RIM_SEARCH
+                    )
+                    if in_contact_now:
+                        feed_throttle_now = float(np.clip(1.0 - max(0.0, lag_mm_now - 2.6) / 1.5, 0.0, 1.0))
+                        pause_feed_now = (lag_mm_now > 2.8) or (q_lag_now > 0.015)
+                    else:
+                        v_cmd_mm_s = max(float(ctrl._smooth_base_feed) * 1000.0, 2.0)
+                        lag_allow_mm = min(2.5 + 0.90 * v_cmd_mm_s * float(servo_tau_s), 4.8)
+                        feed_throttle_now = float(np.clip(1.0 - max(0.0, lag_mm_now - lag_allow_mm) / 2.2, 0.0, 1.0))
+                        pause_feed_now = (lag_mm_now > lag_allow_mm + 2.2) or (q_lag_now > 0.020)
+                out = ctrl.step(
+                    ext_w, R_ft, ctrl_dt,
+                    raw_moment_norm_nm=float(np.linalg.norm(raw_w[3:])),
+                    pause_feed=pause_feed_now,
+                    feed_throttle=feed_throttle_now,
+                )
                 t_pos, t_rot = out.target_tcp_pos, out.target_tcp_rot
                 fsm_counts[out.state.value] = fsm_counts.get(out.state.value, 0) + 1
 
@@ -234,16 +288,32 @@ def run_insertion_trial(
 
             ik = solve_site_ik(cell.model, t_pos, t_rot, q_init=q_cur, mode="sim_relaxed", max_iter=30)
             if ik.success:
-                # Smoothly interpolate joint command across physics substeps
-                for sub in range(substeps):
-                    a = (sub + 1) / substeps
-                    cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
-                    cell.step_physics(1)
+                if servo_tau_s > 1e-4:
+                    sub_alpha = cell.dt / (float(servo_tau_s) + cell.dt)
+                    for sub in range(substeps):
+                        a = (sub + 1) / substeps
+                        q_des_sub = (1.0 - a) * q_cur + a * ik.q
+                        q_act = q_act + sub_alpha * (q_des_sub - q_act)
+                        cell.data.ctrl[cell.arm_act_idx] = q_act
+                        cell.step_physics(1)
+                else:
+                    for sub in range(substeps):
+                        a = (sub + 1) / substeps
+                        cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                        cell.step_physics(1)
+                    q_act = ik.q.copy()
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)
             if done_now:
-                cell.step_hold(0.30)
+                if servo_tau_s > 1e-4:
+                    sub_alpha = cell.dt / (float(servo_tau_s) + cell.dt)
+                    for _ in range(int(round(0.50 / cell.dt))):
+                        q_act = q_act + sub_alpha * (q_cur - q_act)
+                        cell.data.ctrl[cell.arm_act_idx] = q_act
+                        cell.step_physics(1)
+                else:
+                    cell.step_hold(0.30)
                 break
 
         # Release fingers (292 -> 240 mm) and settle 0.30 s if seated cleanly -> verify physical self-supported seating!
@@ -385,16 +455,21 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         # Live slot derivation -> high-speed continuous transit to pre_insert (0.50 rad/s!)
         s_pos = cell.slot_origin_xyz
         s_rot = R.from_quat(cell.slot_origin_xyzw).as_matrix()
-        # Use exact depth=0 entry pose above straighten
+        # Use exact depth=0 entry pose aligned to 2026-12-28 common.yaml 11-pt spline
+        e2e_params = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=False, use_spline=True)
         from sim_mujoco.ik_trajectory import derive_live_insertion_chain
-        chain = derive_live_insertion_chain(s_pos, cell.slot_origin_xyzw, entry_tilt_deg=-10.0)
+        chain = derive_live_insertion_chain(s_pos, cell.slot_origin_xyzw, entry_tilt_deg=e2e_params.entry_tilt_deg)
         str_pos, str_rot = chain["straighten"]
         piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
-        dx_incl = -0.4446 * math.tan(math.radians(10.0))
+        dx_incl = (
+            float(e2e_params.nominal_spline_knots[0][1]) / 1000.0
+            if e2e_params.nominal_spline_knots
+            else -0.4446 * math.tan(math.radians(abs(e2e_params.entry_tilt_deg)))
+        )
         T_base = np.eye(4); T_base[:3, :3] = str_rot; T_base[:3, 3] = str_pos + s_rot @ np.array([dx_incl, 0.0, 0.4446])
-        R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", -10.0, degrees=True).as_matrix()
+        R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", e2e_params.entry_tilt_deg, degrees=True).as_matrix()
         T_entry = T_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
 
         # Safe elevated staging above slot mouth (+60 mm clearance over slot_wall_y_pos!)
@@ -405,7 +480,7 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
         ok4c, d4c = cell.move_to_pose_cartesian(T_entry[:3, 3], T_entry[:3, :3], linear_speed_m_s=0.06, settle_s=0.35)
         t_total += d4a + d4b + d4c
 
-        # Run 444.6 mm pivot admittance insertion (after settling carried swing before taring!)
+        # Run 444.6 mm pivot admittance insertion under realistic 220 ms servo lag
         ft_proc = KWR75WrenchProcessor(carrying_workpiece=True, latency_steps=2, noise_force_std_n=0.2)
         ft_proc.tare(cell.read_kwr75_raw(), cell.get_ft_site_rot())
         ctrl = PivotAdmittanceController(
@@ -415,31 +490,41 @@ def run_end_to_end_pick_and_insert_demo() -> dict[str, Any]:
             straighten_tcp_pos=str_pos,
             straighten_tcp_rot=str_rot,
             tcp_to_pivot_m=np.array([v / 1000.0 for v in piv_mm]),
+            params=e2e_params,
         )
         ctrl_dt = 0.02
         substeps = int(round(ctrl_dt / cell.dt))
         q_cur = cell.get_arm_joints()
+        q_act = q_cur.copy()
+        servo_tau_s = 0.22
+        sub_alpha = cell.dt / (servo_tau_s + cell.dt)
         ins_steps = 0
         peak_fz = 0.0
-        for _ in range(int(round(36.0 / ctrl_dt))):
+        for _ in range(int(round(115.0 / ctrl_dt))):
             ins_steps += 1
             R_ft = cell.get_ft_site_rot()
-            ext_w = ft_proc.process(cell.read_kwr75_raw(), R_ft)
+            raw_w = cell.read_kwr75_raw()
+            ext_w = ft_proc.process(raw_w, R_ft)
             peak_fz = max(peak_fz, abs(float((s_rot.T @ (R_ft @ ext_w[:3]))[2])))
-            out = ctrl.step(ext_w, R_ft, ctrl_dt)
+            out = ctrl.step(ext_w, R_ft, ctrl_dt, raw_moment_norm_nm=float(np.linalg.norm(raw_w[3:])))
             if out.aborted:
                 break
             ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, max_iter=25)
             if ik.success:
                 for sub in range(substeps):
                     a = (sub + 1) / substeps
-                    cell.data.ctrl[cell.arm_act_idx] = (1.0 - a) * q_cur + a * ik.q
+                    q_des_sub = (1.0 - a) * q_cur + a * ik.q
+                    q_act = q_act + sub_alpha * (q_des_sub - q_act)
+                    cell.data.ctrl[cell.arm_act_idx] = q_act
                     cell.step_physics(1)
                 q_cur = ik.q
             else:
                 cell.step_physics(substeps)
             if out.done:
-                cell.step_hold(0.30)
+                for _ in range(int(round(0.45 / cell.dt))):
+                    q_act = q_act + sub_alpha * (q_cur - q_act)
+                    cell.data.ctrl[cell.arm_act_idx] = q_act
+                    cell.step_physics(1)
                 break
 
         t_ins = ins_steps * ctrl_dt + 0.30

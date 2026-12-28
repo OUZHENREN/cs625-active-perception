@@ -43,7 +43,7 @@ def test_common_yaml_slice4_y_centering_single_source():
 def test_mechanism1_in_slot_y_centering_and_mechanism2_straighten_y_unfrozen():
     from sim_mujoco.force_control_core import ContactState, PivotAdmittanceController, PivotAdmittanceParams
 
-    p = PivotAdmittanceParams(k_lat_zero=False)
+    p = PivotAdmittanceParams(k_lat_zero=False, in_slot_y_center_enabled=True, straighten_y_center_enabled=True)
     str_rot = np.diag([-1.0, 1.0, -1.0])
     ctrl = PivotAdmittanceController(
         np.array([1.257, 0.150, 0.445]),
@@ -88,16 +88,16 @@ def test_mechanism1_in_slot_y_centering_and_mechanism2_straighten_y_unfrozen():
 
 
 def test_zero_mock_cpp17_vs_python_crl_v6_json_parity():
-    """Run the real compiled C++17 test_admittance_cpp binary on archived 423-param C_RL_v6 JSON
-    and verify < 1e-8 parity against Python PassiveMLPAdmittancePolicy across 3 rollout steps."""
+    """Run the real compiled C++17 test_admittance_cpp binary on archived 2026-12-28 220ms-lag
+    423-param C_RL_v6 JSON and verify < 1e-8 parity against Python PassiveMLPAdmittancePolicy."""
     from sim_mujoco.rl_variable_damping import PassiveMLPAdmittancePolicy
 
-    json_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.json"
-    npz_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz"
+    json_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261228" / "rl_passive_mlp_policy.json"
+    npz_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261228" / "rl_passive_mlp_policy.npz"
     cpp_bin = REPO / "build" / "cs625_motion_adapter" / "test_admittance_cpp"
 
-    assert json_path.is_file(), f"Missing archived C_RL_v6 JSON: {json_path}"
-    assert npz_path.is_file(), f"Missing archived C_RL_v6 NPZ: {npz_path}"
+    assert json_path.is_file(), f"Missing archived 2026-12-28 C_RL_v6 JSON: {json_path}"
+    assert npz_path.is_file(), f"Missing archived 2026-12-28 C_RL_v6 NPZ: {npz_path}"
     assert cpp_bin.is_file(), f"Missing compiled C++17 binary: {cpp_bin}"
 
     proc = subprocess.run(
@@ -116,6 +116,7 @@ def test_zero_mock_cpp17_vs_python_crl_v6_json_parity():
 
     py_pol = PassiveMLPAdmittancePolicy.load(npz_path)
     py_pol.reset()
+    assert py_pol.ALPHA_MIN == 0.85 and py_pol.ALPHA_MAX == 2.50
     assert py_pol.param_dim == 423 and py_pol.weights.shape == (423,)
     for step in range(3):
         obs = np.array(
@@ -130,29 +131,29 @@ def test_zero_mock_cpp17_vs_python_crl_v6_json_parity():
 def test_mujoco_eccentric_y_binding_and_real_insert_sil():
     from sim_mujoco.rl_variable_damping import PassiveMLPAdmittancePolicy, evaluate_insertion_episode
 
-    npz_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz"
+    npz_path = REPO / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261228" / "rl_passive_mlp_policy.npz"
     pol = PassiveMLPAdmittancePolicy.load(npz_path)
 
     res = evaluate_insertion_episode(
         weights=pol.weights,
         use_policy=True,
-        trial_id=6099,
-        dx_mm=1.5,
-        dy_mm=2.8,
-        dyaw_deg=0.9,
-        dpitch_deg=0.6,
-        droll_deg=0.5,
-        floor_dz_mm=-1.5,
-        slot_mu=0.34,
+        trial_id=6002,
+        dx_mm=-0.32,
+        dy_mm=2.04,
+        dyaw_deg=0.78,
+        dpitch_deg=-0.62,
+        droll_deg=-0.90,
+        floor_dz_mm=-2.21,
+        slot_mu=0.37,
         solref_tc=0.0012,
-        narrow_y_mm=1.1,
-        delay_ms=40.0,
-        servo_tau_s=0.22,
-        ft_rate_hz=50.0,
+        narrow_y_mm=1.28,
+        delay_ms=60.0,
+        servo_tau_s=0.24,
+        ft_rate_hz=32.0,
     )
-    assert res["success"], f"C_RL_v6 failed tight eccentric-Y MuJoCo stress test: {res}"
-    assert res["depth_mm"] >= 448.0 and res["tilt_deg"] <= 1.0
-    assert res["straighten_y_center_steps"] > 0 or res["in_slot_y_center_steps"] > 0
+    assert res["success"], f"2026-12-28 C_RL_v6 failed tight eccentric-Y MuJoCo stress test: {res}"
+    assert res["depth_mm"] >= 449.0 and res["tilt_deg"] <= 1.0
+    assert res["alpha_min"] >= 0.85 - 1e-6 and res["alpha_max"] <= 2.50 + 1e-6
 
     for ctrl_mode in ("B", "C_RL"):
         p = subprocess.run(

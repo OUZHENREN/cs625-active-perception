@@ -64,8 +64,8 @@ class PassiveMLPAdmittancePolicy:
     IN_DIM = 18
     HIDDEN_DIM = 16
     OUT_DIM = 7
-    ALPHA_MIN = 0.35
-    ALPHA_MAX = 3.00
+    ALPHA_MIN = 0.85
+    ALPHA_MAX = 2.50
     BETA_MIN = 0.35
     BETA_MAX = 1.35
     MAX_RATE_PER_S = 4.0
@@ -219,12 +219,13 @@ class PassiveMLPAdmittancePolicy:
         h = np.tanh(self.W1 @ phi + self.b1)
         raw = np.tanh(self.W2 @ h + self.b2)
 
-        # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0
+        # Zero-centered asymmetric passive mapping: raw==0 -> exactly 1.0 (= analytical B),
+        # lag-safe floor ALPHA_MIN=0.85 (B_y_min = 0.85 * 3000 = 2550 N·s/m) and ceiling ALPHA_MAX=2.50.
         alphas = np.empty(6, dtype=float)
         max_da = self.MAX_RATE_PER_S * max(dt, 1e-4)
         for i in range(6):
             r = float(raw[i])
-            target = 1.0 + (2.0 * r if r >= 0.0 else 0.65 * r)
+            target = 1.0 + (1.50 * r if r >= 0.0 else 0.15 * r)
             target = float(np.clip(target, self.ALPHA_MIN, self.ALPHA_MAX))
             a = float(np.clip(target, self._last_alpha[i] - max_da, self._last_alpha[i] + max_da))
             a = float(np.clip(a, self.ALPHA_MIN, self.ALPHA_MAX))
@@ -296,8 +297,9 @@ PassiveVariableDampingPolicy = PassiveMLPAdmittancePolicy
 
 def load_trained_rl_policy(path: pathlib.Path | None = None) -> PassiveMLPAdmittancePolicy | None:
     candidates = [pathlib.Path(path)] if path is not None else [
-        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261228" / "rl_passive_mlp_policy.npz",
         DEFAULT_POLICY_PATH,
+        REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261225" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261224" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261222" / "rl_passive_mlp_policy.npz",
         REPO_ROOT / "docs" / "evidence" / "thesis_mujoco_benchmarks_20261221" / "rl_passive_mlp_policy.npz",
@@ -392,8 +394,8 @@ def evaluate_insertion_episode(
     solref_tc: float = 0.0012,
     narrow_y_mm: float = 0.0,
     delay_ms: float = 40.0,
-    servo_tau_s: float = 0.0,
-    ft_rate_hz: float = 0.0,
+    servo_tau_s: float = 0.22,
+    ft_rate_hz: float = 50.0,
     noise_f_n: float = 0.25,
     noise_m_nm: float = 0.015,
     fast_train_mode: bool = False,
@@ -406,13 +408,33 @@ def evaluate_insertion_episode(
         _apply_dr_in_place(cell, floor_dz_mm=floor_dz_mm, slot_mu=slot_mu, solref_timeconst=solref_tc, narrow_y_mm=narrow_y_mm)
     cell.reset()
 
+    # Anchor baseline B 100% to 2026-12-28 real 4/4 SEATED common.yaml (bench -0.75 mm Y bias zeroed in sim
+    # so symmetric DR never bakes an asymmetric Y offset into the learned policy, while preserving 11-pt dx/tilt!).
+    params = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=False, use_spline=True)
+    if servo_tau_s > 0.05:
+        params.straighten_duration_s = max(params.straighten_duration_s, 5.0)
+    if params_override:
+        for k, v in params_override.items():
+            if hasattr(params, k):
+                setattr(params, k, v)
+
     s_pos_true = cell.slot_origin_xyz.copy()
     s_rot_true = R.from_quat(cell.slot_origin_xyzw).as_matrix()
     dR = R.from_euler("zyx", [dyaw_deg, dpitch_deg, droll_deg], degrees=True).as_matrix()
     s_pos_est = s_pos_true + s_rot_true @ np.array([dx_mm / 1000.0, dy_mm / 1000.0, 0.0])
     s_rot_est = s_rot_true @ dR
 
-    setup = cell.setup_grasped_at_pre_insert(slot_pos_est=s_pos_est, slot_rot_est=s_rot_est, entry_tilt_deg=-10.0)
+    entry_dx_m = (
+        float(params.nominal_spline_knots[0][1]) / 1000.0
+        if params.nominal_spline_knots
+        else None
+    )
+    setup = cell.setup_grasped_at_pre_insert(
+        slot_pos_est=s_pos_est,
+        slot_rot_est=s_rot_est,
+        entry_tilt_deg=params.entry_tilt_deg,
+        entry_dx_m=entry_dx_m,
+    )
     ctrl_dt = 0.02
     substeps = int(round(ctrl_dt / cell.dt))
     lat_steps = max(0, int(round((delay_ms / 1000.0) / ctrl_dt)))
@@ -429,14 +451,6 @@ def evaluate_insertion_episode(
     policy = PassiveMLPAdmittancePolicy(weights) if (use_policy and weights is not None) else None
     if policy is not None:
         policy.reset()
-
-    params = PivotAdmittanceParams(k_lat_zero=False)
-    if servo_tau_s > 0.05:
-        params.straighten_duration_s = max(params.straighten_duration_s, 5.0)
-    if params_override:
-        for k, v in params_override.items():
-            if hasattr(params, k):
-                setattr(params, k, v)
     ctrl = PivotAdmittanceController(
         slot_origin_pos=setup["slot_pos_est"],
         slot_origin_rot=setup["slot_rot_est"],
@@ -463,12 +477,17 @@ def evaluate_insertion_episode(
     held_raw_w = cell.read_kwr75_raw()
     steps = 0
     action_hist = []
-    # Allow longer sim budget when realistic servo lag + RIM_SEARCH + bottom leveling slows tracking
-    max_sim_s = (48.0 if fast_train_mode else 58.0) + (28.0 if servo_tau_s > 0.05 else 0.0)
+    # Accommodate 2026-12-28 real-verified cadence (12/16/2.5 mm/s + 11.5 s straighten + 220 ms servo lag -> ~55-82 s)
+    max_sim_s = (92.0 if fast_train_mode else 104.0) if servo_tau_s > 0.05 else (70.0 if fast_train_mode else 85.0)
     max_steps = int(round(max_sim_s / ctrl_dt))
 
     for step_i in range(max_steps):
         steps = step_i + 1
+        # Early-stall exit during training if jammed near slot mouth > 42 s without entering (cuts straggler time 2x)
+        if fast_train_mode and (steps * ctrl_dt > 42.0) and (ctrl.depth_m < 0.050):
+            aborted = True
+            abort_reason = "mouth_stall_timeout"
+            break
         R_ft = cell.get_ft_site_rot()
         if zoh_period_s > 0.0:
             zoh_accum_s += ctrl_dt
@@ -557,7 +576,7 @@ def evaluate_insertion_episode(
             aborted = True
             abort_reason = "non_finite_admittance_target"
             break
-        ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, mode="sim_relaxed", max_iter=25)
+        ik = solve_site_ik(cell.model, out.target_tcp_pos, out.target_tcp_rot, q_init=q_cur, mode="sim_relaxed", max_iter=(16 if fast_train_mode else 25))
         if ik.success:
             if servo_tau_s > 1e-4:
                 # Realistic first-order Elite CS625 joint servo tracking lag (50% speed slider tau ~ 0.18-0.28 s)
@@ -619,7 +638,7 @@ def evaluate_insertion_episode(
     # Wide 400-pt success spread (+260 / -140) guarantees speed NEVER overrides seating reliability,
     # while -1.80*sim_s - 2.00*slow_excess + -12*mz_flips eliminates v5's +80% crawl & Mz ping-pong!
     m_raw_excess = max(0.0, peak_m_raw - 15.0)
-    slow_budget_s = 25.0 if servo_tau_s <= 0.05 else 42.0
+    slow_budget_s = 72.0 if servo_tau_s > 0.05 else 48.0
     slow_excess_s = max(0.0, sim_s - slow_budget_s)
     reward = (
         (260.0 if success else -140.0)
@@ -633,7 +652,7 @@ def evaluate_insertion_episode(
         - 4.50 * min(m_raw_excess, 20.0)
         - 10.0 * min(mean_deep_roll_err_deg, 4.0)
         - 12.0 * min(end_roll_err_deg, 4.0)
-        - 1.80 * sim_s
+        - 1.00 * sim_s
         - 2.00 * min(slow_excess_s, 30.0)
         - 8.0 * min(bot_err_mm, 15.0)
         - 15.0 * min(tilt_deg, 8.0)
@@ -697,8 +716,8 @@ def _eval_candidate_batch(args) -> tuple[int, float, float, float]:
             solref_tc=sc["solref_tc"],
             narrow_y_mm=sc.get("narrow_y_mm", 0.0),
             delay_ms=sc["delay_ms"],
-            servo_tau_s=sc.get("servo_tau_s", 0.0),
-            ft_rate_hz=sc.get("ft_rate_hz", 0.0),
+            servo_tau_s=sc.get("servo_tau_s", 0.22),
+            ft_rate_hz=sc.get("ft_rate_hz", 50.0),
             fast_train_mode=fast_train,
             params_override=sc.get("params_override"),
         )
@@ -724,8 +743,8 @@ def _eval_single_star(args) -> dict[str, Any]:
         solref_tc=sc["solref_tc"],
         narrow_y_mm=sc.get("narrow_y_mm", 0.0),
         delay_ms=sc["delay_ms"],
-        servo_tau_s=sc.get("servo_tau_s", 0.0),
-        ft_rate_hz=sc.get("ft_rate_hz", 0.0),
+        servo_tau_s=sc.get("servo_tau_s", 0.22),
+        ft_rate_hz=sc.get("ft_rate_hz", 50.0),
         fast_train_mode=False,
         params_override=sc.get("params_override"),
     )
@@ -750,8 +769,8 @@ def _eval_b_params_batch(args) -> tuple[int, float, float, float, float, int]:
             solref_tc=sc["solref_tc"],
             narrow_y_mm=sc.get("narrow_y_mm", 0.0),
             delay_ms=sc["delay_ms"],
-            servo_tau_s=sc.get("servo_tau_s", 0.0),
-            ft_rate_hz=sc.get("ft_rate_hz", 0.0),
+            servo_tau_s=sc.get("servo_tau_s", 0.22),
+            ft_rate_hz=sc.get("ft_rate_hz", 50.0),
             fast_train_mode=True,
             params_override=p_override,
         )
@@ -773,7 +792,7 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
         mode = bi % 5
         if not phase2:
             if mode == 0:
-                # Stage 1 moderate top-rim hit + roll skew
+                # Stage 1 moderate top-rim hit + roll skew (100% real 220 ms servo lag enforced)
                 sign_y = 1.0 if (bi % 2 == 0) else -1.0
                 dx = float(rng.uniform(-3.0, 3.0))
                 dy = float(sign_y * rng.uniform(4.2, 6.2))
@@ -783,9 +802,9 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 fdz = float(rng.uniform(-2.5, 2.5))
                 mu = float(rng.uniform(0.11, 0.22))
                 solref = 0.0012
-                delay = 40.0
-                tau_s = float(rng.choice([0.0, 0.20]))
-                ft_hz = float(rng.choice([0.0, 50.0]))
+                delay = float(rng.choice([40.0, 60.0]))
+                tau_s = float(rng.uniform(0.18, 0.26))
+                ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
             elif mode == 1:
                 # Stage 1 real lag + roll leveling
                 dx = float(rng.uniform(-3.5, 3.5))
@@ -797,9 +816,10 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 mu = float(rng.uniform(0.12, 0.24))
                 solref = float(rng.uniform(0.0010, 0.0016))
                 delay = float(rng.choice([40.0, 60.0]))
-                tau_s = float(rng.uniform(0.18, 0.25))
+                tau_s = float(rng.uniform(0.18, 0.26))
                 ft_hz = float(rng.choice([32.0, 50.0, 80.0]))
             else:
+                # Stage 1 nominal/floor DR (100% real 220 ms servo lag, zero 0-ms paths)
                 dx = float(rng.uniform(-2.8, 2.8))
                 dy = float(rng.uniform(-3.0, 3.0))
                 dyaw = float(rng.uniform(-0.9, 0.9))
@@ -808,9 +828,9 @@ def _sample_curriculum_batch(rng: np.random.Generator, batch_size: int, gen: int
                 fdz = float(rng.uniform(-3.5, 3.5))
                 mu = float(rng.uniform(0.10, 0.24))
                 solref = float(rng.uniform(0.0010, 0.0018))
-                delay = float(rng.choice([20.0, 40.0, 40.0, 60.0]))
-                tau_s = float(rng.choice([0.0, 0.18, 0.22]))
-                ft_hz = float(rng.choice([0.0, 50.0, 80.0]))
+                delay = float(rng.choice([40.0, 40.0, 60.0]))
+                tau_s = float(rng.uniform(0.18, 0.28))
+                ft_hz = float(rng.choice([32.0, 50.0, 80.0, 100.0]))
         else:
             if mode == 0:
                 # Coupled extreme top-rim collision (dy +-5.0..8.0 mm) + extreme roll skew (+-1.5..2.5 deg) + real lag
@@ -914,7 +934,7 @@ def build_heldout_suites(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
-    """Strictly disjoint held-out paired CRN suites (Standard, OOD Floor, Wide Calib, Real-Lag, Rim+Roll)."""
+    """Strictly disjoint held-out paired CRN suites — ALL 6 enforce realistic 220 ms servo lag (0 zero-lag suites)."""
     rng_std = np.random.default_rng(20261220)
     std_suite = [
         {
@@ -928,8 +948,8 @@ def build_heldout_suites(
             "slot_mu": 0.12,
             "solref_tc": 0.0012,
             "delay_ms": 40.0,
-            "servo_tau_s": 0.0,
-            "ft_rate_hz": 0.0,
+            "servo_tau_s": 0.22,
+            "ft_rate_hz": 50.0,
         }
         for i in range(eval_trials)
     ]
@@ -947,8 +967,8 @@ def build_heldout_suites(
             "slot_mu": 0.26,
             "solref_tc": 0.0012,
             "delay_ms": 60.0,
-            "servo_tau_s": 0.0,
-            "ft_rate_hz": 0.0,
+            "servo_tau_s": 0.22,
+            "ft_rate_hz": 50.0,
         }
         for i in range(eval_trials)
     ]
@@ -966,8 +986,8 @@ def build_heldout_suites(
             "slot_mu": 0.16,
             "solref_tc": 0.0012,
             "delay_ms": 40.0,
-            "servo_tau_s": 0.0,
-            "ft_rate_hz": 0.0,
+            "servo_tau_s": 0.22,
+            "ft_rate_hz": 50.0,
         }
         for i in range(eval_trials)
     ]
@@ -1335,12 +1355,15 @@ def train_and_evaluate(
         rim_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_no_rim_ov}) for sc in rim_roll_suite]))
         rim_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in rim_roll_suite]))
         rim_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in rim_roll_suite]))
-        legacy_frozen_y_ov = {
-            "B_xyz": (820.0, 3200.0, 726.9),
+        legacy_soft_y_ov = {
+            "B_xyz": (820.0, 1400.0, 726.9),
+            "B_rx": 200.0,
+            "B_ry": 34.4,
+            "B_rz": 180.0,
             "in_slot_y_center_enabled": False,
             "straighten_y_center_enabled": False,
         }
-        ecc_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_frozen_y_ov}) for sc in ecc_y_suite]))
+        ecc_legacy_b = list(pool.map(_eval_single_star, [(None, False, {**sc, "params_override": legacy_soft_y_ov}) for sc in ecc_y_suite]))
         ecc_fixed = list(pool.map(_eval_single_star, [(None, False, sc) for sc in ecc_y_suite]))
         ecc_rl = list(pool.map(_eval_single_star, [(best_w, True, sc) for sc in ecc_y_suite]))
 
@@ -1450,7 +1473,7 @@ def train_and_evaluate(
             "trials_C_RL": rim_rl,
         },
         "eccentric_y_binding_n30": {
-            "legacy_B_frozen_Y_By3200": agg_ecc_legacy,
+            "legacy_B_soft_By1400": agg_ecc_legacy,
             "fixed_B": agg_ecc_fixed,
             "passive_mlp_C_RL": agg_ecc_rl,
             "trials_legacy_B": ecc_legacy_b,
@@ -1545,10 +1568,10 @@ def optimize_baseline_b(workers: int = 24, generations: int = 16, pop_size: int 
          "droll_deg": dr, "floor_dz_mm": fz, "slot_mu": mu, "solref_tc": 0.0012,
          "delay_ms": dly, "servo_tau_s": tau, "ft_rate_hz": hz}
         for i, (dx, dy, dyaw, dp, dr, fz, mu, dly, tau, hz) in enumerate([
-            (2.2, -2.0, 0.7, -0.7, 0.0, 0.0, 0.12, 40.0, 0.0, 0.0),
-            (-2.4, 2.2, -0.8, 0.8, 0.0, 3.5, 0.24, 60.0, 0.0, 0.0),
-            (4.8, -2.5, 1.0, -2.2, 0.4, -2.0, 0.16, 40.0, 0.0, 0.0),
-            (-4.8, 2.8, -1.0, 2.2, -0.4, 2.0, 0.18, 40.0, 0.0, 0.0),
+            (2.2, -2.0, 0.7, -0.7, 0.0, 0.0, 0.12, 40.0, 0.22, 50.0),
+            (-2.4, 2.2, -0.8, 0.8, 0.0, 3.5, 0.24, 60.0, 0.22, 50.0),
+            (4.8, -2.5, 1.0, -2.2, 0.4, -2.0, 0.16, 40.0, 0.22, 50.0),
+            (-4.8, 2.8, -1.0, 2.2, -0.4, 2.0, 0.18, 40.0, 0.22, 50.0),
             (3.0, -2.4, 1.1, -1.1, 0.55, 0.0, 0.20, 60.0, 0.25, 32.0),
             (-3.2, 2.4, -1.1, 1.1, -0.55, 3.0, 0.22, 60.0, 0.25, 32.0),
             (3.8, 2.2, 1.1, -1.2, 0.60, -3.0, 0.24, 60.0, 0.26, 32.0),

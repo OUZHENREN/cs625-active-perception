@@ -358,16 +358,14 @@ class CS625MuJoCoCell:
         *,
         entry_tilt_deg: float = -10.0,
         extra_height_m: float = 0.015,
+        entry_dx_m: float | None = None,
     ) -> dict[str, Any]:
         """Deterministically spawn arm + expanded form-closure grasped workpiece right at slot entry."""
         s_pos = self.slot_origin_xyz if slot_pos_est is None else np.asarray(slot_pos_est, dtype=float)
         s_xyzw = self.slot_origin_xyzw if slot_rot_est is None else R.from_matrix(slot_rot_est).as_quat()
         chain = derive_live_insertion_chain(s_pos, s_xyzw, entry_tilt_deg=entry_tilt_deg, extra_height_m=extra_height_m)
 
-        # Compute exact start TCP pose at depth = 0 ALONG the true -10 deg inclined baseline axis!
-        # At bottom (depth = 444.6 mm), pivot sits at piv_bottom tilted -10 deg;
-        # backing up along the -10 deg axis shifts slot_X by -444.6*tan(10 deg) = -78.4 mm and slot_Z by +444.6 mm,
-        # matching common.yaml pre_insert -> insert -> straighten 1:1!
+        # Compute exact start TCP pose at depth = 0 ALONG the true inclined baseline / 11-pt spline start!
         str_pos, str_rot = chain["straighten"]
         T_str = np.eye(4)
         T_str[:3, :3] = str_rot
@@ -379,7 +377,11 @@ class CS625MuJoCoCell:
         T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
 
-        dx_inclined = -0.4446 * math.tan(math.radians(abs(entry_tilt_deg)))
+        dx_inclined = (
+            float(entry_dx_m)
+            if entry_dx_m is not None
+            else -0.4446 * math.tan(math.radians(abs(entry_tilt_deg)))
+        )
         T_start_base = T_str.copy()
         T_start_base[:3, 3] = str_pos + s_R @ np.array([dx_inclined, 0.0, 0.4446])
         R_tilt = np.eye(4)

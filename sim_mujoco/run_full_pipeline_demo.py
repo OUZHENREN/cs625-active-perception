@@ -483,7 +483,7 @@ def run_full_thesis_pipeline(
     slot_dyaw_deg: float = 0.4,
     transit_speed_rad_s: float = 0.20,
     controller_mode: str = "B",
-    real_lag_mirror: bool = False,
+    real_lag_mirror: bool = True,
     floor_dz_mm: float = 0.0,
     existing_cell: CS625MuJoCoCell | None = None,
     on_step: Callable[[CS625MuJoCoCell, dict[str, Any]], None] | None = None,
@@ -710,15 +710,20 @@ def run_full_thesis_pipeline(
             s_rot_est = s_rot_true
         s_quat_est = R.from_matrix(s_rot_est).as_quat()
 
-        chain = derive_live_insertion_chain(s_pos_est, s_quat_est, entry_tilt_deg=-10.0)
+        adm_params = PivotAdmittanceParams.from_common_yaml(include_bench_y_bias=False, use_spline=True)
+        chain = derive_live_insertion_chain(s_pos_est, s_quat_est, entry_tilt_deg=adm_params.entry_tilt_deg)
         str_pos, str_rot = chain["straighten"]
         piv_mm = common.get("workpiece_pivot_in_tcp_mm", [-15.5, 0.0, 276.0])
         T_tcp_piv = np.eye(4); T_tcp_piv[:3, 3] = [v / 1000.0 for v in piv_mm]
         T_piv_tcp = np.linalg.inv(T_tcp_piv)
         T_base = np.eye(4); T_base[:3, :3] = str_rot
-        dx_incl = -0.4446 * math.tan(math.radians(10.0))
+        dx_incl = (
+            float(adm_params.nominal_spline_knots[0][1]) / 1000.0
+            if adm_params.nominal_spline_knots
+            else -0.4446 * math.tan(math.radians(abs(adm_params.entry_tilt_deg)))
+        )
         T_base[:3, 3] = str_pos + s_rot_est @ np.array([dx_incl, 0.0, 0.4446])
-        R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", -10.0, degrees=True).as_matrix()
+        R_tilt = np.eye(4); R_tilt[:3, :3] = R.from_euler("y", adm_params.entry_tilt_deg, degrees=True).as_matrix()
         T_entry = T_base @ T_tcp_piv @ R_tilt @ T_piv_tcp
 
         via_pos = np.array([hc_via_xyz[0], hc_via_xyz[1], via_z], dtype=float)
@@ -753,9 +758,6 @@ def run_full_thesis_pipeline(
             else:
                 active_mode = "B"
 
-        adm_params = PivotAdmittanceParams(k_lat_zero=False)
-        if real_lag_mirror:
-            adm_params.straighten_duration_s = max(adm_params.straighten_duration_s, 5.0)
         ctrl = PivotAdmittanceController(
             slot_origin_pos=s_pos_est,
             slot_origin_rot=s_rot_est,
@@ -770,11 +772,11 @@ def run_full_thesis_pipeline(
         substeps = int(round(ctrl_dt / cell.dt))
         q_cur = cell.get_arm_joints()
         q_servo_state = q_cur.copy()
-        servo_tau_s = 0.25 if real_lag_mirror else 0.0
+        servo_tau_s = 0.22 if real_lag_mirror else 0.0
         ins_steps = 0
         peak_fz = 0.0
         last_out = None
-        max_ins_s = 70.0 if real_lag_mirror else 30.0
+        max_ins_s = 115.0 if real_lag_mirror else 90.0
         for step_idx in range(int(round(max_ins_s / ctrl_dt))):
             if stop_event is not None and stop_event.is_set():
                 return {"passed": False, "aborted": True, "reason": "stopped_by_user"}
