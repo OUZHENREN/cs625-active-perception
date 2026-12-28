@@ -476,3 +476,206 @@ def test_grasp_and_transit_query_corridor_ignores_bg_tinted_and_disabled():
 
     # Disabled via flag -> immediately 0.0 without touching ROS
     assert query_corridor_obstacle_z(_DummyNode(), enable_corridor_obstacle=False) == 0.0
+
+
+def test_validate_overhead_coarse_takeover_rejects_ghost_locks():
+    """Verify run_pick_and_place.validate_overhead_coarse_takeover rejects 2026-12-28 ghost locks."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    import run_pick_and_place as rpp
+
+    good_alert = {
+        "track_locked": True,
+        "arm_occl_hold": False,
+        "in_hand": False,
+        "silhouette_iou": 0.72,
+        "edge_residual_px": 1.8,
+    }
+    ok, msg = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], good_alert)
+    assert ok and msg == "ok"
+
+    # Rejects 2026-12-28 [223, 520] / [12, 478] mm ARM_OCCL ghost locks & out-of-table edges
+    ok1, r1 = rpp.validate_overhead_coarse_takeover([0.012, 0.478, 0.128], good_alert)
+    assert not ok1 and "out_of_wooden_table" in r1
+    ok2, r2 = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], {**good_alert, "arm_occl_hold": True})
+    assert not ok2 and "arm_occl_hold" in r2
+    ok3, r3 = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], {**good_alert, "silhouette_iou": 0.0})
+    assert not ok3 and "low_iou" in r3
+    ok4, r4 = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], {**good_alert, "track_locked": False})
+    assert not ok4 and "track_not_locked" in r4
+    ok5, r5 = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], {**good_alert, "in_hand": True})
+    assert not ok5 and "in_hand" in r5
+    ok6, r6 = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], None)
+    assert not ok6 and "missing_obstacle_alert" in r6
+
+
+@pytest.mark.skipif(
+    not (BIN.exists() and HOMOGRAPHY_YAML.exists() and BG_PNG.exists() and SLOT_SYNC_JPG.exists()),
+    reason="compiled overhead_usb_observer_node or calibration fixtures missing",
+)
+def test_compiled_overhead_node_red_cloth_separation_and_arm_occl_no_publish():
+    """Zero-mock compiled C++17 node verification of 2026-12-28 Module 2 fixes:
+    1. Bright red cloth painted right next to / touching the real aluminum workpiece is severed by
+       HSV metallic low-saturation filtering (S <= 95 + red fringe S <= 65) so the node locks (IoU >= 0.55);
+    2. While ARM_OCCL hold is active, /overhead_usb/workpiece_coarse_pose MUST NOT publish;
+    3. Sending 'workpiece_detached' unconditionally clears ARM_OCCL / stale lock even if carrying was False.
+    """
+    serve_script = textwrap.dedent(
+        """
+        import http.server, socketserver, sys, time, cv2
+        img = cv2.imread(sys.argv[1], cv2.IMREAD_COLOR)
+        assert img is not None, sys.argv[1]
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        jpg = bytes(buf)
+        port = int(sys.argv[2])
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: "
+                                         + str(len(jpg)).encode() + b"\\r\\n\\r\\n" + jpg + b"\\r\\n")
+                        self.wfile.flush()
+                        time.sleep(1.0 / 20.0)
+                except Exception:
+                    pass
+        class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+        S(("127.0.0.1", port), H).serve_forever()
+        """
+    )
+    driver_script = textwrap.dedent(
+        """
+        import json, math, sys, time
+        import rclpy
+        from rclpy.node import Node
+        from rclpy.qos import qos_profile_sensor_data
+        from geometry_msgs.msg import PoseStamped
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import String
+
+        out_json = sys.argv[1]
+        rclpy.init()
+        n = Node("mod2_ov_driver")
+        poses, alerts = [], []
+        n.create_subscription(PoseStamped, "/overhead_usb/workpiece_coarse_pose", lambda m: poses.append([m.pose.position.x, m.pose.position.y]), 10)
+        n.create_subscription(String, "/overhead_usb/obstacle_alert", lambda m: alerts.append(json.loads(m.data)), 10)
+        pub_js = n.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+        pub_ge = n.create_publisher(String, "/cs625/grasp_state_event", 10)
+        jnames = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
+
+        def pub_q_deg(q_deg):
+            m = JointState()
+            m.header.stamp = n.get_clock().now().to_msg()
+            m.name = jnames
+            m.position = [math.radians(v) for v in q_deg]
+            pub_js.publish(m)
+
+        # Phase 1: Wait for lock on workpiece WITH touching red cloth
+        t0 = time.monotonic()
+        locked_alert = None
+        while time.monotonic() - t0 < 3.0:
+            pub_q_deg([35.0, -55.0, -115.0, -70.0, 115.0, 75.0])
+            rclpy.spin_once(n, timeout_sec=0.05)
+            if alerts and alerts[-1].get("track_locked") and len(poses) >= 2:
+                locked_alert = alerts[-1]
+                break
+
+        # Phase 2: Move arm over table -> ARM_OCCL hold MUST suppress PoseStamped publication!
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < 0.45:
+            pub_q_deg([43.49, -123.33, -98.27, -48.29, 90.57, 55.27])
+            rclpy.spin_once(n, timeout_sec=0.05)
+        poses.clear()
+        alerts.clear()
+        t2 = time.monotonic()
+        while time.monotonic() - t2 < 1.0:
+            pub_q_deg([43.49, -123.33, -98.27, -48.29, 90.57, 55.27])
+            rclpy.spin_once(n, timeout_sec=0.05)
+        occl_pose_count = len(poses)
+        occl_any_hold = any(a.get("arm_occl_hold") for a in alerts)
+
+        # Phase 3: Send 'workpiece_detached' while carrying==False -> MUST unconditionally clear ARM_OCCL lock!
+        alerts.clear()
+        for _ in range(3):
+            pub_ge.publish(String(data="workpiece_detached"))
+            pub_q_deg([43.49, -123.33, -98.27, -48.29, 90.57, 55.27])
+            rclpy.spin_once(n, timeout_sec=0.05)
+        t3 = time.monotonic()
+        while time.monotonic() - t3 < 0.6:
+            pub_q_deg([43.49, -123.33, -98.27, -48.29, 90.57, 55.27])
+            rclpy.spin_once(n, timeout_sec=0.05)
+        cleared_after_detach = any((not a.get("arm_occl_hold") and not a.get("track_locked")) for a in alerts)
+
+        with open(out_json, "w", encoding="utf-8") as f:
+            json.dump({
+                "locked_alert": locked_alert,
+                "occl_any_hold": occl_any_hold,
+                "occl_pose_count": occl_pose_count,
+                "cleared_after_detach": cleared_after_detach,
+            }, f, indent=2)
+        n.destroy_node()
+        rclpy.shutdown()
+        """
+    )
+
+    with tempfile.TemporaryDirectory(prefix="cs625_mod2_") as td:
+        td_p = pathlib.Path(td)
+        serve_py = td_p / "serve.py"
+        driver_py = td_p / "driver.py"
+        serve_py.write_text(serve_script, encoding="utf-8")
+        driver_py.write_text(driver_script, encoding="utf-8")
+
+        # Paint a vivid dark-red cloth blob directly touching the top-left edge of the aluminum workpiece
+        # (workpiece sits around u=[649..807], v=[125..220] in SLOT_SYNC_JPG)
+        cloth_img = cv2.imread(str(SLOT_SYNC_JPG), cv2.IMREAD_COLOR)
+        assert cloth_img is not None
+        cv2.rectangle(cloth_img, (540, 45), (760, 124), (18, 12, 145), -1)  # deep maroon red cloth touching top edge
+        cloth_jpg = td_p / "wp_with_red_cloth.jpg"
+        cv2.imwrite(str(cloth_jpg), cloth_img)
+
+        port = _free_port()
+        out_json = td_p / "out_mod2.json"
+        sp = subprocess.Popen(
+            [sys.executable, str(serve_py), str(cloth_jpg), str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        time.sleep(0.25)
+        np_proc = subprocess.Popen(
+            [
+                str(BIN), "--ros-args",
+                "-p", f"stream_url:=http://127.0.0.1:{port}/stream.mjpg",
+                "-p", f"homography_yaml:={HOMOGRAPHY_YAML}",
+                "-p", f"background_image_path:={BG_PNG}",
+                "-p", f"runtime_background_path:={td_p / 'rt_unused.png'}",
+                "-p", "placement_mode:=upright",
+                "-p", "fps:=30.0",
+                "-p", "image_pub_fps:=10.0",
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            time.sleep(0.45)
+            done = subprocess.run([sys.executable, str(driver_py), str(out_json)], capture_output=True, text=True, timeout=15)
+            assert done.returncode == 0, f"{done.stdout}\n{done.stderr}"
+        finally:
+            for p in (np_proc, sp):
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                    p.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                        p.wait(timeout=1.0)
+                    except Exception:
+                        pass
+
+        res = json.loads(out_json.read_text(encoding="utf-8"))
+        assert res["locked_alert"] is not None, f"Failed to lock workpiece with touching red cloth: {res}"
+        assert res["locked_alert"]["silhouette_iou"] >= 0.55, res
+        assert res["occl_any_hold"] is True, res
+        assert res["occl_pose_count"] == 0, f"ARM_OCCL must NEVER publish PoseStamped: {res}"
+        assert res["cleared_after_detach"] is True, f"workpiece_detached must unconditionally clear ARM_OCCL: {res}"

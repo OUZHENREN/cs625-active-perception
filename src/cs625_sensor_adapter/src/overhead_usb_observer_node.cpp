@@ -603,6 +603,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
               ev.find("release") != std::string::npos ||
               ev.find("detached") != std::string::npos) {
             carrying_.store(false);
+            // Unconditionally clear any stale ARM_OCCL / tabletop lock on release/detach (even if prev_carrying_ was false)
+            reset_tracker_req_.store(true);
           } else if (ev.find("workpiece_attached") != std::string::npos ||
                      ev.find("carrying:true") != std::string::npos ||
                      ev.find("grasp_confirmed") != std::string::npos ||
@@ -614,6 +616,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         "/cs625/carrying_state", 10,
         [this](const std_msgs::msg::Bool::SharedPtr msg) {
           carrying_.store(msg->data);
+          if (!msg->data) {
+            reset_tracker_req_.store(true);
+          }
         });
 
     const auto period = std::chrono::duration<double>(1.0 / std::min(fps_, 30.0));
@@ -1307,8 +1312,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     if (!has_extrinsics_ || (!table_poly_uv_.empty() && poly_img_cols_ == cols && poly_img_rows_ == rows)) return;
     poly_img_cols_ = cols;
     poly_img_rows_ = rows;
-    // 1. Wooden workpiece table right 3/4 active volume, excluding rear maroon curtain & metal disc (Y >= 1.25 m)
-    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.41, 1.24, table_z_, table_z_ + 0.46, cols, rows);
+    // 1. Wooden workpiece table right 3/4 active volume, excluding rear maroon curtain (Y >= 1.22 m)
+    //    and front counterweight/base-table lip (Y < 0.46 m)
+    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.46, 1.22, table_z_, table_z_ + 0.46, cols, rows);
     // 2. Slot table tight surface footprint (keeps chairs/floor out of white-balance ROI)
     slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.05, cols, rows);
     // 3. Robot base table rear silver+blue counterweight exclusion zone (measured top rim reaches Y=0.487 m at Z=0.085 m)
@@ -1452,20 +1458,22 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     bool arm_occl_hold = last_arm_occl_hold_;
     double arm_occl_ratio = last_arm_occl_ratio_;
     const bool carrying_now = carrying_.load();
-    if (prev_carrying_ && !carrying_now) {
-      // Carrying falling edge (workpiece released/detached): immediately clear latched IN-HAND FK
-      // and stale tabletop lock so tabletop 6-DOF detector cleanly reacquires the placed workpiece.
+    const bool force_reset = reset_tracker_req_.exchange(false);
+    if ((prev_carrying_ && !carrying_now) || (force_reset && !carrying_now)) {
+      // Carrying falling edge or explicit release/detach event: unconditionally clear latched IN-HAND FK,
+      // ARM_OCCL hold, and stale tabletop lock so the detector cleanly reacquires the placed workpiece.
       last_in_hand_mode_ = false;
       last_in_hand_edge_px_ = 25.0;
       last_arm_occl_hold_ = false;
       last_arm_occl_ratio_ = 0.0;
+      arm_occl_active_ = false;
       track_locked_ = false;
       lost_lock_frames_ = 0;
       cand_confirm_count_ = 0;
       last_wp_iou_ = 0.0;
       last_edge_px_ = 25.0;
       last_locked_wp_hull_.clear();
-      RCLCPP_INFO(get_logger(), "Carrying falling edge (true->false): cleared IN-HAND FK & reset tabletop tracker");
+      RCLCPP_INFO(get_logger(), "Tracker reset (release/detach/carrying=false): cleared IN-HAND FK, ARM_OCCL & stale lock");
     }
     prev_carrying_ = carrying_now;
     bool in_hand_mode = carrying_now ? last_in_hand_mode_ : false;
@@ -1567,6 +1575,9 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         double bg_cast_ratio = 1.0;
         const cv::Mat bg_norm = wb_neutralize(bg_bgr_, &bg_cast_ratio);
         bg_tinted = (bg_cast_ratio > 1.80);
+        double cur_cast_ratio = 1.0;
+        const cv::Mat cur_wb_check = wb_neutralize(bgr_blur, &cur_cast_ratio);
+        (void)cur_wb_check;
 
         cv::Mat combined_diff;
         if (bg_tinted) {
@@ -1624,21 +1635,46 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         maybe_reload_slot_latest_json();
 
         // 1. Multi-mode 6-DOF workpiece tracking FIRST (restricted strictly to projected wooden table right-3/4,
-        //    excluding counterweight & robot arm; scores top-3 contours instead of blindly trusting max area!)
-        cv::Mat wp_mask = cv::Mat::zeros(fg.size(), CV_8U);
+        //    excluding counterweight & robot arm; scores top-5 contours instead of blindly trusting max area!).
+        //    2026-12-28 Anti-clutter metallic low-saturation filter (applied ONLY to wp_mask, never corridor):
+        //    Rejects vivid colored clutter of ANY hue (HSV S > 95) plus red/magenta fabric shadow fringes
+        //    (S > 65 & H in [0..14] U [162..180]), while preserving raw silver Al (S~13-39), dark anodized
+        //    6061-T6 (S<45), and warm overhead-lamp specular reflections on Al (H~18-35, S<=95).
+        cv::Mat wp_fg;
+        cv::threshold(combined_diff, wp_fg, eff_thresh, 255, cv::THRESH_BINARY);
+        if (cur_cast_ratio <= 1.60) {
+          cv::Mat hsv_cur, hsv_ch[3], low_sat_mask, red_h_lo, red_h_hi, red_hue, red_sat, red_clutter, not_red;
+          cv::cvtColor(bgr_blur, hsv_cur, cv::COLOR_BGR2HSV);
+          cv::split(hsv_cur, hsv_ch);
+          cv::compare(hsv_ch[1], cv::Scalar(95), low_sat_mask, cv::CMP_LE);
+          cv::compare(hsv_ch[0], cv::Scalar(14), red_h_lo, cv::CMP_LE);
+          cv::compare(hsv_ch[0], cv::Scalar(162), red_h_hi, cv::CMP_GE);
+          cv::bitwise_or(red_h_lo, red_h_hi, red_hue);
+          cv::compare(hsv_ch[1], cv::Scalar(65), red_sat, cv::CMP_GT);
+          cv::bitwise_and(red_hue, red_sat, red_clutter);
+          cv::bitwise_not(red_clutter, not_red);
+          cv::bitwise_and(low_sat_mask, not_red, low_sat_mask);
+          cv::bitwise_and(wp_fg, low_sat_mask, wp_fg);
+        }
+        cv::Mat k_wp_open = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
+        cv::Mat k_wp_close = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(11, 11));
+        cv::morphologyEx(wp_fg, wp_fg, cv::MORPH_OPEN, k_wp_open);
+        cv::morphologyEx(wp_fg, wp_fg, cv::MORPH_CLOSE, k_wp_close);
+
+        cv::Mat wp_mask = cv::Mat::zeros(wp_fg.size(), CV_8U);
         if (has_extrinsics_ && table_poly_uv_.size() >= 3) {
-          cv::Mat poly_mask = cv::Mat::zeros(fg.size(), CV_8U);
+          cv::Mat poly_mask = cv::Mat::zeros(wp_fg.size(), CV_8U);
           cv::fillConvexPoly(poly_mask, table_poly_uv_, cv::Scalar(255));
           if (counterweight_poly_uv_.size() >= 3) {
             cv::fillConvexPoly(poly_mask, counterweight_poly_uv_, cv::Scalar(0));
           }
-          cv::bitwise_and(fg, poly_mask, wp_mask);
+          cv::bitwise_and(wp_fg, poly_mask, wp_mask);
         } else {
-          const int wx = std::clamp(static_cast<int>(workpiece_roi_norm_[0] * fg.cols), 0, fg.cols - 1);
-          const int wy = std::clamp(static_cast<int>(workpiece_roi_norm_[1] * fg.rows), 0, fg.rows - 1);
-          const int ww = std::clamp(static_cast<int>(workpiece_roi_norm_[2] * fg.cols), 1, fg.cols - wx);
-          const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * fg.rows), 1, fg.rows - wy);
-          fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
+          const int wx = std::clamp(static_cast<int>(workpiece_roi_norm_[0] * wp_fg.cols), 0, wp_fg.cols - 1);
+          const int wy = std::clamp(static_cast<int>(workpiece_roi_norm_[1] * wp_fg.rows), 0, wp_fg.rows - 1);
+          const int ww = std::clamp(static_cast<int>(workpiece_roi_norm_[2] * wp_fg.cols), 1, wp_fg.cols - wx);
+          const int wh = std::clamp(static_cast<int>(workpiece_roi_norm_[3] * wp_fg.rows), 1, wp_fg.rows - wy);
+          wp_fg(cv::Rect(wx, wy, ww, wh)).copyTo(wp_mask(cv::Rect(wx, wy, ww, wh)));
         }
         cv::Mat arm_mask;
         cv::Vec3d tcp_world(0.0, 0.0, 0.0);
@@ -1680,16 +1716,38 @@ class OverheadUsbObserverNode : public rclcpp::Node {
             }
             const bool tcp_over_wooden_table = (tcp_world[1] > 0.45 && tcp_world[2] < 0.70);
             if (arm_occl_ratio >= 0.12 || tcp_over_wooden_table) {
-              arm_occl_hold = true;
-              lost_lock_frames_ = 0;
-              ok_3d = true;
-              box_uv = last_locked_box_uv_;
-              locked_wp_hull = last_locked_wp_hull_;
-              active_mode = modes_[static_cast<size_t>(track_mode_idx_)].name;
-              last_wp_iou = last_wp_iou_;
-              last_edge_px = last_edge_px_;
-              publish_coarse_6dof(modes_[static_cast<size_t>(track_mode_idx_)], track_x_, track_y_, track_yaw_, track_tilt_);
+              if (!arm_occl_active_) {
+                arm_occl_start_tp_ = tp_now;
+                arm_occl_active_ = true;
+              }
+              const double occl_sec = std::chrono::duration<double>(tp_now - arm_occl_start_tp_).count();
+              if (occl_sec >= 8.0) {
+                // Expire stale ARM_OCCL freeze after 8.0 s so a moved/removed workpiece never stays ghost-locked!
+                arm_occl_hold = false;
+                arm_occl_active_ = false;
+                track_locked_ = false;
+                lost_lock_frames_ = 0;
+                cand_confirm_count_ = 0;
+                last_wp_iou_ = 0.0;
+                last_edge_px_ = 25.0;
+                last_locked_wp_hull_.clear();
+                RCLCPP_INFO(get_logger(), "ARM_OCCL hold expired after %.1f s -> cleared stale lock for fresh search", occl_sec);
+              } else {
+                // Visual HUD hold ONLY: NEVER publish /overhead_usb/workpiece_coarse_pose while occluded!
+                arm_occl_hold = true;
+                lost_lock_frames_ = 0;
+                ok_3d = true;
+                box_uv = last_locked_box_uv_;
+                locked_wp_hull = last_locked_wp_hull_;
+                active_mode = modes_[static_cast<size_t>(track_mode_idx_)].name;
+                last_wp_iou = last_wp_iou_;
+                last_edge_px = last_edge_px_;
+              }
+            } else {
+              arm_occl_active_ = false;
             }
+          } else {
+            arm_occl_active_ = false;
           }
 
           if (!arm_occl_hold) {
@@ -1723,7 +1781,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
               const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
                                                        mode_idx, est_x, est_y, est_yaw, est_tilt,
                                                        c_iou, c_edge, c_uv, /*commit_lock=*/false);
-              if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.42 && est_y <= 1.16) {
+              if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.54 && est_y <= 1.16) {
                 const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
                 if (sc > best_cand_score) {
                   best_cand_score = sc;
@@ -2027,7 +2085,10 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   std::atomic<bool> stop_capture_{false};
   std::atomic<bool> enable_corridor_obstacle_{true};
   std::atomic<bool> carrying_{false};
+  std::atomic<bool> reset_tracker_req_{false};
   bool prev_carrying_ = false;
+  bool arm_occl_active_ = false;
+  std::chrono::steady_clock::time_point arm_occl_start_tp_{};
   std::atomic<double> cap_ema_fps_{30.0};
   std::mutex frame_mtx_;
   cv::Mat latest_raw_frame_;

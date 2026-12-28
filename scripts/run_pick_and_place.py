@@ -3724,6 +3724,38 @@ def _annotate_measurement_attempts(command: str, history: list[dict],
     return True
 
 
+def validate_overhead_coarse_takeover(
+    pose_xyz_m: np.ndarray | list[float] | tuple[float, float, float],
+    alert: dict | None,
+) -> tuple[bool, str]:
+    """Validate overhead USB 6-DOF coarse pose + obstacle_alert before taking over workpiece_coarse_efficient.
+
+    Rejects stale ARM_OCCL ghost locks (2026-12-28 [223,520] / [12,478] mm incidents), in-hand FK
+    projections, unlocked/low-IoU frames, high edge residuals, and out-of-wooden-table coordinates.
+    """
+    try:
+        x, y = float(pose_xyz_m[0]), float(pose_xyz_m[1])
+    except Exception:  # noqa: BLE001
+        return False, "invalid_pose_xyz"
+    if not (-0.35 <= x <= 1.38 and 0.52 <= y <= 1.22):
+        return False, f"out_of_wooden_table(x={x*1000:.0f}mm,y={y*1000:.0f}mm)"
+    if not isinstance(alert, dict) or not alert:
+        return False, "missing_obstacle_alert"
+    if alert.get("arm_occl_hold", False):
+        return False, "arm_occl_hold_active"
+    if alert.get("in_hand", False):
+        return False, "in_hand_fk_active"
+    if alert.get("track_locked") is not True:
+        return False, "track_not_locked"
+    iou = float(alert.get("silhouette_iou") or 0.0)
+    if iou < 0.45:
+        return False, f"low_iou({iou:.2f}<0.45)"
+    edge_px = float(alert.get("edge_residual_px") if alert.get("edge_residual_px") is not None else 99.0)
+    if edge_px > 5.5:
+        return False, f"high_edge_residual({edge_px:.1f}px>5.5)"
+    return True, "ok"
+
+
 def classify_failure_mode(detail: str) -> str:
     """Normalize gate/safety/planning failure strings for offline failure Pareto."""
     text = str(detail or "").strip()
@@ -5467,7 +5499,7 @@ def main() -> int:
                 step(name, ok, f"NBV {target} (C++17 主动6DOF+平滑)｜{sel['detail']}｜{detail(goal, points)}")
             elif kind == "observe":
                 waypoint = name.split(":", 1)[1]
-                # 顶置 60 fps USB 粗定位自动接管：发布者在线且新鲜时直接写入全 6-DOF workpiece_coarse.json
+                # 顶置 60 fps USB 粗定位自动接管：联合校验 PoseStamped + obstacle_alert，拒绝 ARM_OCCL / 低 IoU / 越界残留假锁
                 if (waypoint == "workpiece_coarse_efficient" and not plan_only
                         and cfg.world == "real"
                         and node.count_publishers("/overhead_usb/workpiece_coarse_pose") > 0):
@@ -5475,23 +5507,40 @@ def main() -> int:
                     ov_sub = node.create_subscription(
                         PoseStamped, "/overhead_usb/workpiece_coarse_pose",
                         lambda m: ov_got.__setitem__("m", m), 10)
-                    t_ov = time.time() + 0.5
-                    while "m" not in ov_got and time.time() < t_ov:
+                    ov_alert_sub = node.create_subscription(
+                        String, "/overhead_usb/obstacle_alert",
+                        lambda m: ov_got.__setitem__("alert_raw", m.data), 10)
+                    # 2.5 s 稳态接管窗：已锁件时 <0.1 s 立即通过，重启节点后给足 3 帧锁件时间避免误退回腕部双拍
+                    t_ov = time.time() + 2.5
+                    ov_alert: dict = {}
+                    while time.time() < t_ov:
                         rclpy.spin_once(node, timeout_sec=0.05)
+                        if "alert_raw" in ov_got:
+                            try:
+                                ov_alert = json.loads(ov_got["alert_raw"])
+                            except Exception:  # noqa: BLE001
+                                ov_alert = {}
+                        if ("m" in ov_got and ov_alert
+                                and ov_alert.get("track_locked") is True
+                                and not ov_alert.get("arm_occl_hold", False)
+                                and not ov_alert.get("in_hand", False)):
+                            break
                     node.destroy_subscription(ov_sub)
+                    node.destroy_subscription(ov_alert_sub)
                     if "m" in ov_got:
                         pm = ov_got["m"].pose
                         ov_q_raw = [float(pm.orientation.x), float(pm.orientation.y),
                                     float(pm.orientation.z), float(pm.orientation.w)]
                         ov_c_m = np.array([float(pm.position.x), float(pm.position.y), float(pm.position.z)], dtype=float)
+                        ov_valid, ov_reject_reason = validate_overhead_coarse_takeover(ov_c_m, ov_alert or None)
                         import perception_6dof as _p6
                         from pipeline.perception_nbv import convert_overhead_pose_to_cad_template
                         T_ov, ov_t_cad, ov_q_cad = convert_overhead_pose_to_cad_template(ov_c_m, ov_q_raw)
                         ov_mode = _p6.classify_placement_mode(T_ov)
                         ov_c_mm = [round(float(v) * 1000.0, 1) for v in ov_c_m]
-                        if not (-0.35 <= float(ov_c_m[0]) <= 1.45 and 0.35 <= float(ov_c_m[1]) <= 1.50):
+                        if not ov_valid:
                             node.get_logger().warn(
-                                f"[{name}] 顶置 USB 报出坐标 {ov_c_mm} mm 不在工件桌范围（可能尚未录空桌背景），回退腕部 fast_6dof 粗测"
+                                f"[{name}] 拒绝顶置 USB 粗定位 ({ov_reject_reason}, centre={ov_c_mm} mm)，安全回退腕部 fast_6dof 粗测"
                             )
                         else:
                             ov_out = REPO / "runtime" / "measurements" / "workpiece_coarse.json"
@@ -5500,6 +5549,8 @@ def main() -> int:
                                 "source": "overhead_usb_60fps",
                                 "placement_mode": ov_mode,
                                 "timestamp": time.time(),
+                                "silhouette_iou": ov_alert.get("silhouette_iou"),
+                                "edge_residual_px": ov_alert.get("edge_residual_px"),
                                 "pose_base_centre_mm": ov_c_mm,
                                 "pose_base_template": {
                                     "translation": ov_t_cad,
@@ -5517,8 +5568,19 @@ def main() -> int:
                                 }],
                             }
                             ov_out.write_text(json.dumps(ov_payload, indent=2), encoding="utf-8")
-                            step(name, True, f"已由顶置 60fps USB 相机全 6-DOF 接管 ({ov_mode}, centre={ov_c_mm} mm)")
+                            step(
+                                name,
+                                True,
+                                f"已由顶置 60fps USB 相机全 6-DOF 接管 ({ov_mode}, centre={ov_c_mm} mm, "
+                                f"IoU={float(ov_alert.get('silhouette_iou') or 0.0):.2f}, "
+                                f"Edge={float(ov_alert.get('edge_residual_px') or 0.0):.1f}px)",
+                            )
                             continue
+                    elif ov_alert:
+                        node.get_logger().warn(
+                            f"[{name}] 顶置 USB 2.5s 内未获有效锁件 (locked={ov_alert.get('track_locked')}, "
+                            f"arm_occl={ov_alert.get('arm_occl_hold')}, IoU={ov_alert.get('silhouette_iou')})，回退腕部粗测"
+                        )
                 pose = (cfg.observe or {}).get(waypoint)
                 if not pose:
                     step(name, False, f"OBSERVE_POSE_MISSING ({waypoint})")
