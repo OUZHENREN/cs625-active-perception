@@ -41,7 +41,7 @@ Speed, joint travel, workspace bounds, collision validity, and force/effort guar
 
 ## 3. Project Goal, Environment Entry & Architecture
 
-- **Thesis**: **《面向遮挡光学元件精密装配的可达观测规划与视触柔顺控制研究》**
+- **Thesis**: **《遮挡环境下光机模块主动视觉定位与柔顺装配研究》**
 - **Baseline**: WSL2 Ubuntu 24.04 · ROS 2 Jazzy · MoveIt 2 Jazzy · C++17 (`g++ 13.3`, `Eigen 3.4`) · Python 3 · MuJoCo 4.1.0 (`mujoco.studio`) · Gazebo Harmonic (legacy/ROS check).
 - **Mandatory environment entry** (fixed chain, never reorder or mix ROS distros):
   ```bash
