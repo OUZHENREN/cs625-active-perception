@@ -21,7 +21,7 @@ def _load_module():
 
 
 def test_max_effort_defaults_follow_the_payload_profile():
-    """负载工况分档：空载 25 / 带件 45（带件由 35 上调为 **2026-12-18 所有者临时放宽**）。
+    """负载工况分档：空载 30（2026-12-29 所有者批准，消除 R=1.08–1.15 m 远伸展 25.1 误停） / 带件 45。
 
     显式 ``--max-effort`` 仍然优先；这里只钉住"不给值时落在安全区间"这一条。
     """
@@ -31,13 +31,11 @@ def test_max_effort_defaults_follow_the_payload_profile():
     mod = _load_module()
     for profile in ("empty", "workpiece"):
         cap = mod.effort_absolute_cap(profile)
-        # 上限放到 45：带件抬升实测 Σ|effort| 已达 35.0+，35 会当场取消轨迹；
-        # 机器人自身保护在 46，45 只留 1 N·m 余量（所有者 2026-12-18 明确要求）。
         assert 20.0 <= cap <= 45.0, (
             f"{profile} 工况默认阈值 {cap} 超出 20–45 区间：太低会误停，"
             "高于 45 就逼近机器人自身的 46 N·m 保护"
         )
-    assert mod.effort_absolute_cap("empty") == 25.0
+    assert mod.effort_absolute_cap("empty") == 30.0
     assert mod.effort_absolute_cap("workpiece") == 45.0
 
 

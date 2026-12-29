@@ -136,6 +136,23 @@ def load_loaded_accel_limit_rad_s2(path: pathlib.Path = COMMON_YAML) -> float:
         return 0.20
 
 
+def load_effort_limits(path: pathlib.Path = COMMON_YAML) -> tuple[float, float]:
+    """Return authoritative (empty_effort_cap, workpiece_effort_cap) from common.yaml.
+
+    Single source of truth shared by execute_assembly_chunks.py and start_real_stack.sh -> C++17 executor.
+    """
+    sec = load_safety_limits(path)
+    try:
+        empty_cap = max(15.0, min(35.0, float(sec.get("effort_cap_empty_nm", 30.0))))
+    except Exception:
+        empty_cap = 30.0
+    try:
+        loaded_cap = max(30.0, min(46.0, float(sec.get("effort_cap_workpiece_nm", 45.0))))
+    except Exception:
+        loaded_cap = 45.0
+    return empty_cap, loaded_cap
+
+
 def load_high_corridor_config(path: pathlib.Path = COMMON_YAML) -> dict[str, Any]:
     """Single authoritative high-corridor carrying parameters shared by real & MuJoCo."""
     sec = load_safety_limits(path)

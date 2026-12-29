@@ -192,8 +192,12 @@ int main(int argc, char** argv) {
     CS625_REQUIRE(!lim.check_ft_hard_guard(delta_m_w, &base_w, true, &reason));
     std::array<double, 6> eff_ok{2.0, 8.0, 5.0, 4.5, 2.0, 1.0};
     std::array<double, 6> eff_j4{2.0, 8.0, 5.0, 11.2, 2.0, 1.0};
+    std::array<double, 6> eff_empty_far_ok{1.0, 15.5, 8.0, 1.5, 0.5, 0.5};    // sum=27.0 <= 30.0 empty cap
+    std::array<double, 6> eff_empty_over{2.0, 16.5, 9.0, 2.0, 1.0, 0.5};      // sum=31.0 > 30.0 empty cap
     CS625_REQUIRE(lim.check_wrist_effort(eff_ok, true, &reason));
     CS625_REQUIRE(!lim.check_wrist_effort(eff_j4, true, &reason));
+    CS625_REQUIRE(lim.check_wrist_effort(eff_empty_far_ok, false, &reason));
+    CS625_REQUIRE(!lim.check_wrist_effort(eff_empty_over, false, &reason));
   }
 
   // 4e. Layered safety limits + <3 us Eigen FK tool0/camera/motor-guard self-collision & table sweep

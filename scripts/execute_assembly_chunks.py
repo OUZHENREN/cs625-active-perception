@@ -256,13 +256,23 @@ def force_violation(baseline: list[float], samples: list[list[float]],
     return None
 
 
-# 绝对力矩上限按负载工况分档（所有者 2026-12-15 批准 C 方案）：
-#   空载 25 N·m（原口径）；带件 35 N·m
-#   带件值 2026-12-15 由 30 提高到 35（所有者批准，永久）：16.26 kg 带件静态 Σ|effort|≈23.6，
-#   抬升 10 mm 时冲到 30.3 → 30 档会直接取消轨迹；机器人自身保护在 46。
-# 2026-12-18 所有者决定：带件档临时放宽到 45 N·m（机器人自身保护 46），
-# 起因：真机 lift 实测 Σ|effort| 达 35.0+，35 会当场取消轨迹。
-EFFORT_ABS_LIMIT_NM = {"empty": 25.0, "workpiece": 45.0}
+# 绝对力矩上限按负载工况分档（单一权威来源：config/tasks/common.yaml:safety_limits）：
+#   空载 30 N·m（2026-12-29 所有者批准由 25 上调：远伸展 R=1.08–1.15 m 静态 Σ|effort|≈19.0，
+#   0.05 rad/s 准静态向上回撤物理上需 25.1–25.2；KWR75 六维力与 J4<=10.5 保护不变）；
+#   带件 45 N·m（2026-12-18 所有者批准；机器人自身保护 46）。
+def _load_effort_abs_limit_nm() -> dict[str, float]:
+    try:
+        _scripts_dir = str(pathlib.Path(__file__).resolve().parent)
+        if _scripts_dir not in sys.path:
+            sys.path.insert(0, _scripts_dir)
+        from safety_limits import load_effort_limits
+        empty_cap, loaded_cap = load_effort_limits()
+        return {"empty": float(empty_cap), "workpiece": float(loaded_cap)}
+    except Exception:  # noqa: BLE001
+        return {"empty": 30.0, "workpiece": 45.0}
+
+
+EFFORT_ABS_LIMIT_NM = _load_effort_abs_limit_nm()
 
 
 def detect_payload_profile() -> str:
@@ -667,11 +677,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-effort", type=float, default=None,
         help="力矩看门狗：6 轴 |effort| 之和超过该值并连续确认即取消轨迹。"
-             "不给时按 --payload-profile 取 25（空载）/ 35（带件）；"
-             "显式给值则以显式值为准（正常换位约 10–20，2026-12-01 卡死时为 46）")
+             "不给时按 --payload-profile 读取 common.yaml（空载 30 / 带件 45）；"
+             "显式给值则以显式值为准（正常换位约 10–25，2026-12-01 卡死时为 46）")
     parser.add_argument(
         "--payload-profile", default=None, choices=["empty", "workpiece"],
-        help="负载工况：决定绝对力矩上限（empty=25 N·m，workpiece=45 N·m）。"
+        help="负载工况：决定绝对力矩上限（读取 common.yaml：empty=30 N·m，workpiece=45 N·m）。"
              "不给时按控制器实际 payload 自动判定（≥10 kg 视为带件）")
     parser.add_argument("--force-guard-n", type=float, default=0.0,
                         help="六维力接触卫士：|ΔF|（相对动作前基线）超过该值并连续确认即取消轨迹。"

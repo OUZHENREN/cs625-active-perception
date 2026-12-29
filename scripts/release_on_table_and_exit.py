@@ -12,9 +12,9 @@
      （6.409 kg）并摘除 MoveIt 附着工件；
   4. 严格 L 型逆退出（杜绝刮擦左扶手，复盘 2026-12-26 16:15 人工退把教训）：
        - 段 1：沿当前姿态 `+tool_X` 水平慢退 `+8.5 mm`（从 `+1.5 mm` 退回 `+10.0 mm` 电机护罩清空线，
-               `0.03 rad/s`，空载 `25 N·m` + KWR75 接触护卫）；
-       - 段 2：纯竖直向上抬升 `+260 mm` 彻底脱出扶手（`0.06 rad/s`，空载 `25 N·m` + KWR75 护卫）；
-       - 段 3：关节空间平稳返回 `standby_dual_table` 双桌日常基准位（`0.15 rad/s`，空载 `25 N·m`）。
+               `0.03 rad/s`，空载 `30 N·m` + KWR75 接触护卫）；
+       - 段 2：纯竖直向上抬升 `+260 mm` 彻底脱出扶手（`0.06 rad/s`，空载 `30 N·m` + KWR75 护卫）；
+       - 段 3：关节空间平稳返回 `standby_dual_table` 双桌日常基准位（`0.15 rad/s`，空载 `30 N·m`）。
 """
 
 from __future__ import annotations
@@ -592,7 +592,9 @@ def execute_on_table_release_and_exit(
         junction_blend_radii=[0.0, 0.04],
         contact_guard=False,
         skip_collision_check=False,
-        max_accel_rad_s2=0.30,
+        # Far outreach over wooden table (R≈1.08 m) has ~18.7–19.0 N·m static sum|effort|;
+        # keep exit accel <= 0.15 rad/s² so Seg2→Seg3 J2 upward pull stays well below 30.0 N·m guard.
+        max_accel_rad_s2=0.15,
         launch_hold_sec=0.3,
         node=node,
     )

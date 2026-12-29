@@ -882,7 +882,9 @@ safety_limits:
   max_joint_accel_rad_s2: 0.35
   loaded_max_joint_accel_rad_s2: 0.12
   max_joint_delta_rad: 0.44
-  effort_cap_empty_nm: 25.0
+  # 2026-12-29 所有者批准：空载 6.41 kg 末端在 R=1.08–1.15 m 远伸展静态 Σ|effort|≈19.0、0.05 rad/s 准静态向上回撤达 25.1–25.2；
+  # 由 25.0 调至 30.0（Python 与 C++17 执行器统一读取此处），同时保留 125 Hz KWR75 六维力、J4<=10.5 与带件 45.0 不变
+  effort_cap_empty_nm: 30.0
   effort_cap_workpiece_nm: 45.0
   efficiency_step_speed_tiers_rad_s: [0.20, 0.35, 0.50, 0.70]
   # 2026-12-25 晚间事故根治：仿真与真机唯一权威高走廊搬运参数（465 mm 工件底端全程严格高于 450 mm 插槽顶沿）

@@ -455,6 +455,7 @@ if [ -f runtime/persistent_executor.pid ] && kill -0 "$(cat runtime/persistent_e
   EXEC_STATE="已在运行(pid $(cat runtime/persistent_executor.pid))"
 elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent_planner_executor ]; then
   mkdir -p runtime/logs
+  read -r EFF_EMPTY EFF_LOADED < <(python3 -c "import sys; sys.path.insert(0, 'scripts'); from safety_limits import load_effort_limits; a, b = load_effort_limits(); print(f'{a:.1f} {b:.1f}')" 2>/dev/null || echo "30.0 45.0")
   setsid nohup ros2 run cs625_motion_adapter cs625_persistent_planner_executor --ros-args \
     -p execute:=true \
     -p action_name:=/arm_controller/follow_joint_trajectory \
@@ -462,12 +463,14 @@ elif [ -x install/cs625_motion_adapter/lib/cs625_motion_adapter/cs625_persistent
     -p max_joint_accel_rad_s2:=0.35 \
     -p launch_hold_sec:=1.0 \
     -p warm_launch_hold_sec:=0.5 \
+    -p total_effort_empty_limit:="${EFF_EMPTY}" \
+    -p total_effort_loaded_limit:="${EFF_LOADED}" \
     < /dev/null > runtime/logs/persistent_executor.log 2>&1 &
   echo $! > runtime/persistent_executor.pid
   sleep 2
   if kill -0 "$(cat runtime/persistent_executor.pid)" 2>/dev/null; then
     EXEC_STATE="OK(pid $(cat runtime/persistent_executor.pid))"
-    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，vmax=0.30空载/0.20带件 / accel=0.35 / launch_hold=1.0→0.5s / 125 Hz 看门狗）"
+    echo "[开工] 常驻 C++17 平滑执行器：已启动（pid $(cat runtime/persistent_executor.pid)，vmax=0.30空载/0.20带件 / accel=0.35 / launch_hold=1.0→0.5s / eff=${EFF_EMPTY}/${EFF_LOADED} / 125 Hz 看门狗）"
   else
     EXEC_STATE="启动失败"
     echo "[开工] 常驻 C++17 平滑执行器启动失败，见 runtime/logs/persistent_executor.log"

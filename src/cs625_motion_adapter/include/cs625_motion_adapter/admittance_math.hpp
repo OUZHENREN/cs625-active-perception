@@ -66,8 +66,9 @@ struct RealSafetyLimits {
   double delta_moment_guard_nm = 10.0;     // independent 125 Hz incremental moment cutoff (contact phases)
   double delta_force_guard_n = 38.0;       // independent 125 Hz incremental force cutoff (contact phases)
   // Real Elite CS625 /joint_states.effort scale is motor current (J4 saturates ~12.7 A), not 100 N·m:
+  // Authoritative defaults mirror config/tasks/common.yaml:safety_limits (overridden via ROS params at launch).
   double wrist_effort_abs_limit = 10.5;
-  double total_effort_empty_limit = 25.0;
+  double total_effort_empty_limit = 30.0;
   double total_effort_loaded_limit = 45.0;
 
   bool check_ft_hard_guard(const Vec6& raw_wrench,

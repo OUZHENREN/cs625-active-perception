@@ -298,6 +298,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     declare_parameter<double>("delta_moment_guard_nm", 10.0);
     declare_parameter<double>("delta_force_guard_n", 38.0);
     declare_parameter<double>("wrist_effort_abs_limit", 10.5);
+    declare_parameter<double>("total_effort_empty_limit", limits_.total_effort_empty_limit);
+    declare_parameter<double>("total_effort_loaded_limit", limits_.total_effort_loaded_limit);
 
     execute_ = get_parameter("execute").as_bool();
     allow_flip_ = get_parameter("allow_flip").as_bool();
@@ -313,6 +315,10 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     limits_.delta_moment_guard_nm = get_parameter("delta_moment_guard_nm").as_double();
     limits_.delta_force_guard_n = get_parameter("delta_force_guard_n").as_double();
     limits_.wrist_effort_abs_limit = get_parameter("wrist_effort_abs_limit").as_double();
+    limits_.total_effort_empty_limit =
+        std::clamp(get_parameter("total_effort_empty_limit").as_double(), 15.0, 35.0);
+    limits_.total_effort_loaded_limit =
+        std::clamp(get_parameter("total_effort_loaded_limit").as_double(), 30.0, 46.0);
 
     js_sub_ = create_subscription<sensor_msgs::msg::JointState>(
         "/joint_states", rclcpp::SensorDataQoS(),
@@ -398,11 +404,12 @@ class PersistentPlannerExecutor : public rclcpp::Node {
 
     RCLCPP_INFO(
         get_logger(),
-        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, accel=%.2f, launch_hold=%.2f/%.2fs, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f)",
+        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, accel=%.2f, launch_hold=%.2f/%.2fs, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f, eff=%.1f/%.1f)",
         action_name_.c_str(), max_speed_, limits_.default_joint_accel_rad_s2, launch_hold_sec_, warm_launch_hold_sec_,
         execute_ ? "true" : "false",
         limits_.abs_moment_hard_nm, limits_.delta_moment_guard_nm,
-        limits_.delta_force_guard_n, limits_.wrist_effort_abs_limit);
+        limits_.delta_force_guard_n, limits_.wrist_effort_abs_limit,
+        limits_.total_effort_empty_limit, limits_.total_effort_loaded_limit);
   }
 
   ~PersistentPlannerExecutor() override {
