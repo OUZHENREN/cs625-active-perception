@@ -24,5 +24,5 @@
 1. **事故闭环**：查明真因后在真机手册追加下一编号条目并更新索引表，同时记入当天工作日志。
 2. **变更同步**：常量、安全限位、恢复步骤变化时，代码、单测、手册与 `agent_memory.md` 在同一提交里同步更新。
 3. **归档审批**：把计划、日志、评审或设计文档移入 `docs/archive/` 或替代旧版，须列出源路径、目标路径、理由与影响范围并取得所有者明确同意。
-4. **日志镜像**：保存工作日志后同轮执行 `scripts/sync_worklog.sh docs/worklogs/<YYYY-MM>/<file>.md`，失败必须如实报告。
+4. **日志镜像与置顶星标分级**：保存工作日志后同轮执行 `scripts/sync_worklog.sh docs/worklogs/<YYYY-MM>/<file>.md [--stars 0|1|2|3]`（失败必报）；Obsidian 镜像统一按重要度前置星标（`⭐⭐⭐YYYY-MM-DD_中文标题.md` 里程碑 / `⭐⭐` 关键突破 / `⭐` 重要排障或标定 / 无星 普通日常），星标一律置于日期最前面方便分类速筛，仓内仍保持 ASCII 文件名。
 5. **分支与提交**：唯一活跃分支为 `main`，直接提交并经 `.git/hooks/pre-commit`（`scripts/pre_commit_check.sh`）校验；`teaching-rvs-mode` 只读保留不再提交。

@@ -1,6 +1,6 @@
 # CS625 视触融合精密装配 — 文档导航
 
-> 更新：**2026-12-28**（真机 4/4 连续落座基线入库、顶置/腕部双视觉升级、全 220 ms 伺服滞后 `C_RL` 重训与力控 RL 说明文档收口）。本页是**唯一入口**，其余文档按「现行有效 / 历史只读归档」分区，旧文档一律保留在 `docs/archive/` 不再维护。
+> 更新：**2026-12-29**（里程碑收口：新版 220 ms 伺服滞后 `C_RL` 连续真机 `SEATED` `61.3–63.3 s`、全链路提效稳态 ~`127 s`、单进程无缝退槽回桌与空载 `30.0 N·m` 单源统一，同步落地大论文 V4 规范细纲与新脱敏双夹具重构蓝图）。本页是**唯一入口**，其余文档按「现行有效 / 历史只读归档」分区，旧文档一律保留在 `docs/archive/` 不再维护。
 
 ---
 
@@ -9,8 +9,8 @@
 ```text
 硬件：Elite CS625 真机（J4 抱闸已修复）+ 图漾 PS800-E1 + KWR75D 六维力（12-26 零漂重校 0.947 N RMS）+ 2026-12-05 外撑夹爪 + 顶置 60 fps USB 全局相机（系统任务免 UAC 断电）
 主线：效率模式（run_task.py --mode efficient + run_pick_and_place.py + load_efficient.yaml）+ MuJoCo 4.1 统一仿真（sim_mujoco/）+ C++17 实时执行/感知核 + 统一 Web 控制台（cs625_hmi/ :7800）
-里程碑：已完成真机跨 52 cm 摆位 4/4 连续平稳 `SEATED`（12-28，`peak_mraw=12.59–13.18 N·m`，123.8 s）、C++17 联合 RGB-D 6-DOF 精定与顶置抗红布粘连加固、全 220 ms 伺服滞后 24 核 `C_RL` 重训（173/180 = 96.1%，6 组全降 8.6%–12.8%，详述见 reference/milestones.md M2 与 reference/force_control_and_rl_training_guide.md）
-停用归档：示教模式（scripts/teaching/*）、历史旧 UI（docs/archive/2026-12-20-legacy-uis/）、7 份旧计划/V2 大纲（docs/archive/2026-12-27-superseded-plans/）
+里程碑：12-28 跨 52 cm 摆位 4/4 `SEATED` + 全 220 ms 滞后 24 核 `C_RL` 重训（6 组配对 178/180 = 98.9%）；12-29 真机 `C_RL` 连续 `SEATED`（`61.30 s`，较 `B` 快 15.2%）、全链路提效稳态 ~127 s（现拍 2 组插槽 `14.3 s`、`pre_grasp 15.15 s`）、单进程无缝【一键退槽回桌撤爪】+ MoveIt 场景清零 + 空载力矩上限 `30.0 N·m` Python/C++17 单源收口（748+ 离线与真编译回归全绿）
+停用归档：示教模式（scripts/teaching/*）、旧开环 unload 真机入口（已硬拦截）、历史旧 UI（docs/archive/2026-12-20-legacy-uis/）、7 份旧计划/V2 大纲（docs/archive/2026-12-27-superseded-plans/）
 ```
 
 ---
@@ -19,8 +19,10 @@
 
 | 文档 | 用途 |
 |---|---|
-| [`plans/2026-12-28_PLAN_WEEKLY_EXPERIMENTS_PATENTS_AND_SCENE.md`](plans/2026-12-28_PLAN_WEEKLY_EXPERIMENTS_PATENTS_AND_SCENE.md) | **下周逐日硬排期与 12-20～27 里程碑总结（本周必看）**：周二前稳定插装 → 周三真机数据采集 → 周四发白清顺老师 2 篇专利交底书 → 周六前新工装 SW 建模与校核 |
-| [`plans/2026-12-25_PLAN_THESIS_V3.md`](plans/2026-12-25_PLAN_THESIS_V3.md) | **大论文 V3 总计划与六章逻辑框架（现行权威）**：取代已归档 V2 大纲；含学术规范术语、资产台账与两批实验排期 |
+| [`plans/2026-12-29_PLAN_THESIS_V4_BLUEPRINT_AND_FIGURES.md`](plans/2026-12-29_PLAN_THESIS_V4_BLUEPRINT_AND_FIGURES.md) | **大论文 V4 终版六章蓝图、规范术语与图表清册（现行最高权威）**：逐字锚定 93 篇 Zotero 硕博库、与杨非凡师兄论文差异矩阵、三层虚实实验方案与 46 图/14 表排布标准 |
+| [`plans/2026-12-29_PLAN_SCENE_REFACTOR_TWO_FIXTURES_AND_LIGHT_BOX.md`](plans/2026-12-29_PLAN_SCENE_REFACTOR_TWO_FIXTURES_AND_LIGHT_BOX.md) | **新脱敏场景重构与双夹具初设蓝图（本周 SW 建模与加工依据）**：方案 A（绕 Y 轴分度侧插，含 `480–520 mm` IK 抬高纠偏）与方案 B（445 mm 竖立书架侧插）MuJoCo 全行程可达验证、暗色 4040 工件台、2–2.5 kg 轻壳体极简 BOM |
+| [`plans/2026-12-28_PLAN_WEEKLY_EXPERIMENTS_PATENTS_AND_SCENE.md`](plans/2026-12-28_PLAN_WEEKLY_EXPERIMENTS_PATENTS_AND_SCENE.md) | **本周逐日硬排期（12-28～01-03）**：半天旧台 15 次重载基线 → 周四发白清顺老师 2 篇专利交底书 → 周六前新工装 SW 建模校核（1 月 6 日前发 CNC） |
+| [`plans/2026-12-25_PLAN_THESIS_V3.md`](plans/2026-12-25_PLAN_THESIS_V3.md) | 大论文 V3 前序总计划与资产盘点（细节以 V4 终版蓝图为准） |
 | [`plans/2026-12-25_PLAN_CAREER_ROADMAP.md`](plans/2026-12-25_PLAN_CAREER_ROADMAP.md) | **场景结构重构、灵巧手接力、求职定位与寒假 8 周基础补课路线** |
 | [`plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md`](plans/2026-12-20_PLAN_MASTER_REFACTOR_MUJOCO_CPP_HMI.md) | **六阶段架构总重构蓝图（12-20～27 主体落地）** |
 | [`plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md`](plans/2026-12-20_SPEC_UNIFIED_MUJOCO_SIM_AND_REAL_TRANSFER.md) | **统一 MuJoCo 仿真与真机迁移规格** |
@@ -85,6 +87,6 @@ python3 -m cs625_hmi.server --source ros2 --port 7800
 # 提交前四步全量自检（pyflakes + pytest + check_docs + contract_checks）
 bash scripts/pre_commit_check.sh
 
-# 工作日志同步至 Obsidian（写完同轮必跑）
-scripts/sync_worklog.sh docs/worklogs/2026-12/<file>.md
+# 工作日志同步至 Obsidian（支持置顶星标 --stars 0|1|2|3，写完同轮必跑）
+scripts/sync_worklog.sh docs/worklogs/2026-12/<file>.md --stars 3
 ```

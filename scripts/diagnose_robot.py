@@ -62,14 +62,13 @@ def fmt(value: float, digits: int = 4) -> str:
 
 def _rclpy():
     try:
-        import rclpy  # noqa: F401
+        import rclpy
         from rclpy.node import Node  # noqa: F401
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(
             "ROS 2 Python 不可用：先执行 source scripts/source_dev_env.sh --full"
             f"（{type(exc).__name__}: {exc}）"
         )
-    import rclpy
     return rclpy
 
 

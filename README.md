@@ -1,6 +1,6 @@
 # CS625 主动感知与精密装配
 
-> 课题：**面向遮挡光学元件精密装配的可达观测规划与视触柔顺控制研究**（2026-12-27 里程碑整理）
+> 课题：**面向遮挡光学元件精密装配的可达观测规划与视触柔顺控制研究**（2026-12-29 里程碑：全链路提效 + 220 ms 滞后 `C_RL` 实机落座 + 单进程无缝退槽闭环）
 >
 > 状态表、开工清单、文档导航、VS Code 任务表的**唯一权威入口是 [`docs/README.md`](docs/README.md)**。
 > 本文件只保留课题定位、三分钟上手与安全红线摘要，权威数值以 `config/tasks/common.yaml`、`docs/agent_memory.md` 与 `docs/README.md` 为准。
@@ -23,7 +23,7 @@ python3 scripts/todo_week.py --show         # 当前周待办（唯一入口 doc
 1. 安全限位由单一真相源 config/tasks/common.yaml:safety_limits 代码强制：
    装入空载 0.30 / 带件硬锁 0.20 rad/s（柔顺加速度 0.12 rad/s²），取出全段 0.20 rad/s；
    J1 [-110°,+150°]、J2 [-135°,+15°]、J3 [-160°,-45°]、J4/J6 ±160°、J5 ±120°(带载)/±150°(空载观测)，
-   三重自碰撞间隙 ≥20 mm，物理防掉件硬锁与 45 N·m 带件力矩看门狗不可绕过。
+   三重自碰撞间隙 ≥20 mm，物理防掉件硬锁与空载 30 / 带件 45 N·m 力矩看门狗不可绕过（Python/C++17 统一读取 common.yaml）。
 2. 动臂前四项体检全真：safety_mode=1、robot_mode=7、arm_controller active、control_health 全 True。
 3. 真机动作一律后台执行；超过 1 分钟无反馈必须停机报告；手拖/中止后人工执行 rehang_after_manual.py。
 4. 不删历史：旧代码/文档/实验数据只读归档于 docs/archive/；归档与替代须经所有者同意。

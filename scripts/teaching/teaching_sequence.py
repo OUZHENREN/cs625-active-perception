@@ -629,7 +629,7 @@ def current_tcp(timeout: float = 8.0):
 def _plan_and_execute(xyz, quat, label: str, velocity: float,
                       time_scale: float, goal_tol: float) -> bool:
     """Small plan+execute used by the lift-first guard."""
-    plan = pathlib.Path("/tmp/teach_lift_first.json")
+    plan = Path("/tmp/teach_lift_first.json")
     code, text = run([sys.executable, "-u", str(PLAN),
                       *[f"{v:.6f}" for v in (*xyz, *quat)],
                       "--velocity", str(velocity), "--goal-tol", str(goal_tol),
@@ -1469,7 +1469,7 @@ def main() -> int:
                 if code != 0:
                     print("   no adoptable stance found; stopping")
                     return 2
-                substitute = json.loads(pathlib.Path("/tmp/teach_substitute_view.json").read_text())
+                substitute = json.loads(Path("/tmp/teach_substitute_view.json").read_text())
                 if not move("observe", substitute["xyz"], substitute["quat"],
                             "workpiece_fine(substitute)"):
                     return 2

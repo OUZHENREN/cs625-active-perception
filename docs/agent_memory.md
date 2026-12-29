@@ -1,6 +1,6 @@
 # Agent Memory（精简权威版：每次开工必读的现行唯一口径 + 硬规则）
 
-> 最后更新：**2026-12-29**（2026-12-28/29 真机实测新版 220 ms `C_RL` 完整 `SEATED` `63.31 s / 30.72 N / -0.91°`、`BOTTOM_CONTACT` 单边让位与 `50 N`、顶置后区 ROI+可达半径 `R≤1.42 m`+干净空桌底图、MoveIt 场景同步清理与 `"workpiece"` 卸载、单进程无缝退槽回桌与全流程去子进程提效；2026-10-21 ～ 2026-12-26 历史条目存档于 `docs/agent_memory_history.md`）。
+> 最后更新：**2026-12-29**（里程碑收口：新版 220 ms `C_RL` 连续真机 `SEATED` `61.30–63.31 s`、全链路提效稳态 ~`127 s`、单进程无缝退槽回桌与 MoveIt `"workpiece"` 卸载清零、空载力矩上限 `30.0 N·m` Python/C++17 单源收口、置顶星标日志制度落地；2026-10-21 ～ 12-26 历史条目存档于 `docs/agent_memory_history.md`）。
 
 ---
 
@@ -11,7 +11,7 @@
 - **现场与离线分级隔离**：真机现场用独立短对话聚焦执行、观数、止损与记录；单文件孤立小修（单个阈值、提示文案、局部止损）可现场改完最小验收后继续；跨多文件状态、安全区间、运动/力控核心或 URDF/SRDF 改动必须停机回离线主对话分片回归。
 - **反自证 Mock 集成验收与同类排查**：改动轨迹导出、执行器 JSON、安全包络、防呆/恢复逻辑或跨进程接口，必须喂给真实消费端、编译后 C++17 节点与 MuJoCo 闭环测试（配合 `pyflakes` 静态检查），查出一处缺陷必须横向扫清全部同类分支。
 - **真机节奏与等待上限**：一次调用干一件事；真机运动后台执行、下发即报、完成即报数字；任何真机动作超过 1 分钟无反馈必须停机报告；不自动重挂 `external_control`（手拖/中止后人工执行 `scripts/rehang_after_manual.py --apply --accept-drift`）；动臂前核查 WSL 时钟无倒退（`dmesg | grep -c "Time jumped backwards"`）。
-- **日期、待办与台账**：跨零点（00:00–06:00）工作归开始那天；唯一待办在 `docs/TODO.md`（不同步 Obsidian）；唯一口径冲突台账在 `docs/QUESTIONS.md`；工作日志在 `docs/worklogs/YYYY-MM/` 并经 `scripts/sync_worklog.sh` 镜像至 Obsidian。
+- **日期、待办与台账**：跨零点（00:00–06:00）工作归开始那天；唯一待办在 `docs/TODO.md`（不同步 Obsidian）；唯一口径冲突台账在 `docs/QUESTIONS.md`；工作日志在 `docs/worklogs/YYYY-MM/` 并经 `scripts/sync_worklog.sh [--stars 0|1|2|3]` 以置顶星标（`⭐⭐⭐YYYY-MM-DD_标题.md`）镜像至 Obsidian。
 
 ---
 
@@ -36,11 +36,11 @@
    - 非白名单近件默认 `MAX_JOINT_SPEED_RAD_S = 0.10` rad/s；单段行程保护 `MAX_JOINT_DELTA_RAD = 0.44` rad（25°，白名单自由空间换位除外，大幅改构型需打印 6 轴角并获同意）；速度滑块默认 `DEFAULT_FRACTION = 1.00`（100%，`--time-scale` 不再叠加速度）。
    - **2026-12-27 现行分级速度**：装入空载安全换位与高空预抓默认 `HARD_MAX_JOINT_SPEED_RAD_S = 0.30` rad/s（`17.2 °/s`）；带件搬运硬锁 **`≤ 0.20 rad/s`** 且平滑加速度 **`≤ 0.12 rad/s²`**（消除发飘微振）；取出任务全段降档 **`≤ 0.20 rad/s`**；手动低速调试档（`0.05/0.10/0.15`）全阶段服从。
    - **低空防侧扫**：工件附近先竖直抬至 `SAFE_HEIGHT_Z = 0.53` m（`lift_before_lateral()`）或走高位走廊 `[0.76, 0.48, 0.90]` m；`< 200 mm` 近件禁用关节空间直插。
-5. **物理防掉件与急停**：`scripts/pipeline/safety_guards.py` 在持件、`KWR75 > 110 N`、夹爪开度 `≥ 35 mm` 或臂动时一律拒闭爪/归零；释放 9.85 kg 工件须显式 `--allow-release` 走四重闭环校验；力矩上限空载 **25** / 带件 **45** N·m（连续 3 帧）；执行器触发 `EFFORT_DEAD` / `FIRST_POINT_FAR` / `DROP_DETECTED` 50 ms 零回摆锁停并写入 60 s 急停冷却（放回桌面落桌末段通过 `drop_guard_until_seg` 豁免正常卸重）。
+5. **物理防掉件与急停**：`scripts/pipeline/safety_guards.py` 在持件、`KWR75 > 110 N`、夹爪开度 `≥ 35 mm` 或臂动时一律拒闭爪/归零；释放 9.85 kg 工件须显式 `--allow-release` 走四重闭环校验；力矩上限空载 **30** / 带件 **45** N·m（`common.yaml` 单一来源，Python 与 C++17 同步读取，连续 3 帧）；执行器触发 `EFFORT_DEAD` / `FIRST_POINT_FAR` / `DROP_DETECTED` 50 ms 零回摆锁停并写入 60 s 急停冷却（放回桌面落桌末段通过 `drop_guard_until_seg` 豁免正常卸重）。
 
 ---
 
-## 三、物理真值与算法权威口径（2026-12-28 现行）
+## 三、物理真值与算法权威口径（2026-12-29 现行）
 
 | 项目 | 现行唯一权威值 | 权威源 |
 |---|---|---|
