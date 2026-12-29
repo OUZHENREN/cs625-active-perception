@@ -52,3 +52,27 @@ def test_coarse_stage_only_checks_fitness():
            "symmetry_check": {"valid": False}}
     assert measure.row_is_credible(row, coarse_stage=True) is True
     assert measure.row_is_credible({"pose_fitness": 0.5}, coarse_stage=True) is False
+
+
+def test_workpiece_wooden_table_fence_rejects_slot_table_false_match():
+    """2026-12-28 192034 regression: wrist workpiece coarse must reject matches on the metal slot table."""
+    slot_table_fp = {
+        "pose_fitness": 0.954,
+        "pose_valid": True,
+        "symmetry_check": {"valid": True, "handle_score": 0.85},
+        "pose_base": {"centre_mm": [1047.8, 207.7, -15.2]},
+    }
+    assert measure.row_is_credible(slot_table_fp, coarse_stage=True, preset="workpiece") is False
+    assert measure.row_is_credible(slot_table_fp, coarse_stage=False, preset="workpiece") is False
+    assert "木桌" in measure.row_degenerate_reason(slot_table_fp, preset="workpiece")
+    # Valid wooden-table workpiece passes
+    good_wp = {
+        "pose_fitness": 0.96,
+        "pose_valid": True,
+        "symmetry_check": {"valid": True, "handle_score": 0.85},
+        "pose_base": {"centre_mm": [182.2, 792.9, 137.9]},
+    }
+    assert measure.row_is_credible(good_wp, coarse_stage=True, preset="workpiece") is True
+    assert measure.row_is_credible(good_wp, coarse_stage=False, preset="workpiece") is True
+    # Slot preset at Y=207.7 mm is NOT restricted by wooden-table fence
+    assert measure.row_is_credible(slot_table_fp, coarse_stage=True, preset="slot") is True

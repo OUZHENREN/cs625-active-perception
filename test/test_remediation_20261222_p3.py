@@ -219,7 +219,7 @@ def test_module3_efficiency_and_ops_reliability():
     load_cfg = yaml.safe_load((REPO / "config" / "tasks" / "load_efficient.yaml").read_text(encoding="utf-8"))
     checks = load_cfg["observe_checks"]
     assert "--early-stop" in checks["workpiece_fine"]
-    assert "--early-stop" in checks["slot_fine"]
+    assert "--no-early-stop" in checks["slot_fine"]
     assert "--rolling-log" in checks["slot_fine"]
     assert float(load_cfg["phase_speeds"]["pre_grasp"]["velocity"]) >= 0.04
     assert float(load_cfg["phase_speeds"]["grasp"]["velocity"]) >= 0.03

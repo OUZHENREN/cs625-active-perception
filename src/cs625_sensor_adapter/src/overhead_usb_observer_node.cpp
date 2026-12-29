@@ -1312,9 +1312,12 @@ class OverheadUsbObserverNode : public rclcpp::Node {
     if (!has_extrinsics_ || (!table_poly_uv_.empty() && poly_img_cols_ == cols && poly_img_rows_ == rows)) return;
     poly_img_cols_ = cols;
     poly_img_rows_ = rows;
-    // 1. Wooden workpiece table right 3/4 active volume, excluding rear maroon curtain (Y >= 1.22 m)
+    // 1. Wooden workpiece table full active volume (Y up to 1.38 m; maroon curtain rejected by metallic HSV S<=95 filter)
     //    and front counterweight/base-table lip (Y < 0.46 m)
-    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.46, 1.22, table_z_, table_z_ + 0.46, cols, rows);
+    table_poly_uv_ = project_aabb_to_poly_uv(-0.35, 1.44, 0.46, 1.38, table_z_, table_z_ + 0.46, cols, rows);
+    // 1b. Core unobstructed wooden tabletop surface (Y in [0.50, 1.15]) for exposure/WB reference,
+    //     keeping the dark rear maroon curtain out of white-balance and luminance scaling.
+    table_wb_poly_uv_ = project_aabb_to_poly_uv(-0.25, 1.35, 0.50, 1.15, table_z_, table_z_ + 0.02, cols, rows);
     // 2. Slot table tight surface footprint (keeps chairs/floor out of white-balance ROI)
     slot_table_poly_uv_ = project_aabb_to_poly_uv(0.49, 1.72, -0.45, 0.39, -0.04, 0.05, cols, rows);
     // 3. Robot base table rear silver+blue counterweight exclusion zone (measured top rim reaches Y=0.487 m at Z=0.085 m)
@@ -1546,12 +1549,13 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         }
       } else {
         ensure_three_table_polygons(frame.cols, frame.rows);
-        // Gray-world ROI white-balance neutralization on BOTH bg and cur inside static table+slot ROI:
+        // Gray-world ROI white-balance neutralization on BOTH bg and cur inside static core table+slot ROI:
         // neutralizes even severe cold-boot AWB tint shifts (e.g., green cast) without drowning real obstacles!
         cv::Mat wb_roi;
-        if (has_extrinsics_ && table_poly_uv_.size() >= 3 && slot_table_poly_uv_.size() >= 3) {
+        const auto& wb_table_poly = table_wb_poly_uv_.size() >= 3 ? table_wb_poly_uv_ : table_poly_uv_;
+        if (has_extrinsics_ && wb_table_poly.size() >= 3 && slot_table_poly_uv_.size() >= 3) {
           wb_roi = cv::Mat::zeros(bgr_blur.size(), CV_8U);
-          cv::fillConvexPoly(wb_roi, table_poly_uv_, cv::Scalar(255));
+          cv::fillConvexPoly(wb_roi, wb_table_poly, cv::Scalar(255));
           cv::fillConvexPoly(wb_roi, slot_table_poly_uv_, cv::Scalar(255));
         }
         auto wb_neutralize = [&](const cv::Mat& src, double* out_cast_ratio) -> cv::Mat {
@@ -1579,13 +1583,41 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         const cv::Mat cur_wb_check = wb_neutralize(bgr_blur, &cur_cast_ratio);
         (void)cur_wb_check;
 
+        // Precompute metallic low-saturation mask once when live AWB is clean (reused by exposure ROI & wp_fg)
+        cv::Mat low_sat_mask;
+        cv::Mat exp_roi = wb_roi;
+        if (cur_cast_ratio <= 1.60) {
+          cv::Mat hsv_cur, hsv_ch[3], red_h_lo, red_h_hi, red_hue, red_sat, red_clutter, not_red, bright_ok;
+          cv::cvtColor(bgr_blur, hsv_cur, cv::COLOR_BGR2HSV);
+          cv::split(hsv_cur, hsv_ch);
+          cv::compare(hsv_ch[1], cv::Scalar(95), low_sat_mask, cv::CMP_LE);
+          cv::compare(hsv_ch[0], cv::Scalar(14), red_h_lo, cv::CMP_LE);
+          cv::compare(hsv_ch[0], cv::Scalar(162), red_h_hi, cv::CMP_GE);
+          cv::bitwise_or(red_h_lo, red_h_hi, red_hue);
+          cv::compare(hsv_ch[1], cv::Scalar(65), red_sat, cv::CMP_GT);
+          cv::bitwise_and(red_hue, red_sat, red_clutter);
+          cv::bitwise_not(red_clutter, not_red);
+          cv::bitwise_and(low_sat_mask, not_red, low_sat_mask);
+          if (!wb_roi.empty()) {
+            // Exclude vivid colored / dark cloth pixels from luminance scaling so touching red cloth
+            // never drags table brightness estimation down.
+            cv::compare(hsv_ch[2], cv::Scalar(55), bright_ok, cv::CMP_GE);
+            cv::Mat exp_cand;
+            cv::bitwise_and(wb_roi, low_sat_mask, exp_cand);
+            cv::bitwise_and(exp_cand, bright_ok, exp_cand);
+            if (cv::countNonZero(exp_cand) >= 5000) {
+              exp_roi = exp_cand;
+            }
+          }
+        }
+
         cv::Mat combined_diff;
         if (bg_tinted) {
           // Severely channel-crushed legacy background (e.g., Dec 24 cold-boot neon-green bg B=23, G=148):
           // 3-channel gray-world gain clamping explodes on the crushed channel; fall back cleanly to the
-          // well-exposed dominant channel luminance-matched inside wb_roi until clean bg is recaptured.
-          const cv::Scalar mb = wb_roi.empty() ? cv::mean(bg_bgr_) : cv::mean(bg_bgr_, wb_roi);
-          const cv::Scalar mc = wb_roi.empty() ? cv::mean(bgr_blur) : cv::mean(bgr_blur, wb_roi);
+          // well-exposed dominant channel luminance-matched inside exp_roi until clean bg is recaptured.
+          const cv::Scalar mb = exp_roi.empty() ? cv::mean(bg_bgr_) : cv::mean(bg_bgr_, exp_roi);
+          const cv::Scalar mc = exp_roi.empty() ? cv::mean(bgr_blur) : cv::mean(bgr_blur, exp_roi);
           int dom_c = 1;
           if (mb[0] >= mb[1] && mb[0] >= mb[2]) dom_c = 0;
           else if (mb[2] >= mb[0] && mb[2] >= mb[1]) dom_c = 2;
@@ -1597,12 +1629,12 @@ class OverheadUsbObserverNode : public rclcpp::Node {
           cv::absdiff(cur_ch[dom_c], bg_dom_norm, combined_diff);
         } else {
           cv::Mat bgr_norm = wb_neutralize(bgr_blur, nullptr);
-          // Match overall luminance inside wb_roi
+          // Match overall luminance inside exp_roi
           cv::Mat bg_ng, cu_ng;
           cv::cvtColor(bg_norm, bg_ng, cv::COLOR_BGR2GRAY);
           cv::cvtColor(bgr_norm, cu_ng, cv::COLOR_BGR2GRAY);
-          const double l_bg = wb_roi.empty() ? cv::mean(bg_ng)[0] : cv::mean(bg_ng, wb_roi)[0];
-          const double l_cu = wb_roi.empty() ? cv::mean(cu_ng)[0] : cv::mean(cu_ng, wb_roi)[0];
+          const double l_bg = exp_roi.empty() ? cv::mean(bg_ng)[0] : cv::mean(bg_ng, exp_roi)[0];
+          const double l_cu = exp_roi.empty() ? cv::mean(cu_ng)[0] : cv::mean(cu_ng, exp_roi)[0];
           bgr_norm.convertTo(bgr_norm, CV_8U, std::clamp(l_bg / std::max(l_cu, 5.0), 0.50, 2.00));
 
           cv::Mat diff_bgr, ch[3], diff_max;
@@ -1634,7 +1666,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
 
         maybe_reload_slot_latest_json();
 
-        // 1. Multi-mode 6-DOF workpiece tracking FIRST (restricted strictly to projected wooden table right-3/4,
+        // 1. Multi-mode 6-DOF workpiece tracking FIRST (restricted strictly to projected wooden table,
         //    excluding counterweight & robot arm; scores top-5 contours instead of blindly trusting max area!).
         //    2026-12-28 Anti-clutter metallic low-saturation filter (applied ONLY to wp_mask, never corridor):
         //    Rejects vivid colored clutter of ANY hue (HSV S > 95) plus red/magenta fabric shadow fringes
@@ -1642,18 +1674,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
         //    6061-T6 (S<45), and warm overhead-lamp specular reflections on Al (H~18-35, S<=95).
         cv::Mat wp_fg;
         cv::threshold(combined_diff, wp_fg, eff_thresh, 255, cv::THRESH_BINARY);
-        if (cur_cast_ratio <= 1.60) {
-          cv::Mat hsv_cur, hsv_ch[3], low_sat_mask, red_h_lo, red_h_hi, red_hue, red_sat, red_clutter, not_red;
-          cv::cvtColor(bgr_blur, hsv_cur, cv::COLOR_BGR2HSV);
-          cv::split(hsv_cur, hsv_ch);
-          cv::compare(hsv_ch[1], cv::Scalar(95), low_sat_mask, cv::CMP_LE);
-          cv::compare(hsv_ch[0], cv::Scalar(14), red_h_lo, cv::CMP_LE);
-          cv::compare(hsv_ch[0], cv::Scalar(162), red_h_hi, cv::CMP_GE);
-          cv::bitwise_or(red_h_lo, red_h_hi, red_hue);
-          cv::compare(hsv_ch[1], cv::Scalar(65), red_sat, cv::CMP_GT);
-          cv::bitwise_and(red_hue, red_sat, red_clutter);
-          cv::bitwise_not(red_clutter, not_red);
-          cv::bitwise_and(low_sat_mask, not_red, low_sat_mask);
+        if (!low_sat_mask.empty()) {
           cv::bitwise_and(wp_fg, low_sat_mask, wp_fg);
         }
         cv::Mat k_wp_open = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
@@ -1781,7 +1802,8 @@ class OverheadUsbObserverNode : public rclcpp::Node {
               const bool c_ok = track_or_init_box_6dof(solid_wp, gray, p_mid.x, p_mid.y,
                                                        mode_idx, est_x, est_y, est_yaw, est_tilt,
                                                        c_iou, c_edge, c_uv, /*commit_lock=*/false);
-              if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.54 && est_y <= 1.16) {
+              if (c_ok && est_x >= -0.35 && est_x <= 1.38 && est_y >= 0.54 && est_y <= 1.32 &&
+                  std::hypot(est_x, est_y) <= 1.42) {
                 const double sc = c_iou - 0.055 * std::min(c_edge, 15.0);
                 if (sc > best_cand_score) {
                   best_cand_score = sc;
@@ -1981,7 +2003,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
        << ",\"homography_calibrated\":" << (has_homography_ ? "true" : "false")
        << ",\"extrinsics_3d\":" << (has_extrinsics_ ? "true" : "false")
        << ",\"placement_mode\":\"" << active_mode << "\""
-       << ",\"track_locked\":" << (track_locked_ ? "true" : "false")
+       << ",\"track_locked\":" << ((track_locked_ && (lost_lock_frames_ == 0 || arm_occl_hold)) ? "true" : "false")
        << ",\"arm_occl_hold\":" << (arm_occl_hold ? "true" : "false")
        << ",\"arm_occl_ratio\":" << arm_occl_ratio
        << ",\"carrying\":" << (carrying_now ? "true" : "false")
@@ -2075,6 +2097,7 @@ class OverheadUsbObserverNode : public rclcpp::Node {
   int poly_img_cols_ = 0;
   int poly_img_rows_ = 0;
   std::vector<cv::Point> table_poly_uv_;
+  std::vector<cv::Point> table_wb_poly_uv_;
   std::vector<cv::Point> slot_table_poly_uv_;
   std::vector<cv::Point> counterweight_poly_uv_;
   std::vector<cv::Point> slot_front_edge_poly_uv_;

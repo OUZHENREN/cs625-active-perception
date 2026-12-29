@@ -109,7 +109,11 @@ def _compose(context):
         .trajectory_execution(file_path=trajectory_path)
         .planning_pipelines()
         .planning_scene_monitor(
-            publish_robot_description=True,
+            # robot_state_publisher in the real driver launch is the sole authoritative
+            # /robot_description publisher (carrying script_filename & RTSI recipe paths).
+            # Letting move_group also publish /robot_description broadcasts a stripped URDF
+            # with empty script_filename="" that races & aborts eli_ros2_control_node (-6).
+            publish_robot_description=False,
             publish_robot_description_semantic=True,
         )
     )

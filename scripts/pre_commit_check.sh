@@ -51,6 +51,13 @@ if ! source "${repo_root}/scripts/source_dev_env.sh" --full; then
   exit 1
 fi
 
+# 2026-12-28 强制隔离：离线 pytest 绝不允许跑在默认真机域 ROS_DOMAIN_ID=0，
+# 防止在线机械臂/顶置相机节点被离线单测误触发动作或覆盖背景。
+if [[ -z "${ROS_DOMAIN_ID:-}" || "${ROS_DOMAIN_ID}" == "0" ]]; then
+  export ROS_DOMAIN_ID="${CS625_TEST_ROS_DOMAIN_ID:-101}"
+  echo "[pre-commit] 已强制隔离离线测试域: ROS_DOMAIN_ID=${ROS_DOMAIN_ID}"
+fi
+
 step_total=3
 step_index=0
 

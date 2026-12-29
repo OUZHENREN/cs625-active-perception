@@ -70,6 +70,10 @@ def _pick_up_multicast_ipv4() -> str | None:
 
 def pytest_configure(config) -> None:  # noqa: ARG001
     global _TEMP_FASTDDS_XML
+    # 2026-12-28 safety isolation: NEVER run offline pytest on default live-robot domain 0!
+    cur_dom = os.environ.get("ROS_DOMAIN_ID", "").strip()
+    if not cur_dom or cur_dom == "0":
+        os.environ["ROS_DOMAIN_ID"] = os.environ.get("CS625_TEST_ROS_DOMAIN_ID", "101")
     if os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE"):
         return
     ip = _pick_up_multicast_ipv4()

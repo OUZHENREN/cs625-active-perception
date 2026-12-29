@@ -29,15 +29,26 @@ from scipy.spatial.transform import Rotation as R
 sys.stdout.reconfigure(line_buffering=True)
 
 
-def measure(node: Node, timeout_sec: float = 4.0) -> tuple[np.ndarray, np.ndarray] | None:
+def measure(node: Node, timeout_sec: float = 8.0) -> tuple[np.ndarray, np.ndarray] | None:
     latest: dict = {}
     sub = node.create_subscription(
         PoseStamped, "/tcp_pose_broadcaster/pose",
         lambda msg: latest.__setitem__("m", msg), 10,
     )
-    deadline = time.time() + timeout_sec
+    t0 = time.time()
+    deadline = t0 + timeout_sec
+    retried = False
     while "m" not in latest and time.time() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
+        if "m" not in latest and not retried and (time.time() - t0) >= 3.0:
+            # WSL2 mirrored-network FastDDS cold EDP discovery occasionally stalls on first sub;
+            # recreate once to re-trigger discovery before giving up.
+            node.destroy_subscription(sub)
+            sub = node.create_subscription(
+                PoseStamped, "/tcp_pose_broadcaster/pose",
+                lambda msg: latest.__setitem__("m", msg), 10,
+            )
+            retried = True
     node.destroy_subscription(sub)
     msg = latest.get("m")
     if msg is None:

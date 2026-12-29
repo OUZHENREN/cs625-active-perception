@@ -458,6 +458,42 @@ int main(int argc, char** argv) {
       CS625_REQUIRE(so_next.corr_xyz_m.z() >= z_hi - 1e-6);  // Zero downward step-clamp slam!
     }
 
+    // 6h. 2026-12-28 175343 fix: BOTTOM_CONTACT unilateral lug-pinch overdamped Y yield + 0.40 mm Z relief + 50 N abort
+    {
+      PivotAdmittanceConfig bcfg;
+      bcfg.nominal_feed_m_s = 0.030;
+      bcfg.air_feed_m_s = 0.030;
+      bcfg.slot_cruise_feed_m_s = 0.030;
+      CS625_REQUIRE(std::abs(bcfg.abort_force_n - 50.0) < 1e-9);
+      PivotAdmittanceCore bctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
+                                Vec3(1.159, -0.044, 0.310), str_rot, bcfg);
+      for (int i = 0; i < 1000; ++i) {
+        auto o = bctrl.step(Vec6::Zero(), Mat3::Identity(), 0.02, 1.0);
+        if (o.depth_m >= 0.442) break;
+      }
+      // Enter BOTTOM_CONTACT with pure roll unleveling (small Fy=1.0 N < 3.5 N, Mx=2.5 Nm > 2.0 Nm keeps it in BOTTOM_CONTACT)
+      // -> c_y must stay strictly locked!
+      Vec6 flat_w; flat_w << 0.0, 1.0, 20.0, 2.5, 0.0, 0.0;
+      PivotAdmittanceOutput bo;
+      for (int i = 0; i < 25; ++i) {
+        bo = bctrl.step(flat_w, Mat3::Identity(), 0.02, 1.0);
+        if (bo.state == ContactState::BOTTOM_CONTACT) break;
+      }
+      CS625_REQUIRE(bo.state == ContactState::BOTTOM_CONTACT);
+      const double y_flat0 = bo.corr_xyz_m.y();
+      for (int i = 0; i < 5; ++i) bo = bctrl.step(flat_w, Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(std::abs(bo.corr_xyz_m.y() - y_flat0) < 1e-9);
+
+      // Now inject unilateral left-lug pinch (Fy=+8.0 N, sensor Mx=+6.0 Nm -> pivot Mx=+3.28 Nm, Fz=44 N < 50 N):
+      // must NOT abort, must yield c_y positively (<= +2.5 mm), and relieve c_z up to +0.40 mm!
+      Vec6 lug_w; lug_w << 0.0, 8.0, 44.0, 6.0, 0.0, 0.0;
+      for (int i = 0; i < 20; ++i) bo = bctrl.step(lug_w, Mat3::Identity(), 0.02, 1.0);
+      CS625_REQUIRE(!bo.aborted);
+      CS625_REQUIRE(bo.corr_xyz_m.y() > y_flat0 + 0.0001);
+      CS625_REQUIRE(bo.corr_xyz_m.y() <= y_flat0 + 0.0025 + 1e-6);
+      CS625_REQUIRE(bo.corr_xyz_m.z() > 0.00018 && bo.corr_xyz_m.z() <= 0.00040 + 1e-6);
+    }
+
     PivotAdmittanceCore th_ctrl(Vec3(1.257, 0.150, 0.445), Mat3::Identity(),
                                 Vec3(1.159, -0.044, 0.310), str_rot);
     auto o_paused = th_ctrl.step_multi7(Vec6::Zero(), Mat3::Identity(), 0.02, 1, 1, 1, 1, 1, 1, 1.0, 0.0);

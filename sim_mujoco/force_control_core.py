@@ -231,7 +231,7 @@ class PivotAdmittanceParams:
     y_relief_trigger_fy_n: float = 6.0
     y_relief_step_m: float = 0.001        # owner rule #6: 1 mm/step, +-2 mm max
     y_relief_max_m: float = 0.002
-    abort_force_n: float = 42.0           # <45 N loaded safety guard
+    abort_force_n: float = 50.0           # <55 N hardware guard; gives margin over 37-44 N rigid-floor 220ms impact
     abort_torque_nm: float = 18.0
     abort_hold_steps: int = 8
     # Vision->force handoff depth (owner spec: 0-80 mm)
@@ -335,6 +335,7 @@ class PivotAdmittanceParams:
             straighten_y_center_enabled=bool(adm.get("straighten_y_center_enabled", False)),
             straighten_y_center_max_m=float(adm.get("straighten_y_center_max_mm", 2.0)) / 1000.0,
             straighten_y_center_m_trigger_nm=float(adm.get("straighten_y_center_m_trigger_nm", 2.0)),
+            abort_force_n=float(adm.get("abort_force_n", 50.0)),
         )
 
 
@@ -443,6 +444,8 @@ class PivotAdmittanceController:
         self._inslot_y_probe_wait = 0
         self._str_y_anchor_m = 0.0
         self._str_y_anchor_set = False
+        self._bot_y_anchor_m = 0.0
+        self._bot_y_anchor_set = False
         self._str_y_shift_rem_m = 0.0
         self._str_y_cooldown_s = 0.0
         self._str_y_steps_count = 0
@@ -694,11 +697,31 @@ class PivotAdmittanceController:
             self.v_ry = 0.0
             self.v_rz = 0.0
             self.e_rx = self._pre_rim_e_rx
-        elif self.state in (ContactState.SEATED, ContactState.BOTTOM_CONTACT):
-            # Hold lateral c_x/c_y steady during BOTTOM_CONTACT floor-impact transient so rollers stay
-            # centered in the bottom pocket instead of drifting sideways into the wall (2026-12-28 122834 fix).
+        elif self.state == ContactState.SEATED:
             self.v_xyz[0] = 0.0
             self.v_xyz[1] = 0.0
+        elif self.state == ContactState.BOTTOM_CONTACT:
+            # Hold c_x steady during floor impact; keep c_y locked on normal flat contact, but allow slow
+            # overdamped (2*B_y, <=3 mm/s, +-2.5 mm) unilateral lug-pinch relief when |Fy|>3.5 N & same-sign |Mx|>1.8 Nm
+            # so +-0.8 mm slot_fine Y jitter never jams the left/right lug before STRAIGHTEN (2026-12-28 175343 fix).
+            self.v_xyz[0] = 0.0
+            if not self._bot_y_anchor_set:
+                self._bot_y_anchor_m = float(self.e_xyz[1])
+                self._bot_y_anchor_set = True
+            unilateral_lug_pinch = (
+                abs(float(f_slot[1])) > 3.5
+                and abs(float(m_slot[0])) > 1.8
+                and (float(f_slot[1]) * float(m_slot[0]) > 0.0)
+            )
+            if unilateral_lug_pinch:
+                f_net_y_bot = self._deadband(float(f_slot[1]), 2.0)
+                self.v_xyz[1] = (self.v_xyz[1] + (f_net_y_bot / M_y) * dt) / (1.0 + (2.0 * B_y / M_y) * dt)
+                self.v_xyz[1] = float(np.clip(self.v_xyz[1], -0.003, 0.003))
+                y_lo_bot = max(-self.p.max_corr_y_m, self._bot_y_anchor_m - 0.0025)
+                y_hi_bot = min(self.p.max_corr_y_m, self._bot_y_anchor_m + 0.0025)
+                self.e_xyz[1] = float(np.clip(self.e_xyz[1] + self.v_xyz[1] * dt, y_lo_bot, y_hi_bot))
+            else:
+                self.v_xyz[1] = 0.0
         elif self.state == ContactState.STRAIGHTEN:
             if not self._str_y_anchor_set:
                 self._str_y_anchor_m = float(self.e_xyz[1])
@@ -819,19 +842,19 @@ class PivotAdmittanceController:
                     self.v_xyz[2] = 0.0
                 return
             # During BOTTOM_CONTACT / Y_RELIEF: keep rollers seated flush in the bottom pocket!
-            # Normal contact (Fz <= 32 N) does ZERO upward lift; even heavy impact (> 32 N) is capped
-            # strictly at <= 0.15 mm (0.00015 m) so STRAIGHTEN never catches on the pocket lip.
-            if fz_now > 32.0:
-                fz_err = fz_now - 32.0
+            # Normal contact (Fz <= 28 N) does ZERO upward lift; heavy 220ms floor impact (> 28 N) relieves
+            # gently up to +0.40 mm (0.00040 m) so rigid aluminum floor never spikes into abort while staying seated.
+            if fz_now > 28.0:
+                fz_err = fz_now - 28.0
                 vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
-                self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.0015))
+                self.v_xyz[2] = float(np.clip(vz_next, 0.0, 0.0020))
             elif fz_now < self.p.fz_seat_target_n - 2.5 and self.e_xyz[2] > 0.0:
                 fz_err = fz_now - self.p.fz_seat_target_n
                 vz_next = (self.v_xyz[2] + (fz_err / M_z) * dt) / (1.0 + (B_z / M_z) * dt)
                 self.v_xyz[2] = float(np.clip(vz_next, -0.003, 0.0))
             else:
                 self.v_xyz[2] = 0.0
-            z_bot_cap = min(self.p.max_corr_z_up_m, 0.00015)
+            z_bot_cap = min(self.p.max_corr_z_up_m, 0.00040)
             self.e_xyz[2] = float(
                 np.clip(self.e_xyz[2] + self.v_xyz[2] * dt, -self.p.max_corr_z_down_m, z_bot_cap)
             )

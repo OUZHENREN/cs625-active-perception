@@ -1160,7 +1160,7 @@ struct PivotAdmittanceConfig {
   double fz_seat_target_n = 8.0;
   double max_corr_z_up_m = 0.008;
   double max_corr_z_down_m = 0.008;
-  double abort_force_n = 42.0;
+  double abort_force_n = 50.0;
   double abort_torque_nm = 18.0;
   int abort_hold_steps = 8;
   double vision_blend_end_m = 0.080;
@@ -1329,10 +1329,31 @@ class PivotAdmittanceCore {
       v_ry_ = 0.0;
       v_rz_ = 0.0;
       e_rx_ = pre_rim_e_rx_;
-    } else if (state_ == ContactState::SEATED || state_ == ContactState::BOTTOM_CONTACT) {
-      // Hold lateral c_x/c_y steady during BOTTOM_CONTACT floor-impact transient (matches force_control_core.py)
+    } else if (state_ == ContactState::SEATED) {
       v_xyz_.x() = 0.0;
       v_xyz_.y() = 0.0;
+    } else if (state_ == ContactState::BOTTOM_CONTACT) {
+      // Hold c_x steady; lock c_y on normal flat contact, but allow slow overdamped (2*B_y, <=3 mm/s, +-2.5 mm)
+      // unilateral lug-pinch relief when |Fy|>3.5 N & same-sign |Mx|>1.8 Nm (matches force_control_core.py).
+      v_xyz_.x() = 0.0;
+      if (!bot_y_anchor_set_) {
+        bot_y_anchor_m_ = e_xyz_.y();
+        bot_y_anchor_set_ = true;
+      }
+      const bool unilateral_lug_pinch =
+          (std::abs(f_slot.y()) > 3.5) && (std::abs(m_slot.x()) > 1.8) && (f_slot.y() * m_slot.x() > 0.0);
+      if (unilateral_lug_pinch) {
+        const double by_e = cfg_.B_xyz.y() * a_y;
+        const double fn_y_bot = deadband(f_slot.y(), 2.0);
+        v_xyz_.y() = std::clamp(
+            (v_xyz_.y() + (fn_y_bot / cfg_.M_xyz.y()) * dt) / (1.0 + (2.0 * by_e / cfg_.M_xyz.y()) * dt),
+            -0.003, 0.003);
+        const double y_lo = std::max(-cfg_.max_corr_y_m, bot_y_anchor_m_ - 0.0025);
+        const double y_hi = std::min(cfg_.max_corr_y_m, bot_y_anchor_m_ + 0.0025);
+        e_xyz_.y() = std::clamp(e_xyz_.y() + v_xyz_.y() * dt, y_lo, y_hi);
+      } else {
+        v_xyz_.y() = 0.0;
+      }
     } else if (state_ == ContactState::STRAIGHTEN) {
       if (!str_y_anchor_set_) {
         str_y_anchor_m_ = e_xyz_.y();
@@ -1438,10 +1459,10 @@ class PivotAdmittanceCore {
         }
         return;
       }
-      if (fz_now > 32.0) {
-        const double fz_err = fz_now - 32.0;
+      if (fz_now > 28.0) {
+        const double fz_err = fz_now - 28.0;
         const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
-        v_xyz_.z() = std::clamp(vz_next, 0.0, 0.0015);
+        v_xyz_.z() = std::clamp(vz_next, 0.0, 0.0020);
       } else if (fz_now < cfg_.fz_seat_target_n - 2.5 && e_xyz_.z() > 0.0) {
         const double fz_err = fz_now - cfg_.fz_seat_target_n;
         const double vz_next = (v_xyz_.z() + (fz_err / cfg_.M_xyz.z()) * dt) / (1.0 + (bz_e / cfg_.M_xyz.z()) * dt);
@@ -1449,7 +1470,7 @@ class PivotAdmittanceCore {
       } else {
         v_xyz_.z() = 0.0;
       }
-      const double z_bot_cap = std::min(cfg_.max_corr_z_up_m, 0.00015);
+      const double z_bot_cap = std::min(cfg_.max_corr_z_up_m, 0.00040);
       e_xyz_.z() = std::clamp(e_xyz_.z() + v_xyz_.z() * dt, -cfg_.max_corr_z_down_m, z_bot_cap);
     };
 
@@ -1943,6 +1964,8 @@ class PivotAdmittanceCore {
   int inslot_y_probe_wait_ = 0;
   double str_y_anchor_m_ = 0.0;
   bool str_y_anchor_set_ = false;
+  double bot_y_anchor_m_ = 0.0;
+  bool bot_y_anchor_set_ = false;
   double str_y_shift_rem_m_ = 0.0;
   double str_y_cooldown_s_ = 0.0;
   int str_y_steps_count_ = 0;

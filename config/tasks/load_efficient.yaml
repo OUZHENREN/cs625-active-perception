@@ -89,7 +89,7 @@ observe_checks:
   slot_coarse: python3 scripts/measure_object.py --preset slot --observe-pose slot_coarse
     --stage coarse --groups 2 --frames 2 --early-stop --out runtime/measurements/slot_coarse.json
   slot_fine: python3 scripts/measure_object.py --preset slot --observe-pose slot_fine
-    --stage fine --groups 2 --frames 2 --early-stop
+    --stage fine --groups 2 --frames 2 --no-early-stop
     --out runtime/measurements/slot_latest.json && python3 scripts/check_slot_reference.py
     --measurement runtime/measurements/slot_latest.json --rolling-log
   # 2026-11-24 所有者批准：--prior-max-age-min 由 30 改为 0。
@@ -99,7 +99,7 @@ observe_checks:
   workpiece_coarse_efficient: python3 scripts/measure_object.py --preset workpiece
     --stage coarse --groups 2 --frames 1 --early-stop --cluster-tol-mm 15
     --out runtime/measurements/workpiece_coarse.json --prior auto --auto-release --prior-max-age-min 0
-observe_settle_sec: 1.0
+observe_settle_sec: 1.5
 process_images: false
 environment_gate: measurement
 # 2026-12-19 所有者：效率模式默认跳过"环境模型重建(model:* 重测台面)"——桌子碰撞体固定、不每次重测。

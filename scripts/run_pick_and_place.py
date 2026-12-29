@@ -3738,8 +3738,8 @@ def validate_overhead_coarse_takeover(
         x, y = float(pose_xyz_m[0]), float(pose_xyz_m[1])
     except Exception:  # noqa: BLE001
         return False, "invalid_pose_xyz"
-    if not (-0.35 <= x <= 1.38 and 0.52 <= y <= 1.22):
-        return False, f"out_of_wooden_table(x={x*1000:.0f}mm,y={y*1000:.0f}mm)"
+    if not (-0.35 <= x <= 1.38 and 0.52 <= y <= 1.35 and math.hypot(x, y) <= 1.42):
+        return False, f"out_of_wooden_table(x={x*1000:.0f}mm,y={y*1000:.0f}mm,r={math.hypot(x, y)*1000:.0f}mm)"
     if not isinstance(alert, dict) or not alert:
         return False, "missing_obstacle_alert"
     if alert.get("arm_occl_hold", False):

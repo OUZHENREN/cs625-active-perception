@@ -57,7 +57,7 @@ def test_overhead_node_contracts_in_source_and_launch():
     assert 'declare_parameter<double>("fps", 30.0)' in cpp
     assert "best_iou < 0.48 || best_edge > 4.5" in cpp
     assert "cand_confirm_count_ >= 3" in cpp
-    assert "est_y <= 1.16" in cpp
+    assert "est_y <= 1.32" in cpp
     assert 'runtime_background_path", "runtime/overhead_empty_bg.png"' in cpp
     # Slice B contracts: BG_TINT hard-mute, 3-frame corridor debounce, ARM_OCCL freeze, IN-HAND FK, fps init
     assert 'declare_parameter<bool>("enable_corridor_obstacle", true)' in cpp
@@ -492,6 +492,12 @@ def test_validate_overhead_coarse_takeover_rejects_ghost_locks():
     }
     ok, msg = rpp.validate_overhead_coarse_takeover([0.617, 0.780, 0.128], good_alert)
     assert ok and msg == "ok"
+    # Back-left reachable wooden table placement (2026-12-29 live run: X=-0.12, Y=1.25, R=1.26 m)
+    ok_rear, msg_rear = rpp.validate_overhead_coarse_takeover([-0.120, 1.250, 0.128], good_alert)
+    assert ok_rear and msg_rear == "ok"
+    # Unreachable far back-right curtain corner (R=1.69 m > 1.42 m CS625 top-down grasp reach)
+    ok_curt, r_curt = rpp.validate_overhead_coarse_takeover([1.190, 1.204, 0.128], good_alert)
+    assert not ok_curt and "out_of_wooden_table" in r_curt
 
     # Rejects 2026-12-28 [223, 520] / [12, 478] mm ARM_OCCL ghost locks & out-of-table edges
     ok1, r1 = rpp.validate_overhead_coarse_takeover([0.012, 0.478, 0.128], good_alert)

@@ -201,14 +201,21 @@ def test_20261228_audit_from_common_yaml_and_no_straighten_z_step_clamp():
         np.array([-0.0155, 0.0, 0.2760]),
         params=p_real,
     )
-    # BOTTOM_CONTACT holds c_x/c_y steady and caps upward Z lift <= 0.15 mm even at 38 N
+    # BOTTOM_CONTACT holds c_x/c_y steady on normal flat floor (|Fy|<=3.5 N), yields c_y slowly on unilateral
+    # lug pinch (|Fy|>3.5 N & same-sign |Mx|>1.8 Nm), and caps upward Z lift <= 0.40 mm even at 38 N.
     ctrl.depth_m = 0.442
     ctrl.state = ContactState.BOTTOM_CONTACT
     ctrl.e_xyz[:] = 0.0
+    for _ in range(10):
+        ctrl.step(np.array([12.0, -1.0, 38.0, 0.0, 0.0, 0.0]), np.eye(3), dt=0.02)
+    assert abs(ctrl.e_xyz[0]) < 1e-9 and abs(ctrl.e_xyz[1]) < 1e-9
+    assert ctrl.e_xyz[2] <= 0.00040 + 1e-9
+
     for _ in range(20):
         ctrl.step(np.array([12.0, -12.0, 38.0, 0.0, 0.0, 0.0]), np.eye(3), dt=0.02)
-    assert abs(ctrl.e_xyz[0]) < 1e-9 and abs(ctrl.e_xyz[1]) < 1e-9
-    assert ctrl.e_xyz[2] <= 0.00015 + 1e-9
+    assert abs(ctrl.e_xyz[0]) < 1e-9
+    assert -0.0025 - 1e-9 <= ctrl.e_xyz[1] < -0.0002
+    assert ctrl.e_xyz[2] <= 0.00040 + 1e-9
 
     # STRAIGHTEN: 38 N lifts > 0.20 mm; dropping to 35 N must NEVER step-clamp downward!
     ctrl.state = ContactState.STRAIGHTEN

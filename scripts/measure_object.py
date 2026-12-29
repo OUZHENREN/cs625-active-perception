@@ -102,12 +102,37 @@ def publish_stage(node, stage: str, payload: dict) -> None:
         pass
 
 
-def row_is_credible(row: dict, coarse_stage: bool) -> bool:
+def workpiece_on_wooden_table(row: dict) -> tuple[bool, str]:
+    """2026-12-29 硬围栏：工件预设的 6-DOF 中心必须落在木质工件桌范围内，
+    严禁把铝合金插槽台（Y≈208 mm, Z≈-15 mm，2026-12-28 192034 事故）误判为平躺工件。"""
+    pb = row.get("pose_base")
+    if not isinstance(pb, dict):
+        return True, ""
+    c_mm = pb.get("centre_mm")
+    if not (isinstance(c_mm, (list, tuple)) and len(c_mm) == 3):
+        return True, ""
+    try:
+        x_m, y_m, z_m = float(c_mm[0]) / 1000.0, float(c_mm[1]) / 1000.0, float(c_mm[2]) / 1000.0
+    except (TypeError, ValueError):
+        return True, ""
+    if not (-0.40 <= x_m <= 1.55 and 0.42 <= y_m <= 1.55 and -0.08 <= z_m <= 0.40):
+        return (
+            False,
+            f"工件中心不在木桌范围内 (xyz=[{c_mm[0]:.1f},{c_mm[1]:.1f},{c_mm[2]:.1f}]mm, 要求 Y∈[420,1550]mm)",
+        )
+    return True, ""
+
+
+def row_is_credible(row: dict, coarse_stage: bool, preset: str = "") -> bool:
     """一组测量是否可信。
 
     精观测：位姿有效 + 对称解可用 + 没有"缺一轴"（或已由双平面+桌面+扶手联合约束补齐）。
-    粗观测：只看覆盖率（扶手判据在粗观测不适用）。
+    粗观测：只看覆盖率（扶手判据在粗观测不适用），但 workpiece 预设仍须落在木桌 3D 围栏内。
     """
+    if preset == "workpiece":
+        on_tbl, _ = workpiece_on_wooden_table(row)
+        if not on_tbl:
+            return False
     check = row.get("symmetry_check") or {}
     if coarse_stage:
         return float(row.get("pose_fitness", 0.0)) >= 0.70
@@ -120,8 +145,8 @@ def row_passes_early_stop(row: dict, preset: str, coarse_stage: bool) -> tuple[b
     """判定单组测量是否达到高置信早停条件（达标即可跳过剩余组，不浪费后续拍图时间）。"""
     if "pose_base" not in row:
         return False, "no_pose"
-    if not row_is_credible(row, coarse_stage):
-        return False, row_degenerate_reason(row)
+    if not row_is_credible(row, coarse_stage, preset=preset):
+        return False, row_degenerate_reason(row, preset=preset)
     cov = float(row.get("pose_fitness") or 0.0)
     check = row.get("symmetry_check") or {}
     if check.get("ambiguous"):
@@ -193,8 +218,12 @@ def aggregate_template_pose(credible_rows: list[dict]) -> dict:
     }
 
 
-def row_degenerate_reason(row: dict) -> str:
+def row_degenerate_reason(row: dict, preset: str = "") -> str:
     """说清楚一组为什么不可信（不要再把所有情况都叫"退化"）。"""
+    if preset == "workpiece":
+        on_tbl, tbl_reason = workpiece_on_wooden_table(row)
+        if not on_tbl:
+            return tbl_reason
     axis = row.get("unconstrained_axis_obj")
     if axis is not None:
         return f"缺一轴（沿对象轴 {axis} 无观测约束，需换视角）"
@@ -612,7 +641,7 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
         print("所有组都没出位姿", file=sys.stderr)
         return 2
 
-    credible_rows = [row for row in good if row_is_credible(row, coarse_stage)]
+    credible_rows = [row for row in good if row_is_credible(row, coarse_stage, preset=args.preset)]
     dropped = len(good) - len(credible_rows)
     min_credible = 1 if (early_stopped or coarse_stage) else 2
     if len(credible_rows) < min_credible and prior_pose is not None and args.auto_release:
@@ -630,8 +659,8 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
         return subprocess.run(retry, check=False).returncode
 
     if len(credible_rows) < min_credible:
-        reasons = sorted({row_degenerate_reason(row) for row in good
-                          if not row_is_credible(row, coarse_stage)})
+        reasons = sorted({row_degenerate_reason(row, preset=args.preset) for row in good
+                          if not row_is_credible(row, coarse_stage, preset=args.preset)})
         summary_reason = (f"可信组只有 {len(credible_rows)} 组（需要 ≥{min_credible}）；"
                           f"其余 {dropped} 组：{'；'.join(reasons) if reasons else '退化'}")
         print(summary_reason, file=sys.stderr)
