@@ -219,6 +219,13 @@ def main() -> int:
     if cli.wait_for_service(timeout_sec=8.0):
         # 一次只送"一件事"：世界删除与机器人挂载分开送，合并送会被 MoveIt 拒绝。
         steps = []
+        wr_static = CollisionObject()
+        wr_static.id = "real_cell_workpiece_static"
+        wr_static.header.frame_id = "world"
+        wr_static.operation = CollisionObject.REMOVE
+        sc_rm_static = PlanningScene(is_diff=True)
+        sc_rm_static.world.collision_objects = [wr_static]
+        steps.append(("world_remove_static", sc_rm_static))
         if scene.world.collision_objects:
             steps.append(("world_remove", PlanningScene(is_diff=True)))
             steps[-1][1].world.collision_objects = scene.world.collision_objects

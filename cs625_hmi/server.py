@@ -1243,6 +1243,13 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             action = "dry-run"
         if action == "confirm" and world == "real" and not bool(body.get("confirmed", False)):
             return JSONResponse({"ok": False, "error": "真机确认执行必须勾选并提交显式二次确认"}, status_code=400)
+        if action == "confirm" and world == "real" and scope in ("unload", "full"):
+            msg = (
+                "SAFETY_BLOCK_LEGACY_UNLOAD: 真机已禁止旧版开环 unload/full 取出流程（d2b_entrance_tilted 依赖静态 insert_tcp 易撞件）；"
+                "带件取出请直接使用【一键退槽并放回桌面撤爪】。"
+            )
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg}, status_code=400)
 
         # Fast (<100 ms) MoveIt availability check for real-mode plan-only / confirm (never hang 20 s!)
         if world == "real" and action in ("plan-only", "confirm"):
@@ -1437,6 +1444,16 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
         body = await req.json() if req.headers.get("content-type", "").startswith("application/json") else {}
         if ctrl.estop_active:
             return JSONResponse({"ok": False, "error": "急停激活中，请先解除急停"}, status_code=409)
+        scope = str(body.get("scope", "load"))
+        if scope not in ("load", "unload", "full"):
+            scope = "load"
+        if scope in ("unload", "full"):
+            msg = (
+                "SAFETY_BLOCK_LEGACY_UNLOAD: 真机已禁止旧版开环 unload/full 取出流程；"
+                "带件取出请直接使用【一键退槽并放回桌面撤爪】。"
+            )
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg}, status_code=400)
         if not ctrl.ros.running:
             ctrl.ros.start()
         mv_ok, mv_missing = await asyncio.to_thread(ctrl.ros.is_moveit_available)
@@ -1445,10 +1462,6 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             msg = f"真机 MoveIt 服务未在线（缺少 {miss_txt}），请先运行 bash scripts/start_real_stack.sh 启动驱动与 MoveIt"
             ctrl.log_event("WARN", msg)
             return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
-
-        scope = str(body.get("scope", "load"))
-        if scope not in ("load", "unload", "full"):
-            scope = "load"
         speed_tier = float(body.get("speed_tier_rad_s", ctrl.speed_tier_rad_s))
         real_cap = float(np.clip(speed_tier, 0.05, 0.20 if scope == "unload" else 0.30))
         if speed_tier > 0.30 + 1e-6:
@@ -1597,6 +1610,13 @@ def create_app(source: str = "sim", studio_port: int = 8766) -> Starlette:
             return JSONResponse({"ok": False, "error": msg, "missing_services": mv_missing}, status_code=503)
 
         scope = str(gate.get("scope") or body.get("scope") or "load")
+        if scope in ("unload", "full"):
+            msg = (
+                "SAFETY_BLOCK_LEGACY_UNLOAD: 真机已禁止旧版开环 unload/full 取出流程；"
+                "带件取出请直接使用【一键退槽并放回桌面撤爪】。"
+            )
+            ctrl.log_event("WARN", msg)
+            return JSONResponse({"ok": False, "error": msg}, status_code=400)
         ctrl_mode = str(gate.get("controller_mode") or body.get("controller_mode") or "B")
         nbv_mode = str(gate.get("nbv_mode") or ctrl.nbv_mode or "fisher_active")
         real_cap = float(np.clip(float(gate.get("speed_tier_rad_s") or 0.20), 0.05, 0.30))

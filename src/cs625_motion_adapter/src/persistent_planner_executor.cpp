@@ -290,9 +290,10 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     declare_parameter<std::string>("planning_group", "cs625_arm");
     declare_parameter<std::string>("tool_frame", "my_end_effector_link");
     declare_parameter<std::string>("action_name", "/arm_controller/follow_joint_trajectory");
-    declare_parameter<double>("max_joint_speed_rad_s", 0.20);
+    declare_parameter<double>("max_joint_speed_rad_s", 0.30);
     declare_parameter<double>("max_joint_accel_rad_s2", 0.35);
-    declare_parameter<double>("launch_hold_sec", 1.2);
+    declare_parameter<double>("launch_hold_sec", 1.0);
+    declare_parameter<double>("warm_launch_hold_sec", 0.5);
     declare_parameter<double>("abs_moment_hard_nm", 22.0);
     declare_parameter<double>("delta_moment_guard_nm", 10.0);
     declare_parameter<double>("delta_force_guard_n", 38.0);
@@ -307,6 +308,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     limits_.default_joint_accel_rad_s2 =
         std::clamp(get_parameter("max_joint_accel_rad_s2").as_double(), 0.12, 0.45);
     launch_hold_sec_ = std::clamp(get_parameter("launch_hold_sec").as_double(), 0.0, 2.5);
+    warm_launch_hold_sec_ = std::clamp(get_parameter("warm_launch_hold_sec").as_double(), 0.0, 2.5);
     limits_.abs_moment_hard_nm = get_parameter("abs_moment_hard_nm").as_double();
     limits_.delta_moment_guard_nm = get_parameter("delta_moment_guard_nm").as_double();
     limits_.delta_force_guard_n = get_parameter("delta_force_guard_n").as_double();
@@ -396,8 +398,8 @@ class PersistentPlannerExecutor : public rclcpp::Node {
 
     RCLCPP_INFO(
         get_logger(),
-        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, accel=%.2f, launch_hold=%.2fs, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f)",
-        action_name_.c_str(), max_speed_, limits_.default_joint_accel_rad_s2, launch_hold_sec_,
+        "C++17 PersistentPlannerExecutor warm (action=%s, vmax=%.2f, accel=%.2f, launch_hold=%.2f/%.2fs, execute=%s, |M|<=%.1fNm, |dM|<=%.1fNm, |dF|<=%.1fN, J4<=%.1f)",
+        action_name_.c_str(), max_speed_, limits_.default_joint_accel_rad_s2, launch_hold_sec_, warm_launch_hold_sec_,
         execute_ ? "true" : "false",
         limits_.abs_moment_hard_nm, limits_.delta_moment_guard_nm,
         limits_.delta_force_guard_n, limits_.wrist_effort_abs_limit);
@@ -464,6 +466,7 @@ class PersistentPlannerExecutor : public rclcpp::Node {
         active_abort_reason_ = reason;
         goal_active_ = false;
       }
+      has_warm_exec_ = false;
       js_ok = has_js_;
       if (js_ok) {
         q_now = current_q_locked();
@@ -623,8 +626,18 @@ class PersistentPlannerExecutor : public rclcpp::Node {
     const double req_speed = detail::extract_double_field(payload, "speed_rad_s", max_speed_);
     const double req_accel = detail::extract_double_field(
         payload, "max_accel_rad_s2", limits_.default_joint_accel_rad_s2);
-    const double req_launch_hold = std::clamp(
-        detail::extract_double_field(payload, "launch_hold_sec", launch_hold_sec_), 0.0, 2.5);
+    const double raw_req_hold = detail::extract_double_field(payload, "launch_hold_sec", -1.0);
+    double auto_hold = launch_hold_sec_;
+    {
+      std::lock_guard<std::mutex> lk(state_mtx_);
+      if (has_warm_exec_) {
+        const double idle_s = std::chrono::duration<double>(t0 - last_exec_ok_tp_).count();
+        if (idle_s >= 0.0 && idle_s <= 20.0) {
+          auto_hold = warm_launch_hold_sec_;
+        }
+      }
+    }
+    const double req_launch_hold = std::clamp((raw_req_hold >= 0.0) ? raw_req_hold : auto_hold, 0.0, 2.5);
     const double blend_r = detail::extract_double_field(payload, "blend_radius_rad", 0.06);
     const auto junction_radii = detail::extract_double_array(payload, "junction_blend_radii");
     const auto seg_speed_caps = detail::extract_double_array(payload, "segment_speed_caps");
@@ -1054,6 +1067,15 @@ class PersistentPlannerExecutor : public rclcpp::Node {
           if (already_reported) return;
           const bool ok = (wr.code == rclcpp_action::ResultCode::SUCCEEDED) &&
                           (wr.result && wr.result->error_code == 0);
+          {
+            std::lock_guard<std::mutex> lk(state_mtx_);
+            if (ok) {
+              has_warm_exec_ = true;
+              last_exec_ok_tp_ = std::chrono::steady_clock::now();
+            } else {
+              has_warm_exec_ = false;
+            }
+          }
           if (ok) {
             detail::write_last_commanded_pose_file(q_goal_end);
           }
@@ -1230,8 +1252,11 @@ class PersistentPlannerExecutor : public rclcpp::Node {
   std::string group_;
   std::string tool_frame_;
   std::string action_name_;
-  double max_speed_ = 0.20;
-  double launch_hold_sec_ = 1.2;
+  double max_speed_ = 0.30;
+  double launch_hold_sec_ = 1.0;
+  double warm_launch_hold_sec_ = 0.5;
+  bool has_warm_exec_ = false;
+  std::chrono::steady_clock::time_point last_exec_ok_tp_{};
 
   mutable std::mutex state_mtx_;
   bool has_js_ = false;

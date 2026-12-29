@@ -252,6 +252,21 @@ MAINTENANCE_ACTIONS: dict[str, dict[str, Any]] = {
         "cmd": [sys.executable, "scripts/release_on_table_and_exit.py", "--confirm", "--allow-release"],
         "hint": "【仅限工件稳坐木桌未离桌（TCP Z≤0.35 m 且 Y≥0.45 m）】严格顺序：闭合松爪至 ≤242 mm → 切空载并卸附着 → 沿 +tool_X 水平退把 +8.5 mm → 纯竖直抬升 +260 mm → 回双桌基准位；若在槽内或悬空自动拒止 REFUSED_NOT_ON_TABLE",
     },
+    "retreat_and_return_table_exit": {
+        "label": "一键退槽并放回桌面撤爪",
+        "group": "quick",
+        "moves_robot": True,
+        "confirm_needed": True,
+        "cmd": [
+            sys.executable,
+            "scripts/retreat_from_insert_trace.py",
+            "--execute",
+            "--chain-return",
+            "--allow-release",
+            "--release-and-exit",
+        ],
+        "hint": "【单进程无缝串联·消除槽顶卡顿·含释放 9.85 kg 工件】沿实录 6 轴轨迹退槽脱出滚轮 → 进程内切回 arm_controller → C++17 单条平滑放回木桌（落座校验 ≤5 mm）→ 松爪切空载 → L 型撤爪回双桌常驻位",
+    },
     "retreat_from_insert_trace": {
         "label": "① 沿插入轨迹安全退槽",
         "group": "quick",

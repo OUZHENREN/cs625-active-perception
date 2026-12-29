@@ -35,16 +35,16 @@ BIN = (
 
 def test_start_real_stack_and_plan_joint_defaults():
     start_sh = (REPO / "scripts" / "start_real_stack.sh").read_text(encoding="utf-8")
-    assert "max_joint_speed_rad_s:=0.20" in start_sh
+    assert "max_joint_speed_rad_s:=0.30" in start_sh
     assert "max_joint_accel_rad_s2:=0.35" in start_sh
-    assert "launch_hold_sec:=1.2" in start_sh
-    assert "max_joint_speed_rad_s:=0.30" not in start_sh
+    assert "launch_hold_sec:=1.0" in start_sh
+    assert "warm_launch_hold_sec:=0.5" in start_sh
     assert "max_joint_accel_rad_s2:=0.60" not in start_sh
 
     rpp = (REPO / "scripts" / "run_pick_and_place.py").read_text(encoding="utf-8")
     assert "motion.start_state.is_diff = True" in rpp
     assert "sync_command_position.py" in rpp
-    assert '"launch_hold_sec": 1.2' in rpp
+    assert '"launch_hold_sec": float(launch_hold_sec)' in rpp
 
 
 @pytest.mark.skipif(not BIN.exists(), reason="compiled cs625_persistent_planner_executor missing")
@@ -162,7 +162,7 @@ def test_compiled_cpp_executor_wire_trajectory_launch_hold_and_zero_stamp():
             "phase": "nbv:workpiece",
             "speed_rad_s": 0.20,
             "max_accel_rad_s2": 0.35,
-            "launch_hold_sec": 1.2,
+            "launch_hold_sec": -1.0,  # auto cold-start -> 1.0 s
             "carrying": False,
             "safety_profile": "unloaded_observe",
             "skip_collision_check": False,
@@ -223,9 +223,10 @@ def test_compiled_cpp_executor_wire_trajectory_launch_hold_and_zero_stamp():
                     "--ros-args",
                     "-p", "execute:=true",
                     "-p", f"action_name:={action_name}",
-                    "-p", "max_joint_speed_rad_s:=0.20",
+                    "-p", "max_joint_speed_rad_s:=0.30",
                     "-p", "max_joint_accel_rad_s2:=0.35",
-                    "-p", "launch_hold_sec:=1.2",
+                    "-p", "launch_hold_sec:=1.0",
+                    "-p", "warm_launch_hold_sec:=0.5",
                 ],
                 stdout=lf,
                 stderr=subprocess.STDOUT,
@@ -266,10 +267,10 @@ def test_compiled_cpp_executor_wire_trajectory_launch_hold_and_zero_stamp():
         assert (g_nbv["stamp_sec"], g_nbv["stamp_nsec"]) == (0, 0), g_nbv
         assert (g_carry["stamp_sec"], g_carry["stamp_nsec"]) == (0, 0), g_carry
 
-        # 2. Stationary 1.2 s launch_hold anchored at measured q_live with zero velocity
-        for g in (g_nbv, g_carry):
+        # 2. Adaptive stationary launch_hold: cold first segment = 1.0 s, warm consecutive = 0.5 s
+        for g, expected_hold in ((g_nbv, 1.0), (g_carry, 0.5)):
             assert abs(g["t0"] - 0.0) < 1e-6, g
-            assert abs(g["t1"] - 1.2) < 1e-3, g
+            assert abs(g["t1"] - expected_hold) < 1e-3, (expected_hold, g)
             assert g["strictly_increasing"] is True, g
             assert max(abs(a - b) for a, b in zip(g["q0"], q_live)) < 1e-5, g
             assert max(abs(a - b) for a, b in zip(g["q1"], q_live)) < 1e-5, g
@@ -277,7 +278,7 @@ def test_compiled_cpp_executor_wire_trajectory_launch_hold_and_zero_stamp():
             assert max(abs(v) for v in g["v1"]) == 0.0, g
             # 3. Positions + velocities only (empty accelerations prevents quintic corner overshoot)
             assert g["any_accel"] is False, g
-            # 4. Peak joint speed respects 0.20 rad/s cap
+            # 4. Peak joint speed respects 0.20 rad/s cap (m1 requested 0.20; m2 carrying clamped to 0.20!)
             assert g["max_vel"] <= 0.205, g
 
         # 5. Path tolerances: 0.20 unloaded, 0.25 carrying

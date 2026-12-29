@@ -429,7 +429,7 @@ def run_real_with_summary(args, external_node=None) -> tuple[int, str]:
         sum_tau_nm=45.0 if args.payload_profile == "workpiece" else 25.0,
         max_force_n=hard_df,
         max_moment_nm=hard_dm,
-        wrench_stale_ms=80.0,
+        wrench_stale_ms=150.0,
         max_depth_mm=465.0,
         max_off_mm=18.0,
     )

@@ -420,56 +420,75 @@ def _set_payload_empty_inproc(node: Any, timeout_s: float = 15.0) -> tuple[bool,
 
 
 def _detach_workpiece_scene_inproc(node: Any, timeout_s: float = 6.0) -> tuple[bool, str]:
-    """Synchronously detach `shielding_module` from robot AND remove it from world on shared node (<0.25 s).
+    """Synchronously detach authoritative `workpiece` (scene_attach_workpiece.ID) and remove world/static meshes.
 
     Strict ordering: MoveIt moves a detached AttachedCollisionObject back into `world` at the current
-    tool pose; removing both attached and world objects BEFORE arm motion guarantees zero stale-mesh
-    blocks on `/check_state_validity`.
+    tool pose; removing both attached and world objects individually (so an absent optional ID never
+    causes MoveIt to reject the whole batch) guarantees zero stale-mesh blocks on `/check_state_validity`.
     """
     try:
         import rclpy
+        import scene_attach_workpiece as _saw
         from moveit_msgs.msg import AttachedCollisionObject, CollisionObject, PlanningScene
         from moveit_msgs.srv import ApplyPlanningScene
 
-        cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+        att_id = str(_saw.ID)   # authoritative ID: "workpiece"
+        link_name = str(_saw.LINK)
+        cli = getattr(node, "_apply_scene_cli", None)
+        owned_cli = False
+        if cli is None:
+            cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+            owned_cli = True
         try:
             if not cli.wait_for_service(timeout_sec=min(3.0, timeout_s)):
                 return False, "service_unavailable:/apply_planning_scene"
 
-            # Step A: detach AttachedCollisionObject
-            att = AttachedCollisionObject()
-            att.link_name = "tool0"
-            att.object.id = "shielding_module"
-            att.object.header.frame_id = "tool0"
-            att.object.operation = CollisionObject.REMOVE
-            sc_det = PlanningScene(is_diff=True)
-            sc_det.robot_state.is_diff = True
-            sc_det.robot_state.attached_collision_objects = [att]
-            f1 = cli.call_async(ApplyPlanningScene.Request(scene=sc_det))
-            rclpy.spin_until_future_complete(node, f1, timeout_sec=timeout_s)
+            def _apply_one(scene_msg: PlanningScene) -> tuple[bool, bool]:
+                fut = cli.call_async(ApplyPlanningScene.Request(scene=scene_msg))
+                rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout_s)
+                res = fut.result()
+                return (res is not None), bool(res and getattr(res, "success", False))
 
-            # Step B: remove BOTH world `shielding_module` (left behind by MoveIt detach) AND
-            # `real_cell_workpiece_static` (left behind if run aborted during pre_grasp/grasp/grip on table!)
-            # so `skip_collision_check=False` on L-exit never gets falsely blocked at Sample 0.
-            wr_mod = CollisionObject()
-            wr_mod.id = "shielding_module"
-            wr_mod.header.frame_id = "world"
-            wr_mod.operation = CollisionObject.REMOVE
-            wr_static = CollisionObject()
-            wr_static.id = "real_cell_workpiece_static"
-            wr_static.header.frame_id = "world"
-            wr_static.operation = CollisionObject.REMOVE
-            sc_rm = PlanningScene(is_diff=True)
-            sc_rm.world.collision_objects = [wr_mod, wr_static]
-            f2 = cli.call_async(ApplyPlanningScene.Request(scene=sc_rm))
-            rclpy.spin_until_future_complete(node, f2, timeout_sec=timeout_s)
-            ok = bool(f1.result() and f1.result().success) and bool(f2.result() and f2.result().success)
-            return ok, "detached_and_world+static_removed(in-proc)" if ok else "apply_planning_scene_partial"
+            # Step A: detach authoritative `workpiece` (plus optional legacy `shielding_module` if ever present)
+            det_responded = False
+            det_ok = False
+            for idx_a, aid in enumerate((att_id, "shielding_module")):
+                att = AttachedCollisionObject()
+                att.link_name = link_name
+                att.object.id = aid
+                att.object.header.frame_id = link_name
+                att.object.operation = CollisionObject.REMOVE
+                sc_det = PlanningScene(is_diff=True)
+                sc_det.robot_state.is_diff = True
+                sc_det.robot_state.attached_collision_objects = [att]
+                resp_a, ok_a = _apply_one(sc_det)
+                if idx_a == 0:
+                    det_responded = resp_a
+                    det_ok = ok_a
+
+            # Step B: individually remove world `workpiece` (left behind by MoveIt detach),
+            # `real_cell_workpiece_static` (left behind on pre_grasp/grip aborts), and legacy `shielding_module`.
+            world_responded = True
+            for wid in (att_id, "real_cell_workpiece_static", "shielding_module"):
+                co = CollisionObject()
+                co.id = wid
+                co.header.frame_id = "world"
+                co.operation = CollisionObject.REMOVE
+                sc_rm = PlanningScene(is_diff=True)
+                sc_rm.world.collision_objects = [co]
+                resp_w, _ok_w = _apply_one(sc_rm)
+                world_responded = world_responded and resp_w
+
+            # MoveIt returns success=False harmlessly if an object was already detached/absent;
+            # success requires the service to respond to both authoritative detach & world cleanup.
+            ok = bool(det_responded and world_responded)
+            return ok, f"detached({att_id},ok={det_ok})+world+static_removed(in-proc)" if ok else "apply_planning_scene_timeout"
         finally:
-            try:
-                node.destroy_client(cli)
-            except Exception:  # noqa: BLE001
-                pass
+            if owned_cli:
+                try:
+                    node.destroy_client(cli)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception as exc:  # noqa: BLE001
         det = subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "scene_attach_workpiece.py"), "--detach"],

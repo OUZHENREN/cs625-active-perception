@@ -163,7 +163,7 @@ def append_rolling_history(
     return rec
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--measurement", default=str(REPO / "runtime" / "measurements"
@@ -179,7 +179,7 @@ def main() -> int:
     parser.add_argument("--tol-deg", type=float, default=2.0)
     parser.add_argument("--warn-mm", type=float, default=3.0)
     parser.add_argument("--warn-deg", type=float, default=1.0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     measurement = read_pose(pathlib.Path(args.measurement))
     if measurement is None:
@@ -248,6 +248,20 @@ def main() -> int:
         return 0
     print("PASS：插槽还在老位置。")
     return 0
+
+
+def run_check_in_process(argv: list[str]) -> tuple[int, str]:
+    """Run check_slot_reference in-process and capture stdout/stderr (avoids ~1 s subprocess startup)."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        try:
+            rc = int(main(list(argv)))
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+    return rc, buf.getvalue()
 
 
 if __name__ == "__main__":

@@ -78,10 +78,10 @@ def execute_withdraw_to_standby(
             segment_speed_caps=seg_caps,
             carrying=False,
             safety_profile="unloaded_observe" if parked_standby else "loaded",
-            contact_guard=(not parked_standby),  # 脱爪后空载高速返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
+            contact_guard=(not parked_standby),  # 脱爪后空载返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
             skip_collision_check=False,
             junction_blend_radii=blend_radii,
-            max_accel_rad_s2=0.35,
+            max_accel_rad_s2=0.22 if parked_standby else 0.35,
         )
         return used, ok, ("standby_parked: prefetched: " if parked_standby else "linear_only: prefetched: ") + det
 
@@ -120,8 +120,9 @@ def execute_withdraw_to_standby(
         p_sb = node.plan_joint(g_sb, 0.20, q_after) if g_sb else None
         if p_sb:
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_sb])
-            # 永久默认 0.20 rad/s；若所有者显式选 0.30 空载档则放行至 0.30
-            sb_cap = min(float(max_joint_speed_cap or 0.20), 0.30)
+            # 2026-12-29: 放件后空载返程限柔至 0.22 rad/s & 0.22 rad/s²，严守 25.0 N·m 空载保护线不放宽
+            # （修复 2026-12-28 190301 0.30 rad/s 急摆触碰 25.95 > 25.0 N·m 惯性误停）
+            sb_cap = min(float(max_joint_speed_cap or 0.20), 0.22)
             seg_caps.append(sb_cap)
             blend_radii.append(0.0)  # 槽口直线撤离完成前绝不提前拐弯
             parked_standby = True
@@ -145,9 +146,9 @@ def execute_withdraw_to_standby(
         segment_speed_caps=seg_caps,
         carrying=False,
         safety_profile="unloaded_observe" if parked_standby else "loaded",
-        contact_guard=(not parked_standby),  # 脱爪后空载高速返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
+        contact_guard=(not parked_standby),  # 脱爪后空载返程关全向 38N 差分闸防惯性误报，由 25 N·m 关节力矩护卫
         skip_collision_check=False,
         junction_blend_radii=blend_radii,
-        max_accel_rad_s2=0.35,
+        max_accel_rad_s2=0.22 if parked_standby else 0.35,
     )
     return used, ok, ("standby_parked: " if parked_standby else "linear_only: ") + det

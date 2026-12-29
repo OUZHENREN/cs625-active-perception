@@ -85,17 +85,13 @@ def publish_static_workpiece_collision(
     try:
         from geometry_msgs.msg import Pose
         from moveit_msgs.msg import CollisionObject, PlanningScene
+        from moveit_msgs.srv import ApplyPlanningScene
         from shape_msgs.msg import SolidPrimitive
         import rclpy
     except Exception:  # noqa: BLE001
         return False
 
     try:
-        pub = node.create_publisher(PlanningScene, "/planning_scene", 10)
-        t_wait = time.time() + 0.25
-        while pub.get_subscription_count() == 0 and time.time() < t_wait:
-            rclpy.spin_once(node, timeout_sec=0.02)
-
         co = CollisionObject()
         co.header.frame_id = frame_id
         co.id = STATIC_WORKPIECE_COLLISION_ID
@@ -125,9 +121,33 @@ def publish_static_workpiece_collision(
         scene = PlanningScene()
         scene.is_diff = True
         scene.world.collision_objects.append(co)
+
+        # 2026-12-29: Use synchronous /apply_planning_scene service so REMOVE can never be dropped
+        # in-flight by FastDDS when destroying a short-lived /planning_scene publisher (root cause
+        # of 2026-12-29 lift pt=0 real_cell_workpiece_static collision block).
+        if hasattr(node, "create_client"):
+            cli = getattr(node, "_apply_scene_cli", None)
+            if cli is None:
+                cli = node.create_client(ApplyPlanningScene, "/apply_planning_scene")
+                setattr(node, "_apply_scene_cli", cli)
+            if cli.wait_for_service(timeout_sec=2.0):
+                req = ApplyPlanningScene.Request()
+                req.scene = scene
+                fut = cli.call_async(req)
+                rclpy.spin_until_future_complete(node, fut, timeout_sec=4.0)
+                res = fut.result()
+                if res is not None:
+                    # On REMOVE, MoveIt returns success=False harmlessly if the object was already absent.
+                    ok = bool(res.success) or bool(remove or measured_pose_4x4 is None)
+                    return ok
+
+        pub = node.create_publisher(PlanningScene, "/planning_scene", 10)
+        t_wait = time.time() + 0.35
+        while pub.get_subscription_count() == 0 and time.time() < t_wait:
+            rclpy.spin_once(node, timeout_sec=0.02)
         pub.publish(scene)
-        for _ in range(3):
-            rclpy.spin_once(node, timeout_sec=0.03)
+        for _ in range(5):
+            rclpy.spin_once(node, timeout_sec=0.04)
         node.destroy_publisher(pub)
         return True
     except Exception as exc:  # noqa: BLE001

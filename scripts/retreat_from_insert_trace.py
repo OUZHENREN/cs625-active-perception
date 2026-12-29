@@ -79,18 +79,35 @@ def should_advance_retreat_waypoint(
     cmd_dwell_s: float,
     *,
     is_final: bool = False,
+    depth_mm: float | None = None,
 ) -> tuple[bool, bool]:
     """Anti-hang waypoint advancement rule under 16.26 kg static gravity droop.
 
     Returns `(advance, stall_abort)`:
       - While command is still stepping (`max_rem_rad > 0.003`), keep stepping;
       - Once command reaches waypoint (`max_rem_rad <= 0.003`):
-        * `live_err_rad <= 0.015`: advance immediately;
-        * `0.015 < live_err_rad <= 0.040`: advance after settle dwell (`0.35 s` mid-path, `0.80 s` final)
-          so normal 16.26 kg gravity droop (~0.013-0.022 rad) never hangs the retreat loop forever;
+        * Shallow top-of-slot exit (`depth_mm is not None and depth_mm <= 80.0`): workpiece is already
+          clear of deep roller pinch; accept normal 16.26 kg gravity droop up to `0.024 rad` (~1.38°)
+          immediately on mid-path waypoints and shorten final settle to `0.25 s` so extraction never
+          chatters or stalls hovering above the slot;
+        * Deep in-slot or legacy callers (`depth_mm is None or depth_mm > 80.0`):
+          - `live_err_rad <= 0.015`: advance immediately;
+          - `0.015 < live_err_rad <= 0.040`: advance after settle dwell (`0.35 s` mid-path, `0.80 s` final);
         * `live_err_rad > 0.040` for `>= 3.0 s`: abort with tracking stall instead of hanging.
     """
     if max_rem_rad > 0.003:
+        return False, False
+    shallow_exit = (depth_mm is not None) and (float(depth_mm) <= 80.0)
+    if shallow_exit:
+        if not is_final and live_err_rad <= 0.024:
+            return True, False
+        if is_final and live_err_rad <= 0.018:
+            return True, False
+        settle_s = 0.25 if is_final else 0.12
+        if live_err_rad <= 0.040 and cmd_dwell_s >= settle_s:
+            return True, False
+        if cmd_dwell_s >= 3.0:
+            return False, True
         return False, False
     if live_err_rad <= 0.015:
         return True, False
@@ -268,7 +285,14 @@ def extract_reverse_waypoints(
     return out
 
 
-def run_dry_or_sil(trace_path: pathlib.Path, *, sil: bool = False, speed_rad_s: float = 0.04) -> int:
+def run_dry_or_sil(
+    trace_path: pathlib.Path,
+    *,
+    sil: bool = False,
+    speed_rad_s: float = 0.04,
+    chain_return: bool = False,
+    carry_trace_path: str = "",
+) -> int:
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     wps = extract_reverse_waypoints(trace)
     if len(wps) < 2:
@@ -285,6 +309,23 @@ def run_dry_or_sil(trace_path: pathlib.Path, *, sil: bool = False, speed_rad_s: 
     if not sil:
         has_q_all = all(isinstance(w.get("q"), list) and len(w["q"]) >= 6 for w in wps)
         print(f"[retreat] 回放引擎 : {'精确 6 轴关节倒放 (含实录 q)' if has_q_all else '旧轨迹 TCP+姿态 DLS-IK 兜底'}")
+        if chain_return:
+            import return_workpiece_to_table as rwt
+            ct_p = pathlib.Path(carry_trace_path) if carry_trace_path else rwt.CARRY_TRACE_PATH
+            ct = load_carry_trace(path=ct_p)
+            if ct is None:
+                print(f"REFUSED: --chain-return 未找到搬运轨迹 {ct_p}")
+                return 2
+            q_exit = np.asarray(wps[-1]["q"][:6], dtype=float) if has_q_all else None
+            if q_exit is not None:
+                rplan = rwt.build_reverse_table_plan(q_exit, ct, ignore_inactive=True)
+                if not rplan.ok:
+                    print(f"REFUSED: --chain-return 衔接回桌规划失败 ({rplan.reason})")
+                    return 3
+                print(
+                    f"[retreat+return dry-run] 无缝串联预检 PASS：出槽终点衔接搬运航点 {rplan.matched_index + 1}/{rplan.total_waypoints} "
+                    f"(Δq={math.degrees(rplan.joint_continuity_rad):.2f}° / ΔTCP={rplan.tcp_continuity_mm:.1f} mm, 回桌预估 {rplan.est_duration_s:.1f} s)"
+                )
         print("[retreat] dry-run 完成（未触发任何真机运动；加 --execute 执行退槽）")
         return 0
 
@@ -336,6 +377,12 @@ def run_real_retreat(
     max_m_raw_nm: float = 25.0,
     max_delta_f_n: float = 60.0,
     rate_hz: float = 125.0,
+    chain_return: bool = False,
+    carry_trace_path: str = "",
+    transit_speed: float = 0.15,
+    descent_speed: float = 0.03,
+    allow_release: bool = False,
+    release_and_exit: bool = False,
 ) -> int:
     import rclpy
     from geometry_msgs.msg import WrenchStamped
@@ -451,8 +498,30 @@ def run_real_retreat(
     if float(match["depth_mm"]) <= 5.0:
         print(
             f"[retreat] 当前末端已在插槽外 pre_insert 附近（实测深度 {match['depth_mm']:.1f} mm <= 5 mm），"
-            "无需退槽；若仍携带工件，可直接点击【② 沿原轨迹放回桌面】。"
+            "无需退槽。"
         )
+        if chain_return:
+            import return_workpiece_to_table as rwt
+            ct_p = pathlib.Path(carry_trace_path) if carry_trace_path else rwt.CARRY_TRACE_PATH
+            print("[retreat+return] 已在槽外，直接进程内无缝衔接放回桌面...")
+            try:
+                return int(
+                    rwt.execute_return_inproc(
+                        node,
+                        trace_path=ct_p,
+                        insert_trace=str(trace_path),
+                        transit_speed=transit_speed,
+                        descent_speed=descent_speed,
+                        allow_release=allow_release,
+                        release_and_exit=release_and_exit,
+                        launch_hold_sec=0.45,
+                        q_now=latest["q"].copy(),
+                        w_now=latest["w"].copy(),
+                    )
+                )
+            finally:
+                node.destroy_node()
+                rclpy.shutdown()
         node.destroy_node()
         rclpy.shutdown()
         return 0
@@ -512,6 +581,9 @@ def run_real_retreat(
 
             wp_cur = active_wps[wp_idx]
             is_final_wp = (wp_idx == len(active_wps) - 1)
+            cur_depth_mm = float(wp_cur.get("depth_mm", 0.0))
+            # Shallow exit zone (<= 80 mm, clear of deep roller pinch) smoothly uses up to 0.05 rad/s cap
+            eff_max_dq = min(max(float(speed_rad_s), 0.05) if cur_depth_mm <= 80.0 else float(speed_rad_s), 0.05) * dt
             if use_joint_replay and isinstance(wp_cur.get("q"), list) and len(wp_cur["q"]) >= 6:
                 q_tgt = np.asarray(wp_cur["q"][:6], dtype=float)
                 dq_rem = q_tgt - q_cmd_int
@@ -526,7 +598,7 @@ def run_real_retreat(
                     wp_cmd_arrived_ts = None
                     dwell_s = 0.0
                 adv, stall_abort = should_advance_retreat_waypoint(
-                    max_rem, live_err, dwell_s, is_final=is_final_wp
+                    max_rem, live_err, dwell_s, is_final=is_final_wp, depth_mm=cur_depth_mm
                 )
                 if adv:
                     wp_idx += 1
@@ -537,7 +609,7 @@ def run_real_retreat(
                     reason = f"stall_tracking_err(wp={wp_idx}/{len(active_wps)} err={math.degrees(live_err):.2f}deg)"
                     print(f"[retreat] PROTECT_ABORT: {reason}")
                     break
-                scale = min(1.0, max_dq / max(1e-9, max_rem))
+                scale = min(1.0, eff_max_dq / max(1e-9, max_rem))
                 q_next = q_cmd_int + dq_rem * scale
             else:
                 p_tgt = np.asarray(wp_cur["tcp_pos"], dtype=float)
@@ -584,11 +656,34 @@ def run_real_retreat(
     finally:
         restored, r_detail = fas.switch_controllers_safe(node, ["arm_controller"], ["forward_position_controller"])
         print(f"[retreat] 恢复 arm_controller: {'OK' if restored else 'FAIL'} ({r_detail})")
-        node.destroy_node()
-        rclpy.shutdown()
 
     print(f"[retreat] 结果: {'ABORT (' + reason + ')' if aborted else 'OK (已安全退回 pre_insert 附近)'}")
-    return 6 if aborted else 0
+    ret_code = 6 if aborted else (0 if restored else 3)
+    try:
+        if ret_code == 0 and chain_return:
+            # Seamlessly continue on the EXACT SAME warm rclpy node (zero cold-start stall above slot!)
+            import return_workpiece_to_table as rwt
+            rclpy.spin_once(node, timeout_sec=0.05)
+            ct_p = pathlib.Path(carry_trace_path) if carry_trace_path else rwt.CARRY_TRACE_PATH
+            print("[retreat+return] 退槽已完成且 arm_controller 已激活，进程内无缝接续 C++17 平滑放回桌面...")
+            ret_code = int(
+                rwt.execute_return_inproc(
+                    node,
+                    trace_path=ct_p,
+                    insert_trace=str(trace_path),
+                    transit_speed=transit_speed,
+                    descent_speed=descent_speed,
+                    allow_release=allow_release,
+                    release_and_exit=release_and_exit,
+                    launch_hold_sec=0.45,
+                    q_now=latest["q"].copy(),
+                    w_now=latest["w"].copy(),
+                )
+            )
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+    return ret_code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -600,6 +695,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--speed", type=float, default=0.04, help="Max joint speed rad/s (<=0.05, default 0.04)")
     ap.add_argument("--max-m-raw", type=float, default=25.0, help="Hard |M_raw| watchdog N·m (default 25.0)")
     ap.add_argument("--max-df", type=float, default=60.0, help="Hard gravity-compensated |F_ext| watchdog N (default 60.0)")
+    ap.add_argument("--chain-return", action="store_true", help="出槽后在同进程内无缝串联放回木桌（消除槽顶停顿）")
+    ap.add_argument("--carry-trace", default="", help="配合 --chain-return：搬运轨迹路径（默认 runtime/last_carry_trace.json）")
+    ap.add_argument("--transit-speed", type=float, default=0.15, help="配合 --chain-return：回运速度上限 rad/s（硬顶 0.20）")
+    ap.add_argument("--descent-speed", type=float, default=0.03, help="配合 --chain-return：落桌速度上限 rad/s（硬顶 0.05）")
+    ap.add_argument("--allow-release", action="store_true", help="配合 --chain-return：确认落桌 <=5 mm 后自动松爪释放")
+    ap.add_argument("--release-and-exit", action="store_true", help="配合 --chain-return --allow-release：落桌松爪切空载后 L 型平滑撤爪回双桌常驻位")
     args = ap.parse_args(argv)
 
     tp = find_latest_trace(args.trace)
@@ -609,8 +710,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.sil:
         return run_dry_or_sil(tp, sil=True, speed_rad_s=args.speed)
     if not args.execute:
-        return run_dry_or_sil(tp, sil=False, speed_rad_s=args.speed)
-    return run_real_retreat(tp, speed_rad_s=args.speed, max_m_raw_nm=args.max_m_raw, max_delta_f_n=args.max_df)
+        return run_dry_or_sil(
+            tp,
+            sil=False,
+            speed_rad_s=args.speed,
+            chain_return=bool(args.chain_return),
+            carry_trace_path=str(args.carry_trace or ""),
+        )
+    return run_real_retreat(
+        tp,
+        speed_rad_s=args.speed,
+        max_m_raw_nm=args.max_m_raw,
+        max_delta_f_n=args.max_df,
+        chain_return=bool(args.chain_return),
+        carry_trace_path=str(args.carry_trace or ""),
+        transit_speed=float(args.transit_speed),
+        descent_speed=float(args.descent_speed),
+        allow_release=bool(args.allow_release),
+        release_and_exit=bool(args.release_and_exit),
+    )
 
 
 if __name__ == "__main__":

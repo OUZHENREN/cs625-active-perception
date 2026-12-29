@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import math
 import os
 import importlib.util
@@ -45,6 +46,86 @@ import yaml
 REPO = pathlib.Path(__file__).resolve().parent.parent
 TASK_DIR = REPO / "config" / "tasks"
 RUNTIME = REPO / "runtime"
+REAL_RUN_LOCK_PATH = RUNTIME / "run_task_real.lock"
+RECORDER_PID_PATH = RUNTIME / "recorder.pid"
+
+
+def is_legacy_real_unload_blocked(
+    scope: str,
+    world: str,
+    *,
+    confirm: bool,
+    plan_only: bool = False,
+    dry_run: bool = False,
+    allow_legacy_unload: bool = False,
+) -> tuple[bool, str]:
+    """Hard-block legacy open-loop `unload` (`d2b_entrance_tilted`) on real hardware.
+
+    Legacy `unload` drives open-loop at 0.03 m/s to static `common.yaml:insert_tcp` (11.6 mm off live
+    slot pose, root cause of 2026-12-28 19:08 workpiece collision). Preserves `--world sim`, `--dry-run`,
+    and `--plan-only` regression tests untouched.
+    """
+    if allow_legacy_unload or dry_run or plan_only or not confirm:
+        return False, ""
+    if str(world) == "real" and str(scope) in ("unload", "full"):
+        return (
+            True,
+            "SAFETY_BLOCK_LEGACY_UNLOAD: 真机已禁止运行旧版开环 unload/full 取出流程"
+            "（d2b_entrance_tilted 依赖过期静态 insert_tcp，存在撞击已落座工件风险）。"
+            "带件取出请改用【一键退槽并放回桌面撤爪】"
+            "（python3 scripts/retreat_from_insert_trace.py --execute --chain-return --allow-release --release-and-exit）。",
+        )
+    return False, ""
+
+
+def _external_recorder_alive(pidfile: pathlib.Path = RECORDER_PID_PATH) -> tuple[bool, int | None]:
+    """Return (True, pid) if an external experiment_recorder process is already running."""
+    if not pidfile.exists():
+        return False, None
+    try:
+        raw = pidfile.read_text(encoding="utf-8").strip()
+        pid = int(raw.splitlines()[0].strip()) if raw else 0
+    except (OSError, ValueError):
+        return False, None
+    if pid <= 0:
+        return False, None
+    try:
+        os.kill(pid, 0)
+        return True, pid
+    except OSError:
+        return False, None
+
+
+def acquire_real_run_lock(lock_path: pathlib.Path = REAL_RUN_LOCK_PATH):
+    """Acquire non-blocking exclusive process lock for real-hardware runs; returns file handle or None."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+    except OSError:
+        pass
+    return fh
+
+
+def release_real_run_lock(fh) -> None:
+    if fh is None:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
 RUNNER = REPO / "scripts" / "run_pick_and_place.py"
 MODEL_ENV = REPO / "scripts" / "model_environment.py"
 
@@ -398,6 +479,8 @@ def main() -> int:
                              "or continue automatically")
     parser.add_argument("--allow-release", action="store_true",
                         help="allow the gripper to release (owner approval for this run)")
+    parser.add_argument("--allow-legacy-unload", action="store_true",
+                        help="internal override only; legacy real unload is blocked by default")
     parser.add_argument("--summary", default="", help="where to write the run summary")
     parser.add_argument("--resume", action="store_true",
                         help="从上次失败的那个阶段重试（读 runtime/run_task_resume.json），"
@@ -540,21 +623,58 @@ def main() -> int:
         print(f"[resume] {note}；仅对 step={step_name} 生效，之前的阶段不重放")
         print("[resume] 若恢复点在 grasp 之后，先确认夹爪仍夹着工件（resume_task.sh 会检查）。")
 
+    blocked_unload, blocked_msg = is_legacy_real_unload_blocked(
+        args.scope,
+        args.world,
+        confirm=bool(args.confirm),
+        plan_only=bool(args.plan_only),
+        dry_run=bool(args.dry_run),
+        allow_legacy_unload=bool(getattr(args, "allow_legacy_unload", False)),
+    )
+    if blocked_unload:
+        print(blocked_msg, file=sys.stderr)
+        return 12
+
+    real_lock_fh = None
+    if args.confirm and args.world == "real" and not args.dry_run and not args.plan_only:
+        real_lock_fh = acquire_real_run_lock()
+        if real_lock_fh is None:
+            holder = ""
+            try:
+                holder = REAL_RUN_LOCK_PATH.read_text(encoding="utf-8").strip()
+            except OSError:
+                holder = "?"
+            print(
+                f"SAFETY_BLOCK_CONCURRENT_RUN: 已有另一个真机 run_task.py 正在运行（PID={holder}），"
+                "拒绝并发双起以免抢占机械臂控制权或截断录数。",
+                file=sys.stderr,
+            )
+            return 13
+
     recorder_started = False
+    recorder_owned_by_self = False
     recorder_start_proc: subprocess.Popen | None = None
     if args.confirm and not args.no_record:
-        script = pathlib.Path(__file__).resolve().parent / "experiment_recorder.py"
-        if script.exists():
-            # 异步拉起录波守护进程，避免阻塞首帧动作 2-3 s（finally 收尾前会确保启动完成再停止归档）
-            recorder_start_proc = subprocess.Popen(
-                [sys.executable, "-u", str(script), "start", "--world", args.world,
-                 "--scope", args.scope, "--mode", args.mode, "--images"],
-                cwd=str(REPO),
+        ext_alive, ext_pid = _external_recorder_alive()
+        if ext_alive:
+            print(
+                f"experiment recorder: external recorder already running (pid={ext_pid}); "
+                "leaving ownership untouched"
             )
-            recorder_started = True
-            print(f"experiment recorder: starting async ({args.world}/{args.scope}/{args.mode})")
         else:
-            print("experiment recorder: script missing, run will not be recorded")
+            script = pathlib.Path(__file__).resolve().parent / "experiment_recorder.py"
+            if script.exists():
+                # 异步拉起录波守护进程，避免阻塞首帧动作 2-3 s（finally 收尾前会确保启动完成再停止归档）
+                recorder_start_proc = subprocess.Popen(
+                    [sys.executable, "-u", str(script), "start", "--world", args.world,
+                     "--scope", args.scope, "--mode", args.mode, "--images"],
+                    cwd=str(REPO),
+                )
+                recorder_started = True
+                recorder_owned_by_self = True
+                print(f"experiment recorder: starting async ({args.world}/{args.scope}/{args.mode})")
+            else:
+                print("experiment recorder: script missing, run will not be recorded")
 
     # finally 里要用到 recorder 的归档结果；提前初始化，避免"机器人未就绪就返回"时 KeyError
     summary["recorder"] = {"started": recorder_started, "archived": None}
@@ -667,7 +787,8 @@ def main() -> int:
         return 0
     finally:
         # 2026-11-19：失败提前 return 时 recorder 会一直跑且不归档，所以收尾放进 finally。
-        if recorder_started:
+        # 2026-12-29：仅当本进程亲手启动了录数器（recorder_owned_by_self=True）才停档，绝不误停外部进程录数。
+        if recorder_started and recorder_owned_by_self:
             if recorder_start_proc is not None and recorder_start_proc.poll() is None:
                 try:
                     recorder_start_proc.wait(timeout=8.0)
@@ -689,6 +810,7 @@ def main() -> int:
                     print(f"experiment archived: {run_dirs[0].name}")
                 summary["recorder"]["archived"] = run_dirs[0].name
                 _write_summary(summary, args.summary)
+        release_real_run_lock(real_lock_fh)
     return 0
 
 

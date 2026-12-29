@@ -640,7 +640,9 @@ def build_withdraw_to_standby_prefetch_plan(
         p_sb = planner.plan_joint(g_sb, 0.20, q_after, attached_objects=[]) if g_sb else None
         if p_sb:
             segs.append([[float(v) for v in pt["q"][:6]] for pt in p_sb])
-            seg_caps.append(min(float(max_joint_speed_cap or 0.20), 0.30))
+            # 2026-12-29: Match execute_withdraw_to_standby soft empty-return cap (0.22 rad/s) so
+            # post-release inertia stays safely below the untouched 25.0 N·m empty effort guard.
+            seg_caps.append(min(float(max_joint_speed_cap or 0.20), 0.22))
             blend_radii.append(0.0)
             parked_standby = True
     return {

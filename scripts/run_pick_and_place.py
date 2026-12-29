@@ -116,6 +116,15 @@ def sync_attached_workpiece(profile: str, node=None) -> bool:
             if cli.wait_for_service(timeout_sec=2.0):
                 obj = _saw.build_attached_workpiece_msg(detach=(not attach))
                 steps: list[tuple[str, PlanningScene]] = []
+                # Always synchronously clear any lingering `real_cell_workpiece_static` box from world
+                # before attaching/detaching so lift pt=0 can never collide with a stale pre_grasp box.
+                wr_static = CollisionObject()
+                wr_static.id = "real_cell_workpiece_static"
+                wr_static.header.frame_id = "world"
+                wr_static.operation = CollisionObject.REMOVE
+                sc_rm_static = PlanningScene(is_diff=True)
+                sc_rm_static.world.collision_objects = [wr_static]
+                steps.append(("world_remove_static", sc_rm_static))
                 if attach:
                     wr = CollisionObject()
                     wr.id = _saw.ID
@@ -144,7 +153,7 @@ def sync_attached_workpiece(profile: str, node=None) -> bool:
                     rclpy.spin_until_future_complete(node, fut, timeout_sec=5.0)
                     res = fut.result()
                     if res is None or not bool(getattr(res, "success", False)):
-                        if lbl in ("world_remove", "world_remove_after_detach") and res is not None:
+                        if lbl in ("world_remove", "world_remove_static", "world_remove_after_detach") and res is not None:
                             # 世界场景里本就不存在同名工件时 MoveIt 会返回 success=False，属无害清理，严禁中断 attach/detach 退回慢速子进程
                             continue
                         all_ok = False
@@ -1965,9 +1974,47 @@ class Runner(Node):
         return out
 
     def verify_stage(self, name: str, xyz, quat, cfg: Config) -> tuple[bool, str]:
-        """Check the *measured* TCP against a phase target (verify_pose.py)."""
+        """Check the *measured* TCP against a phase target (in-process fast path with verify_pose.py fallback)."""
         if not cfg.verify:
             return True, "verification disabled"
+        # 2026-12-29 In-process fast path: reuse persistent /tcp_pose_broadcaster/pose subscription on
+        # this already-discovered ROS 2 node (<0.05 s; eliminates 1.2-5.2 s cold subprocess overhead and
+        # WSL2 FastDDS intermittent cold-discovery NO_POSE aborts while enforcing fresh post-motion data).
+        try:
+            from scipy.spatial.transform import Rotation as _SciR
+
+            if getattr(self, "_verify_tcp_sub", None) is None:
+                self._verify_tcp_latest = {"msg": None, "ts": 0.0}
+
+                def _on_verify_tcp(msg: PoseStamped) -> None:
+                    self._verify_tcp_latest["msg"] = msg
+                    self._verify_tcp_latest["ts"] = time.monotonic()
+
+                self._verify_tcp_sub = self.create_subscription(
+                    PoseStamped, "/tcp_pose_broadcaster/pose", _on_verify_tcp, 10
+                )
+            t_req = time.monotonic()
+            deadline = t_req + 2.5
+            while self._verify_tcp_latest["ts"] <= t_req and time.monotonic() < deadline:
+                rclpy.spin_once(self, timeout_sec=0.02)
+            msg = self._verify_tcp_latest["msg"]
+            if msg is not None and self._verify_tcp_latest["ts"] > t_req:
+                p = msg.pose.position
+                o = msg.pose.orientation
+                meas_xyz = np.array([float(p.x), float(p.y), float(p.z)], dtype=float)
+                meas_quat = np.array([float(o.x), float(o.y), float(o.z), float(o.w)], dtype=float)
+                tgt_xyz = np.asarray(xyz, dtype=float)
+                tgt_quat = np.asarray(quat, dtype=float)
+                pos_err = float(np.linalg.norm(meas_xyz - tgt_xyz))
+                rot_err = float((_SciR.from_quat(tgt_quat) * _SciR.from_quat(meas_quat).inv()).magnitude())
+                tol_pos = float(cfg.verify_pos_mm) / 1000.0
+                tol_rot = float(cfg.verify_rot_rad)
+                ok = pos_err <= tol_pos and rot_err <= tol_rot
+                status = "PASS" if ok else "FAIL"
+                return ok, f"{status} (inproc pos_err={pos_err * 1000.0:.2f}mm rot_err={math.degrees(rot_err):.2f}deg)"
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f"[verify_stage:{name}] 进程内 TCP 校验回退子进程: {exc}")
+
         run = subprocess.run(
             ["python3", "-u", "scripts/verify_pose.py",
              "--xyz", *[f"{float(v):.4f}" for v in xyz],
@@ -2241,6 +2288,7 @@ class Runner(Node):
         blend_radius_rad: float = 0.06,
         junction_blend_radii: list[float] | None = None,
         max_accel_rad_s2: float = 0.35,
+        launch_hold_sec: float = -1.0,
         timeout_s: float = 180.0,
     ) -> tuple[bool, bool, str]:
         """Try dispatching single/stitched trajectory to persistent C++17 smooth executor.
@@ -2382,7 +2430,7 @@ class Runner(Node):
                 "phase": phase,
                 "speed_rad_s": float(speed_rad_s),
                 "max_accel_rad_s2": float(min(max_accel_rad_s2, 0.20) if carrying else min(max_accel_rad_s2, 0.35)),
-                "launch_hold_sec": 1.2,
+                "launch_hold_sec": float(launch_hold_sec),
                 "carrying": bool(carrying),
                 "safety_profile": str(eff_profile),
                 "contact_guard": bool(contact_guard),
@@ -3649,6 +3697,7 @@ def _run_check_once(command: str, pose: dict, *, ros_node=None) -> tuple[bool, s
             except ValueError:
                 tokens = []
             m_idx = next((i for i, t in enumerate(tokens) if t.endswith("measure_object.py")), None)
+            c_idx = next((i for i, t in enumerate(tokens) if t.endswith("check_slot_reference.py")), None)
             if m_idx is not None:
                 import measure_object as _mo
                 rc, text = _mo.run_measure_in_process(
@@ -3664,6 +3713,13 @@ def _run_check_once(command: str, pose: dict, *, ros_node=None) -> tuple[bool, s
                     if reason_lines:
                         return False, " | ".join(reason_lines[:2])
                     return False, lines[-1] if lines else f"measure_object exit={rc}"
+            elif c_idx is not None:
+                import check_slot_reference as _csr
+                rc, text = _csr.run_check_in_process(tokens[c_idx + 1 :])
+                lines = (text or "").strip().splitlines()
+                combined_lines.extend(lines)
+                if rc != 0:
+                    return False, lines[-1] if lines else f"check_slot_reference exit={rc}"
             else:
                 comp = subprocess.run(part, shell=True, capture_output=True, timeout=180, text=True)
                 lines = ((comp.stdout or "") + (comp.stderr or "")).strip().splitlines()

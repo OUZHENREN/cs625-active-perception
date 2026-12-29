@@ -592,7 +592,10 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
                     early_stop_reason = es_reason
                     print(f"[early-stop] 第 {len(results)}/{max_n} 组已达高置信门槛 ({es_reason})，跳过剩余组")
                     break
-    elif args.early_stop:
+    else:
+        # 2026-12-29: Always reuse in-process shared capture (`external_node`) for BOTH --early-stop
+        # and --no-early-stop so 2-group median slot_fine never pays a 3.5-4.0 s cold vision_capture.py
+        # subprocess penalty while keeping full 2-group median fusion 100% intact.
         import vision_capture as vc
         shared_cap = vc._open_shared_capture(external_node=external_node)
         try:
@@ -607,14 +610,15 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
                       f"重复性 {(cap_m or {}).get('repeatability_mm')} mm", flush=True)
                 row = _process_one_group(directory)
                 results.append(row)
-                ok_es, es_reason = row_passes_early_stop(row, args.preset, coarse_stage)
-                if ok_es:
-                    early_stopped = True
-                    early_stop_reason = es_reason
-                    print(f"[early-stop] 第 {len(results)}/{args.groups} 组已达高置信门槛 ({es_reason})，提前结束测量", flush=True)
-                    break
+                if args.early_stop:
+                    ok_es, es_reason = row_passes_early_stop(row, args.preset, coarse_stage)
+                    if ok_es:
+                        early_stopped = True
+                        early_stop_reason = es_reason
+                        print(f"[early-stop] 第 {len(results)}/{args.groups} 组已达高置信门槛 ({es_reason})，提前结束测量", flush=True)
+                        break
                 if g_idx + 1 < int(args.groups):
-                    time.sleep(0.25)
+                    time.sleep(0.05)
         finally:
             vc._close_shared_capture(shared_cap)
         if not results:
@@ -622,19 +626,6 @@ def main(argv: list[str] | None = None, *, session=None, external_node=None) -> 
             return 2
         print(f"采集完成：{dataset}（实采 {len(results)}/{args.groups} 组，early_stopped={early_stopped}）")
         write_env_metadata(dataset, base_cam)
-    else:
-        capture = subprocess.run(
-            [sys.executable, "-u", str(REPO / "scripts" / "vision_capture.py"),
-             "--groups", str(args.groups), "--frames", str(args.frames), "--tag", "m",
-             "--out", str(dataset)], capture_output=True, text=True, timeout=600)
-        if "产物" not in (capture.stdout or ""):
-            print("采集失败：\n" + (capture.stdout or "")[-800:], file=sys.stderr)
-            return 2
-        print(f"采集完成：{dataset}")
-        write_env_metadata(dataset, base_cam)
-        for directory in sorted(dataset.glob("g*")):
-            if directory.is_dir():
-                results.append(_process_one_group(directory))
 
     good = [row for row in results if "pose_base" in row]
     if not good:

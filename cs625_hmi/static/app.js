@@ -640,6 +640,7 @@
         "#btnRecRestart",
         "#btnRecResetScene",
         "#btnRecReturnTable",
+        "#btnRecRetreatAndReturnExit",
         "#btnRecRetreatSlot",
         "#btnRecSwitchUnload",
         "#btnRecGoStandby",
@@ -725,6 +726,7 @@
       }
       $("#btnRecReturnTable").classList.remove("hidden");
       if ($("#returnAutoExitRow")) $("#returnAutoExitRow").classList.remove("hidden");
+      if ($("#btnRecRetreatAndReturnExit")) $("#btnRecRetreatAndReturnExit").classList.remove("hidden");
       $("#btnRecRetreatSlot").classList.remove("hidden");
       $("#btnRecSwitchUnload").classList.remove("hidden");
     } else {
@@ -982,11 +984,21 @@
       }
     });
   }
+  if ($("#btnRecRetreatAndReturnExit")) {
+    $("#btnRecRetreatAndReturnExit").addEventListener("click", () => {
+      runMaintenanceAction("retreat_and_return_table_exit", {
+        label: "一键退槽并放回桌面撤爪（无槽顶卡顿）",
+        hint: "【单进程无缝串联·含释放 9.85 kg 工件】沿实录 6 轴关节轨迹退槽脱出滚轮 → 进程内切回 arm_controller → C++17 单条平滑放回木桌（确认落座 ≤5 mm）→ 松爪切空载 → L 型退把回双桌常驻位。",
+        moves_robot: true,
+        confirm_needed: true,
+      });
+    });
+  }
   if ($("#btnRecRetreatSlot")) {
     $("#btnRecRetreatSlot").addEventListener("click", () => {
       runMaintenanceAction("retreat_from_insert_trace", {
         label: "① 沿插入轨迹安全退槽",
-        hint: "【第 1 步·仅限带件在槽内】按实录 6 轴关节轨迹精确倒放退回 pre_insert 悬停（含 16.5 N·m / 35 N 保护与带件物理互锁）",
+        hint: "【第 1 步·仅限带件在槽内】按实录 6 轴关节轨迹精确倒放退回 pre_insert 悬停（含 25.0 N·m / 60 N 保护与带件物理互锁）",
         moves_robot: true,
         confirm_needed: true,
       });
@@ -995,7 +1007,7 @@
   if ($("#btnRecSwitchUnload")) {
     $("#btnRecSwitchUnload").addEventListener("click", async () => {
       await loadCatalog("unload");
-      setFeedback($("#missionFeedback"), "已切换至【取出】流程，请先执行 3D 预演确认退槽与放回路径安全", false);
+      setFeedback($("#missionFeedback"), "提示：真机旧版开环 unload 已加安全锁禁跑；带件取出请直接使用【一键退槽并放回桌面撤爪】（仿真仍支持取出演示）", false);
     });
   }
   if ($("#btnRecGoStandby")) {
